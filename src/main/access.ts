@@ -16,7 +16,7 @@ const DURATIONS: Record<Exclude<AccessChoice, 'deny' | 'once'>, number> = { '30m
 export type AccessReply = { status: number; text: string };
 
 type Waiter = (r: 'allow' | 'deny' | 'timeout') => void;
-type Pending = AccessRequest & { waiters: Waiter[] };
+type Pending = AccessRequest & { waiters: Waiter[]; match: string };
 type Saved = { allowed?: string[]; pins?: Record<string, { fp: string; keyName?: string; at: number }> };
 type HelperResult = { ok: boolean; error?: string; code?: string; [k: string]: unknown };
 
@@ -118,7 +118,7 @@ export class AccessManager extends EventEmitter {
       entries: this.entries,
       allowed: this.saved.allowed ?? [],
       grants: this.grants,
-      pending: this.pending.map(({ waiters: _w, ...r }) => r),
+      pending: this.pending.map(({ waiters: _w, match: _m, ...r }) => r),
       log: this.log.slice(0, 200),
       pins: Object.entries(this.saved.pins ?? {}).map(([key, v]): AccessPin => ({ key, fp: v.fp, at: v.at })),
     };
@@ -209,7 +209,7 @@ export class AccessManager extends EventEmitter {
 
   /** Development aid: shows the approval window without a real request. Nothing runs when it is answered. */
   simulateRequest(r: Omit<AccessRequest, 'id' | 'at' | 'hubId'>) {
-    this.pending.push({ ...r, hubId: 'dev-test', id: crypto.randomUUID(), at: Date.now(), waiters: [] });
+    this.pending.push({ ...r, hubId: 'dev-test', id: crypto.randomUUID(), at: Date.now(), waiters: [], match: 'dev-test' });
     this.emit('request', r);
     this.changed();
   }
@@ -251,7 +251,7 @@ export class AccessManager extends EventEmitter {
       for (const w of p.waiters) w('deny');
     } else {
       const until = choice === 'once' ? 0 : Date.now() + DURATIONS[choice];
-      this.grants.push({ id: crypto.randomUUID(), hubId: p.hubId, instance: p.instance, entryId: p.entryId, entryName: p.entryName, until, at: Date.now() });
+      this.grants.push({ id: crypto.randomUUID(), hubId: p.hubId, instance: p.instance, entryId: p.entryId, entryName: p.entryName, until, at: Date.now(), ...(until === 0 ? { match: p.match } : {}) });
       this.addLog({
         instance: p.instance,
         entryName: p.entryName,
@@ -298,16 +298,18 @@ export class AccessManager extends EventEmitter {
     return { status: 200, text: `Servers you may ask for (the user approves each one):\n${lines.join('\n')}\n` };
   }
 
-  private activeGrant(hubId: string, entryId: string): AccessGrant | undefined {
+  /** A timed approval covers any command; a one-command approval only the command it was given for. */
+  private activeGrant(hubId: string, entryId: string, match?: string): AccessGrant | undefined {
     const now = Date.now();
-    return this.grants.find((g) => g.hubId === hubId && g.entryId === entryId && (g.until === 0 || g.until > now));
+    return this.grants.find((g) => g.hubId === hubId && g.entryId === entryId && (g.until > now || (g.until === 0 && !!match && g.match === match)));
   }
 
-  private waitForUser(req: Omit<AccessRequest, 'id' | 'at'>): Promise<'allow' | 'deny' | 'timeout'> {
+  private waitForUser(req: Omit<AccessRequest, 'id' | 'at'>, match: string): Promise<'allow' | 'deny' | 'timeout'> {
     return new Promise((resolve) => {
-      let p = this.pending.find((x) => x.hubId === req.hubId && x.entryId === req.entryId);
+      // Each different command gets its own question, so an answer never covers a command the user did not see.
+      let p = this.pending.find((x) => x.hubId === req.hubId && x.entryId === req.entryId && x.match === match);
       if (!p) {
-        p = { ...req, id: crypto.randomUUID(), at: Date.now(), waiters: [] };
+        p = { ...req, id: crypto.randomUUID(), at: Date.now(), waiters: [], match };
         this.pending.push(p);
         this.emit('request', p);
         this.changed();
@@ -345,12 +347,13 @@ export class AccessManager extends EventEmitter {
     const deniedUntil = this.denied.get(`${hubId}|${e.id}`);
     if (deniedUntil && deniedUntil > Date.now()) return { status: 403, text: `The user said no to ${e.name}. Do not ask again unless the user asks you to.` };
 
-    let grant = this.activeGrant(hubId, e.id);
+    const match = crypto.createHash('sha256').update(`${kind}\n${detail}`).digest('hex');
+    let grant = this.activeGrant(hubId, e.id, match);
     if (!grant) {
-      const r = await this.waitForUser({ hubId, instance, entryId: e.id, entryName: e.name, host: e.host, kind, detail: short(detail, 2000) });
+      const r = await this.waitForUser({ hubId, instance, entryId: e.id, entryName: e.name, host: e.host, kind, detail: detail.length > 4000 ? detail.slice(0, 4000) + '\n[…longer; shown in part]' : detail }, match);
       if (r === 'timeout') return { status: 202, text: `Waiting for the user to approve ${e.name} in iAgentHub. Run the same request again to keep waiting.` };
       if (r === 'deny') return { status: 403, text: `The user said no to ${e.name}. Do not ask again unless the user asks you to.` };
-      grant = this.activeGrant(hubId, e.id);
+      grant = this.activeGrant(hubId, e.id, match);
       if (!grant) return { status: 403, text: 'The approval ended before the command ran.' };
     }
     if (grant.until === 0) this.grants = this.grants.filter((g) => g.id !== grant!.id);

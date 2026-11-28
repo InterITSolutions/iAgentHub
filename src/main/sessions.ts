@@ -1,5 +1,5 @@
 import * as pty from '@lydell/node-pty';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,6 +29,8 @@ interface Entry {
   usage?: UsageTracker;
   /** File content before Claude first changed it in this run (null: the file did not exist). */
   originals?: Map<string, string | null>;
+  /** Secret given only to this run's terminal; server access requests must carry it. Never saved. */
+  token?: string;
 }
 
 function findOnPath(exe: string): string | undefined {
@@ -105,10 +107,10 @@ const HUB_SYSTEM_PROMPT =
   '(in PowerShell use $env:IAGENTHUB_ID and curl.exe). Do not print the file content unless asked; the user sees it in the editor. ' +
   'iAgentHub can also run commands on servers saved in Remote Desktop Manager, without you ever seeing a password. ' +
   'Use it only when the user asks you to do something on a server, and never connect anywhere on your own. ' +
-  'See which servers you may ask for: curl.exe -s http://127.0.0.1:47821/access/list -H "X-iAgentHub-Id: $env:IAGENTHUB_ID". ' +
-  'Run a shell command over SSH: curl.exe -s -X POST http://127.0.0.1:47821/access/ssh -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-Entry: <server name>" --data-binary "<command>" ' +
+  'See which servers you may ask for: curl.exe -s http://127.0.0.1:47821/access/list -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN". ' +
+  'Run a shell command over SSH: curl.exe -s -X POST http://127.0.0.1:47821/access/ssh -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN" -H "X-Entry: <server name>" --data-binary "<command>" ' +
   '(for a long script, save it to a file and send --data-binary "@<file>"). ' +
-  'Call the Proxmox API of a web entry: curl.exe -s -X POST http://127.0.0.1:47821/access/api -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-Entry: <server name>" -H "X-Method: GET" -H "X-Path: /nodes" ' +
+  'Call the Proxmox API of a web entry: curl.exe -s -X POST http://127.0.0.1:47821/access/api -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN" -H "X-Entry: <server name>" -H "X-Method: GET" -H "X-Path: /nodes" ' +
   '(paths are under /api2/json; a body is sent as JSON when it starts with {). Web entries also take SSH on port 22. ' +
   'The user approves each server in iAgentHub for a limited time. If the answer says it is waiting for approval, run the same request again. ' +
   'If the user says no, do not ask again. Never try to read passwords from Remote Desktop Manager yourself. ' +
@@ -122,7 +124,7 @@ function stripAnsi(s: string): string {
   return s.replace(/\x1b\[[0-9;?<>=]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g, ' ');
 }
 
-function childEnv(hubId: string, promptEnv: string | undefined, sysEnv: string): Record<string, string> {
+function childEnv(hubId: string, token: string, promptEnv: string | undefined, sysEnv: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (typeof v === 'string') env[k] = v;
   // Variables that would make Claude Code think it runs inside another Claude Code session.
@@ -133,6 +135,7 @@ function childEnv(hubId: string, promptEnv: string | undefined, sysEnv: string):
   env.COLORTERM = 'truecolor';
   if (process.platform !== 'win32' && !env.LANG) env.LANG = 'en_US.UTF-8';
   env.IAGENTHUB_ID = hubId;
+  env.IAGENTHUB_TOKEN = token;
   env.IAGENTHUB_SYSTEM = sysEnv;
   if (promptEnv) env.IAGENTHUB_PROMPT = promptEnv;
   else delete env.IAGENTHUB_PROMPT;
@@ -166,6 +169,8 @@ export class SessionManager extends EventEmitter {
       for (const m of raw.sessions ?? []) {
         if (!m?.id || !m.cwd) continue;
         const meta: HubSession = { ...m, managed: true, alive: false, ranThisRun: false, status: 'ended', activity: undefined, waitingReason: undefined };
+        // A saved id that is not a real conversation id is never used to resume.
+        if (!UUID_RE.test(String(meta.claudeSessionId ?? ''))) continue;
         this.entries.set(meta.id, this.newEntry(meta));
       }
     } catch {
@@ -288,6 +293,7 @@ export class SessionManager extends EventEmitter {
 
   /** A conversation with no messages has no transcript yet; it cannot be resumed, so it starts fresh with the same id. */
   private resumeArgs(sessionId: string): string[] {
+    if (!UUID_RE.test(sessionId)) throw new Error('Invalid conversation id.');
     return findTranscript(sessionId) ? ['--resume', sessionId] : ['--session-id', sessionId];
   }
 
@@ -318,7 +324,7 @@ export class SessionManager extends EventEmitter {
         cols: Math.max(20, Math.floor(cols) || 120),
         rows: Math.max(5, Math.floor(rows) || 34),
         cwd: this.runDir(e.meta),
-        env: childEnv(e.meta.id, spec.promptEnv, spec.sysEnv),
+        env: childEnv(e.meta.id, (e.token = randomBytes(32).toString('hex')), spec.promptEnv, spec.sysEnv),
       });
     } catch (err) {
       this.setStatus(e, 'error', { alive: false, waitingReason: `Terminal did not start: ${(err as Error).message}` });
@@ -516,6 +522,13 @@ export class SessionManager extends EventEmitter {
     return undefined;
   }
 
+  /** Whether a request really comes from this instance's terminal: it must carry the secret of its current run. */
+  tokenMatches(id: string, token: string): boolean {
+    const t = this.entries.get(id)?.token;
+    if (!t || !token || token.length !== t.length) return false;
+    return timingSafeEqual(Buffer.from(token), Buffer.from(t));
+  }
+
   /** Hub id for an open-file request from a terminal; falls back to the selected instance. */
   has(id: string) {
     return this.entries.has(id);
@@ -527,7 +540,8 @@ export class SessionManager extends EventEmitter {
   }
 
   handleHook(p: HookPayload, hubId: string) {
-    const sid = typeof p.session_id === 'string' ? p.session_id : '';
+    // Only a real conversation id is kept; it ends up on a command line when the instance is resumed.
+    const sid = typeof p.session_id === 'string' && UUID_RE.test(p.session_id) ? p.session_id : '';
     let e = hubId ? this.entries.get(hubId) : undefined;
     let isNew = false;
     if (!e && sid) e = [...this.entries.values()].find((x) => x.meta.claudeSessionId === sid || x.meta.id === `ext-${sid}`);

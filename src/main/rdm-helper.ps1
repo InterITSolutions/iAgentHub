@@ -145,21 +145,38 @@ function Invoke-Ssh($req) {
   }
 }
 
-function Get-CertHash([string]$h, [int]$port) {
-  $tcp = New-Object System.Net.Sockets.TcpClient
-  try {
-    $tcp.ReceiveTimeout = 10000
-    $tcp.Connect($h, $port)
-    $cb = [System.Net.Security.RemoteCertificateValidationCallback] { param($sender, $cert, $chain, $errors) return $true }
-    $ssl = New-Object System.Net.Security.SslStream($tcp.GetStream(), $false, $cb)
-    $ssl.AuthenticateAsClient($h)
-    $c2 = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($ssl.RemoteCertificate)
-    $hash = $c2.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256)
-    $ssl.Dispose()
-    return $hash
-  } finally {
-    $tcp.Dispose()
+# An HTTP client that checks the server certificate on every connection it makes, including the one that
+# carries the password: it must match the remembered one (or, the first time, stay the same for the whole call).
+$script:pinnedLoaded = $false
+function Import-PinnedHttp {
+  if ($script:pinnedLoaded) { return }
+  Add-Type -TypeDefinition @'
+using System;
+using System.Net.Http;
+using System.Security.Cryptography;
+public class HubPinnedHttp {
+  public string Pin;
+  public string Seen;
+  public bool Rejected;
+  public HttpClient Client;
+  public HubPinnedHttp(string pin, int timeoutSec) {
+    Pin = string.IsNullOrEmpty(pin) ? null : pin;
+    var h = new HttpClientHandler();
+    h.UseCookies = false;
+    h.ServerCertificateCustomValidationCallback = (msg, cert, chain, errors) => {
+      if (cert == null) { Rejected = true; return false; }
+      string hash = cert.GetCertHashString(HashAlgorithmName.SHA256);
+      if (Seen == null) Seen = hash;
+      bool ok = string.Equals(hash, Seen, StringComparison.OrdinalIgnoreCase) && (Pin == null || string.Equals(hash, Pin, StringComparison.OrdinalIgnoreCase));
+      if (!ok) Rejected = true;
+      return ok;
+    };
+    Client = new HttpClient(h);
+    Client.Timeout = TimeSpan.FromSeconds(timeoutSec);
   }
+}
+'@
+  $script:pinnedLoaded = $true
 }
 
 function Invoke-Api($req) {
@@ -171,50 +188,63 @@ function Invoke-Api($req) {
   $base = "https://$($t.host):$port"
 
   # The server's certificate: Proxmox uses its own, so it is remembered the first time instead of checked by a CA.
-  try {
-    $certHash = Get-CertHash $t.host $port
-  } catch {
-    return New-Fail ("Could not reach $base. " + $_.Exception.Message) 'unreachable'
-  }
-  if ($req.certPin -and ($req.certPin -ne $certHash)) {
-    return @{ ok = $false; code = 'cert-changed'; error = "The certificate of $base is not the one iAgentHub remembered. It may be a different machine. Nothing was sent."; host = $t.host; port = $port }
-  }
+  # It is checked on the same connections that carry the password and the request.
+  Import-PinnedHttp
+  $timeout = 120
+  if ($req.timeout) { $timeout = [int]$req.timeout }
+  $http = [HubPinnedHttp]::new([string]$req.certPin, $timeout)
+  $changed = @{ ok = $false; code = 'cert-changed'; error = "The certificate of $base is not the one iAgentHub remembered. It may be a different machine. Nothing was sent."; host = $t.host; port = $port }
 
   $cred = Get-Cred $s
   $user = $cred.UserName
   if ($user -notmatch '@') { $user = $user + '@pam' }
+  $form = [System.Collections.Generic.Dictionary[string, string]]::new()
+  $form['username'] = $user
+  $form['password'] = $cred.GetNetworkCredential().Password
+  $cred = $null
   $login = $null
   $failure = $null
   try {
-    $login = Invoke-RestMethod -Method Post -Uri "$base/api2/json/access/ticket" -Body @{ username = $user; password = $cred.GetNetworkCredential().Password } -SkipCertificateCheck -TimeoutSec 20
+    $resp = $http.Client.PostAsync("$base/api2/json/access/ticket", [System.Net.Http.FormUrlEncodedContent]::new($form)).GetAwaiter().GetResult()
+    $text = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    if ($resp.IsSuccessStatusCode) { $login = $text | ConvertFrom-Json } else { $failure = "HTTP $([int]$resp.StatusCode)" }
   } catch {
     $failure = $_.Exception.Message
   }
-  $cred = $null
-  if ($failure) { return New-Fail ("Could not sign in to $base. " + $failure) 'auth' }
+  $form.Clear()
+  $form = $null
+  if ($http.Rejected) { $http.Client.Dispose(); return $changed }
+  if ($failure) {
+    $http.Client.Dispose()
+    if ($failure -match 'refused|timed out|unreachable|No such host|actively') { return New-Fail ("Could not reach $base. " + $failure) 'unreachable' }
+    return New-Fail ("Could not sign in to $base. " + $failure) 'auth'
+  }
 
   $cookieName = 'PVEAuthCookie'
   if ($port -eq 8007) { $cookieName = 'PBSAuthCookie' }
-  $headers = @{ Cookie = "$cookieName=$($login.data.ticket)" }
   $method = ([string]$req.method).ToUpper()
   if (-not $method) { $method = 'GET' }
-  if ($method -ne 'GET') { $headers['CSRFPreventionToken'] = [string]$login.data.CSRFPreventionToken }
   $path = [string]$req.path
   if ($path -notmatch '^/') { $path = '/' + $path }
   $path = $path -replace '^/api2/json', ''
-  $timeout = 120
-  if ($req.timeout) { $timeout = [int]$req.timeout }
   try {
-    $p = @{ Method = $method; Uri = "$base/api2/json$path"; Headers = $headers; SkipCertificateCheck = $true; TimeoutSec = $timeout; SkipHttpErrorCheck = $true; StatusCodeVariable = 'sc' }
+    $msg = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::new($method), "$base/api2/json$path")
+    [void]$msg.Headers.TryAddWithoutValidation('Cookie', "$cookieName=$($login.data.ticket)")
+    if ($method -ne 'GET') { [void]$msg.Headers.TryAddWithoutValidation('CSRFPreventionToken', [string]$login.data.CSRFPreventionToken) }
     if ($req.body) {
       $b = [string]$req.body
-      $p.Body = $b
-      if ($b.TrimStart().StartsWith('{')) { $p.ContentType = 'application/json' } else { $p.ContentType = 'application/x-www-form-urlencoded' }
+      $type = 'application/x-www-form-urlencoded'
+      if ($b.TrimStart().StartsWith('{')) { $type = 'application/json' }
+      $msg.Content = [System.Net.Http.StringContent]::new($b, [Text.Encoding]::UTF8, $type)
     }
-    $resp = Invoke-WebRequest @p
-    return @{ ok = $true; host = $t.host; port = $port; fingerprint = $certHash; status = [int]$sc; output = [string]$resp.Content }
+    $r = $http.Client.SendAsync($msg).GetAwaiter().GetResult()
+    $out = $r.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    return @{ ok = $true; host = $t.host; port = $port; fingerprint = $http.Seen; status = [int]$r.StatusCode; output = [string]$out }
   } catch {
+    if ($http.Rejected) { return $changed }
     return New-Fail ('The request failed: ' + $_.Exception.Message) 'command'
+  } finally {
+    $http.Client.Dispose()
   }
 }
 

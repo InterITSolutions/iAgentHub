@@ -350,7 +350,8 @@ function createWindow() {
 /** Claude asking to use a server. Only instances this app started may ask. */
 async function handleAccess(c: AccessCall): Promise<{ status: number; text: string }> {
   const s = manager.list().find((x) => x.id === c.hubId && x.managed && x.alive);
-  if (!s) return { status: 403, text: 'Only Claude instances started in iAgentHub can use servers. Send the header X-iAgentHub-Id with $env:IAGENTHUB_ID.' };
+  const token = String(c.headers['x-iagenthub-token'] ?? '').trim();
+  if (!s || !manager.tokenMatches(s.id, token)) return { status: 403, text: 'Only Claude instances started in iAgentHub can use servers. Send the headers X-iAgentHub-Id with $env:IAGENTHUB_ID and X-iAgentHub-Token with $env:IAGENTHUB_TOKEN.' };
   const h = (k: string) => {
     const v = c.headers[k];
     return String((Array.isArray(v) ? v[0] : v) ?? '').trim();

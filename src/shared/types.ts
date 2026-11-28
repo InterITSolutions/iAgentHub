@@ -276,6 +276,8 @@ export interface AccessGrant {
   entryName: string;
   /** 0 means one command only. */
   until: number;
+  /** For one command: which command (a hash of it), so the approval covers exactly what the user saw. */
+  match?: string;
   at: number;
 }
 
