@@ -1,0 +1,621 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { AccessChoice, AccessEntry, AccessGrant, AccessLogItem, AccessPin, AccessRequest, AccessState } from '../shared/types';
+import { isMailSend } from './google';
+import HELPER from './rdm-helper.ps1';
+
+const isWin = process.platform === 'win32';
+/** How long a request from Claude waits for the user before it answers "still waiting". */
+const WAIT_MS = 100_000;
+const DURATIONS: Record<Exclude<AccessChoice, 'deny' | 'once'>, number> = { '30m': 30 * 60_000, '2h': 2 * 3600_000, '8h': 8 * 3600_000 };
+
+export type AccessReply = { status: number; text: string };
+
+type Waiter = (r: 'allow' | 'deny' | 'timeout') => void;
+type Pending = AccessRequest & { waiters: Waiter[] };
+type Saved = { allowed?: string[]; pins?: Record<string, { fp: string; keyName?: string; at: number }> };
+type HelperResult = { ok: boolean; error?: string; code?: string; [k: string]: unknown };
+
+/** Finds PowerShell 7. The Devolutions module needs it. */
+export function findPwsh(): string | null {
+  const names = isWin ? ['pwsh.exe'] : ['pwsh'];
+  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  if (isWin) {
+    dirs.push(path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'PowerShell', '7'));
+    dirs.push(path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Microsoft', 'WindowsApps'));
+  } else dirs.push('/usr/local/bin', '/opt/homebrew/bin');
+  for (const d of dirs)
+    for (const n of names) {
+      const f = path.join(d, n);
+      try {
+        // lstat, because the Microsoft Store copy is an app alias that existsSync does not see.
+        fs.lstatSync(f);
+        return f;
+      } catch {
+        /* skip */
+      }
+    }
+  return null;
+}
+
+/** Remote Desktop Manager itself, in its usual install folders. */
+function rdmInstalled(): boolean | null {
+  if (!isWin) return null;
+  const dirs = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs')].filter(Boolean) as string[];
+  return dirs.some((d) => {
+    try {
+      return fs.existsSync(path.join(d, 'Devolutions', 'Remote Desktop Manager'));
+    } catch {
+      return false;
+    }
+  });
+}
+
+function short(s: string, n = 300): string {
+  const t = s.replace(/\s+/g, ' ').trim();
+  return t.length > n ? t.slice(0, n - 1) + '…' : t;
+}
+
+function remaining(until: number): string {
+  const m = Math.max(1, Math.round((until - Date.now()) / 60_000));
+  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
+}
+
+/**
+ * Lets Claude use servers stored in Remote Desktop Manager without seeing their passwords.
+ * The user picks which entries may be asked for, and approves each instance for a limited time.
+ * The helper script takes the credentials from RDM and hands them to the connection; only output comes back.
+ */
+export class AccessManager extends EventEmitter {
+  private file: string;
+  private logFile: string;
+  private helperFile: string;
+  private saved: Saved = {};
+  private entries: AccessEntry[] | null = null;
+  private grants: AccessGrant[] = [];
+  private pending: Pending[] = [];
+  private denied = new Map<string, number>();
+  private log: AccessLogItem[] = [];
+  private probe: { module: boolean; poshSsh: boolean; dataSource: string; error?: string } = { module: false, poshSsh: false, dataSource: '' };
+  private probed = false;
+
+  constructor(dir: string, appDir: string) {
+    super();
+    this.file = path.join(dir, 'access.json');
+    this.logFile = path.join(dir, 'access-log.jsonl');
+    this.helperFile = path.join(appDir, 'access-helper.ps1');
+    try {
+      this.saved = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Saved;
+    } catch {
+      this.saved = {};
+    }
+    try {
+      const lines = fs.readFileSync(this.logFile, 'utf8').trim().split('\n').slice(-300);
+      this.log = lines.map((l) => JSON.parse(l) as AccessLogItem).reverse();
+    } catch {
+      this.log = [];
+    }
+    setInterval(() => this.expire(), 30_000).unref();
+  }
+
+  /** Files Claude must not change: the approved list and the helper. */
+  protectedFiles(): string[] {
+    return [this.file, this.logFile, this.helperFile];
+  }
+
+  // ---------- state ----------
+
+  state(): AccessState {
+    this.expire();
+    return {
+      pwsh: findPwsh(),
+      rdmApp: rdmInstalled(),
+      ...this.probe,
+      entries: this.entries,
+      allowed: this.saved.allowed ?? [],
+      grants: this.grants,
+      pending: this.pending.map(({ waiters: _w, ...r }) => r),
+      log: this.log.slice(0, 200),
+      pins: Object.entries(this.saved.pins ?? {}).map(([key, v]): AccessPin => ({ key, fp: v.fp, at: v.at })),
+    };
+  }
+
+  private changed() {
+    this.emit('changed', this.state());
+  }
+
+  private save() {
+    try {
+      fs.writeFileSync(this.file, JSON.stringify(this.saved, null, 2), 'utf8');
+    } catch (e) {
+      console.error('[access] save failed', e);
+    }
+  }
+
+  private addLog(item: Omit<AccessLogItem, 'at'>) {
+    const full: AccessLogItem = { at: Date.now(), ...item, detail: short(item.detail) };
+    this.log.unshift(full);
+    if (this.log.length > 300) this.log.length = 300;
+    try {
+      fs.appendFileSync(this.logFile, JSON.stringify(full) + '\n', 'utf8');
+    } catch {
+      /* the log in memory still works */
+    }
+  }
+
+  private expire() {
+    const now = Date.now();
+    const before = this.grants.length;
+    this.grants = this.grants.filter((g) => g.until === 0 || g.until > now);
+    for (const [k, t] of this.denied) if (t < now) this.denied.delete(k);
+    if (this.grants.length !== before) this.emit('changed', { ...this.state() });
+  }
+
+  private loading: Promise<void> | null = null;
+
+  async load(refresh = false): Promise<AccessState> {
+    // A second caller waits for the reading already under way instead of getting an empty state.
+    if (this.loading) await this.loading;
+    else if (!this.probed || refresh) {
+      this.loading = this.readRdm().finally(() => (this.loading = null));
+      await this.loading;
+    }
+    const st = this.state();
+    this.emit('changed', st);
+    return st;
+  }
+
+  private async readRdm() {
+    {
+      this.probed = true;
+      const pwsh = findPwsh();
+      if (!pwsh) this.probe = { module: false, poshSsh: false, dataSource: '', error: 'PowerShell 7 is not installed.' };
+      else {
+        const p = await this.helper({ action: 'probe' }, 60_000);
+        this.probe = p.ok
+          ? { module: !!p.module, poshSsh: !!p.poshSsh, dataSource: String(p.dataSource ?? ''), error: p.moduleError ? String(p.moduleError) : undefined }
+          : { module: false, poshSsh: false, dataSource: '', error: p.error };
+        // The probe also reads the server list, so loading the module (several seconds) happens once.
+        this.entries = p.ok && this.probe.module && Array.isArray(p.entries) ? (p.entries as AccessEntry[]).sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name)) : null;
+      }
+      if (!pwsh) this.entries = null;
+    }
+  }
+
+  setAllowed(ids: string[]): AccessState {
+    const known = new Set((this.entries ?? []).map((e) => e.id));
+    const next = [...new Set(ids.map(String))].filter((id) => known.has(id) || (this.saved.allowed ?? []).includes(id));
+    this.saved.allowed = next;
+    this.save();
+    // Taking an entry off the list ends its approvals too.
+    const removed = this.grants.filter((g) => !next.includes(g.entryId));
+    for (const g of removed) this.addLog({ instance: g.instance, entryName: g.entryName, kind: 'access', detail: 'Approval ended because the server was taken off the list', result: 'revoked' });
+    this.grants = this.grants.filter((g) => next.includes(g.entryId));
+    this.changed();
+    return this.state();
+  }
+
+  revoke(id: string): AccessState {
+    const gone = id === 'all' ? this.grants : this.grants.filter((g) => g.id === id);
+    for (const g of gone) this.addLog({ instance: g.instance, entryName: g.entryName, kind: 'access', detail: 'Approval ended by you', result: 'revoked' });
+    this.grants = id === 'all' ? [] : this.grants.filter((g) => g.id !== id);
+    this.changed();
+    return this.state();
+  }
+
+  /** Development aid: shows the approval window without a real request. Nothing runs when it is answered. */
+  simulateRequest(r: Omit<AccessRequest, 'id' | 'at' | 'hubId'>) {
+    this.pending.push({ ...r, hubId: 'dev-test', id: crypto.randomUUID(), at: Date.now(), waiters: [] });
+    this.emit('request', r);
+    this.changed();
+  }
+
+  /** Approvals end when their instance closes. */
+  keepOnly(alive: Set<string>) {
+    const gone = this.grants.filter((g) => !alive.has(g.hubId));
+    const waiting = this.pending.filter((p) => !alive.has(p.hubId) && p.hubId !== 'dev-test');
+    if (!gone.length && !waiting.length) return;
+    this.grants = this.grants.filter((g) => alive.has(g.hubId));
+    for (const p of waiting) this.decide(p.id, 'deny');
+    this.changed();
+  }
+
+  revokeInstance(hubId: string) {
+    const before = this.grants.length;
+    this.grants = this.grants.filter((g) => g.hubId !== hubId);
+    for (const p of this.pending.filter((x) => x.hubId === hubId)) this.decide(p.id, 'deny');
+    if (this.grants.length !== before) this.changed();
+  }
+
+  forgetPin(key: string): AccessState {
+    if (this.saved.pins?.[key]) {
+      delete this.saved.pins[key];
+      this.save();
+      this.addLog({ instance: '', entryName: key, kind: 'key', detail: 'Remembered server key removed; the next connection remembers the new one', result: 'revoked' });
+    }
+    this.changed();
+    return this.state();
+  }
+
+  decide(requestId: string, choice: AccessChoice): AccessState {
+    const p = this.pending.find((x) => x.id === requestId);
+    if (!p) return this.state();
+    this.pending = this.pending.filter((x) => x.id !== requestId);
+    if (choice === 'deny') {
+      this.denied.set(`${p.hubId}|${p.entryId}`, Date.now() + 120_000);
+      this.addLog({ instance: p.instance, entryName: p.entryName, kind: p.kind, detail: p.detail, result: 'denied' });
+      for (const w of p.waiters) w('deny');
+    } else {
+      const until = choice === 'once' ? 0 : Date.now() + DURATIONS[choice];
+      this.grants.push({ id: crypto.randomUUID(), hubId: p.hubId, instance: p.instance, entryId: p.entryId, entryName: p.entryName, until, at: Date.now() });
+      this.addLog({
+        instance: p.instance,
+        entryName: p.entryName,
+        kind: 'access',
+        detail: choice === 'once' ? 'Approved for one command' : `Approved for ${choice.replace('m', ' min').replace('h', ' h')}`,
+        result: 'approved',
+      });
+      for (const w of p.waiters) w('allow');
+    }
+    this.changed();
+    return this.state();
+  }
+
+  // ---------- requests from Claude ----------
+
+  private findEntry(ref: string): AccessEntry | { error: string } {
+    const allowed = new Set(this.saved.allowed ?? []);
+    const list = (this.entries ?? []).filter((e) => allowed.has(e.id));
+    const r = ref.trim().toLowerCase();
+    if (!r) return { error: 'Say which server: add the header X-Entry with its name from /access/list.' };
+    const exact = list.find((e) => e.id.toLowerCase() === r || e.name.toLowerCase() === r);
+    if (exact) return exact;
+    const part = list.filter((e) => e.name.toLowerCase().includes(r) || e.host === r);
+    if (part.length === 1) return part[0];
+    if (part.length > 1) return { error: `"${ref}" matches several servers: ${part.map((e) => e.name).join(', ')}. Use the full name.` };
+    const anywhere = (this.entries ?? []).find((e) => e.name.toLowerCase() === r || e.id.toLowerCase() === r || e.name.toLowerCase().includes(r));
+    if (anywhere)
+      return { error: `"${anywhere.name}" is not on the list of servers Claude may use. Tell the user; they can add it in iAgentHub → Settings → Server access.` };
+    return { error: `No server called "${ref}" is on the list. Run /access/list to see the names.` };
+  }
+
+  async list(hubId: string): Promise<AccessReply> {
+    if (!this.entries) await this.load();
+    const allowed = new Set(this.saved.allowed ?? []);
+    const list = (this.entries ?? []).filter((e) => allowed.has(e.id));
+    if (!this.probe.module) return { status: 503, text: `Server access is not set up: ${this.probe.error ?? 'the Devolutions module is missing'}. The user can set it up in iAgentHub → Settings → Server access.` };
+    if (!list.length) return { status: 200, text: 'The user has not allowed any server yet. They can do it in iAgentHub → Settings → Server access.' };
+    const lines = list.map((e) => {
+      const g = this.activeGrant(hubId, e.id);
+      const kind = e.type === 'WebBrowser' ? `web ${e.host}:${e.port || 443} (API and SSH on port 22)` : `SSH ${e.host}${e.port ? ':' + e.port : ''}`;
+      const state = g ? (g.until === 0 ? 'approved for one command' : `approved, ${remaining(g.until)} left`) : 'needs approval';
+      return `- ${e.name} | ${kind} | ${state}`;
+    });
+    return { status: 200, text: `Servers you may ask for (the user approves each one):\n${lines.join('\n')}\n` };
+  }
+
+  private activeGrant(hubId: string, entryId: string): AccessGrant | undefined {
+    const now = Date.now();
+    return this.grants.find((g) => g.hubId === hubId && g.entryId === entryId && (g.until === 0 || g.until > now));
+  }
+
+  private waitForUser(req: Omit<AccessRequest, 'id' | 'at'>): Promise<'allow' | 'deny' | 'timeout'> {
+    return new Promise((resolve) => {
+      let p = this.pending.find((x) => x.hubId === req.hubId && x.entryId === req.entryId);
+      if (!p) {
+        p = { ...req, id: crypto.randomUUID(), at: Date.now(), waiters: [] };
+        this.pending.push(p);
+        this.emit('request', p);
+        this.changed();
+      }
+      let done = false;
+      const w: Waiter = (r) => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        resolve(r);
+      };
+      p.waiters.push(w);
+      const t = setTimeout(() => {
+        if (p) p.waiters = p.waiters.filter((x) => x !== w);
+        w('timeout');
+      }, WAIT_MS);
+    });
+  }
+
+  /** One SSH command or one Proxmox API call, after the checks and, if needed, the user's approval. */
+  async run(hubId: string, instance: string, kind: 'ssh' | 'api', ref: string, opts: { command?: string; method?: string; path?: string; body?: string; timeout?: number }): Promise<AccessReply> {
+    if (!this.entries) await this.load();
+    if (!this.probe.module) return { status: 503, text: `Server access is not set up: ${this.probe.error ?? 'the Devolutions module is missing'}.` };
+    const found = this.findEntry(ref);
+    if ('error' in found) {
+      this.addLog({ instance, entryName: ref, kind, detail: opts.command ?? `${opts.method ?? 'GET'} ${opts.path ?? ''}`, result: 'blocked', note: found.error });
+      this.changed();
+      return { status: 403, text: found.error };
+    }
+    const e = found;
+    const detail = kind === 'ssh' ? String(opts.command ?? '') : `${(opts.method ?? 'GET').toUpperCase()} ${opts.path ?? ''}${opts.body ? ' ' + opts.body : ''}`;
+    if (kind === 'ssh' && !detail.trim()) return { status: 400, text: 'Send the command as the request body.' };
+    if (kind === 'api' && !opts.path) return { status: 400, text: 'Add the header X-Path, for example /nodes.' };
+
+    const deniedUntil = this.denied.get(`${hubId}|${e.id}`);
+    if (deniedUntil && deniedUntil > Date.now()) return { status: 403, text: `The user said no to ${e.name}. Do not ask again unless the user asks you to.` };
+
+    let grant = this.activeGrant(hubId, e.id);
+    if (!grant) {
+      const r = await this.waitForUser({ hubId, instance, entryId: e.id, entryName: e.name, host: e.host, kind, detail: short(detail, 2000) });
+      if (r === 'timeout') return { status: 202, text: `Waiting for the user to approve ${e.name} in iAgentHub. Run the same request again to keep waiting.` };
+      if (r === 'deny') return { status: 403, text: `The user said no to ${e.name}. Do not ask again unless the user asks you to.` };
+      grant = this.activeGrant(hubId, e.id);
+      if (!grant) return { status: 403, text: 'The approval ended before the command ran.' };
+    }
+    if (grant.until === 0) this.grants = this.grants.filter((g) => g.id !== grant!.id);
+
+    const pins = (this.saved.pins ??= {});
+    const timeout = Math.min(Math.max(Number(opts.timeout) || 120, 5), 600);
+    let res: HelperResult;
+    let pinKey = '';
+    if (kind === 'ssh') {
+      const port = e.type === 'SSHShell' && e.port ? e.port : 22;
+      pinKey = `ssh ${e.host}:${port}`;
+      const pin = pins[pinKey];
+      res = await this.helper({ action: 'ssh', id: e.id, command: opts.command, timeout, port, pin: pin ? { fp: pin.fp, keyName: pin.keyName } : null }, (timeout + 60) * 1000);
+    } else {
+      pinKey = `tls ${e.host}:${e.port || 8006}`;
+      res = await this.helper({ action: 'api', id: e.id, method: opts.method, path: opts.path, body: opts.body, timeout, certPin: pins[pinKey]?.fp ?? null }, (timeout + 60) * 1000);
+    }
+    if (res.ok && res.fingerprint && !pins[pinKey]) {
+      pins[pinKey] = { fp: String(res.fingerprint), keyName: res.keyName ? String(res.keyName) : undefined, at: Date.now() };
+      this.save();
+    }
+
+    if (!res.ok) {
+      const changedKey = res.code === 'host-key-changed' || res.code === 'cert-changed';
+      this.addLog({ instance, entryName: e.name, kind, detail, result: changedKey ? 'blocked' : 'error', note: res.error });
+      this.changed();
+      const extra = changedKey ? ' Tell the user. If the server was reinstalled, they can remove the remembered key in iAgentHub → Settings → Server access.' : '';
+      return { status: changedKey ? 409 : 502, text: (res.error ?? 'It did not work.') + extra };
+    }
+    if (kind === 'ssh') {
+      const exit = Number(res.exitStatus ?? 0);
+      this.addLog({ instance, entryName: e.name, kind, detail, result: 'ok', note: `exit ${exit}` });
+      this.changed();
+      let text = String(res.output ?? '');
+      if (res.error) text += (text ? '\n' : '') + '[stderr]\n' + String(res.error);
+      if (text.length > 200_000) text = text.slice(0, 200_000) + '\n[output cut at 200 KB]';
+      return { status: 200, text: `${text}${text.endsWith('\n') || !text ? '' : '\n'}[exit ${exit}]\n` };
+    }
+    const status = Number(res.status ?? 0);
+    this.addLog({ instance, entryName: e.name, kind, detail, result: status >= 400 ? 'error' : 'ok', note: `HTTP ${status}` });
+    this.changed();
+    let text = String(res.output ?? '');
+    if (text.length > 200_000) text = text.slice(0, 200_000) + '\n[output cut at 200 KB]';
+    return { status: 200, text: `[HTTP ${status}]\n${text}\n` };
+  }
+
+  async openInRdm(entryId: string) {
+    const r = await this.helper({ action: 'open', id: entryId }, 60_000);
+    if (!r.ok) throw new Error(r.error ?? 'Could not open the entry.');
+  }
+
+  // ---------- installing ----------
+
+  async install(part: 'pwsh' | 'module' | 'poshSsh' | 'rdm', log: (l: string) => void): Promise<AccessState> {
+    if (part === 'rdm') {
+      if (!isWin) throw new Error('Install Remote Desktop Manager from devolutions.net.');
+      await this.exec('winget', ['install', '--id', 'Devolutions.RemoteDesktopManager', '-e', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity'], log);
+      log('Open Remote Desktop Manager once so it creates its data source, then press "Read the list again".');
+    } else if (part === 'pwsh') {
+      await this.exec(isWin ? 'winget' : 'brew', isWin ? ['install', '--id', 'Microsoft.PowerShell', '-e', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity'] : ['install', '--cask', 'powershell'], log);
+    } else {
+      const pwsh = findPwsh();
+      if (!pwsh) throw new Error('Install PowerShell 7 first.');
+      const mod = part === 'module' ? 'Devolutions.PowerShell' : 'Posh-SSH';
+      const script = `$ProgressPreference='SilentlyContinue'; Install-Module ${mod} -Scope CurrentUser -Force -AllowClobber -Repository PSGallery -ErrorAction Stop; 'Installed ' + (Get-Module -ListAvailable ${mod} | Select-Object -First 1).Version`;
+      await this.exec(pwsh, ['-NoProfile', '-NonInteractive', '-Command', script], log);
+    }
+    return this.load(true);
+  }
+
+  private exec(file: string, args: string[], log: (l: string) => void): Promise<void> {
+    return new Promise((resolve, reject) => {
+      log(`> ${path.basename(file)} ${args.join(' ')}`);
+      const p = spawn(file, args, { windowsHide: true });
+      const on = (b: Buffer) =>
+        b
+          .toString('utf8')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .forEach(log);
+      p.stdout.on('data', on);
+      p.stderr.on('data', on);
+      p.on('error', (e) => reject(e));
+      p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`It stopped with code ${code}. See the log below.`))));
+    });
+  }
+
+  // ---------- helper ----------
+
+  private ensureHelper() {
+    let cur = '';
+    try {
+      cur = fs.readFileSync(this.helperFile, 'utf8');
+    } catch {
+      /* not written yet */
+    }
+    // Written again whenever it differs, so a changed copy is never run.
+    if (cur !== HELPER) fs.writeFileSync(this.helperFile, HELPER, 'utf8');
+  }
+
+  /**
+   * Commands go to a helper that stays open for a few minutes, so Remote Desktop Manager is opened once
+   * (about 7 seconds) instead of for every command. Reading the server list always starts a fresh one.
+   */
+  private async helper(input: Record<string, unknown>, timeoutMs: number): Promise<HelperResult> {
+    if (input.action === 'probe' || this.worker?.busy) return this.helperOnce(input, timeoutMs);
+    const r = await this.helperWorker(input, timeoutMs);
+    // The open helper may not know an entry added since it started.
+    if (r.code === 'no-entry' || r.code === 'worker') {
+      this.stopWorker();
+      return this.helperOnce(input, timeoutMs);
+    }
+    return r;
+  }
+
+  private worker: { p: ChildProcessWithoutNullStreams; busy: boolean; buf: string; done?: (r: HelperResult) => void; idle?: NodeJS.Timeout } | null = null;
+
+  private stopWorker() {
+    const w = this.worker;
+    this.worker = null;
+    if (!w) return;
+    if (w.idle) clearTimeout(w.idle);
+    try {
+      w.p.stdin.end();
+      w.p.kill();
+    } catch {
+      /* already gone */
+    }
+  }
+
+  private helperWorker(input: Record<string, unknown>, timeoutMs: number): Promise<HelperResult> {
+    return new Promise((resolve) => {
+      const pwsh = findPwsh();
+      if (!pwsh) return resolve({ ok: false, error: 'PowerShell 7 is not installed.', code: 'no-pwsh' });
+      if (!this.worker) {
+        try {
+          this.ensureHelper();
+        } catch (e) {
+          return resolve({ ok: false, error: `Could not write the helper: ${(e as Error).message}` });
+        }
+        const p = spawn(pwsh, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', this.helperFile, 'serve'], { windowsHide: true });
+        const w: NonNullable<AccessManager['worker']> = { p, busy: false, buf: '' };
+        this.worker = w;
+        p.stdout.on('data', (b: Buffer) => {
+          w.buf += b.toString('utf8');
+          let nl: number;
+          while ((nl = w.buf.indexOf('\n')) >= 0) {
+            const line = w.buf.slice(0, nl).trim();
+            w.buf = w.buf.slice(nl + 1);
+            if (!line.startsWith('@@HUB@@')) continue;
+            let r: HelperResult;
+            try {
+              r = JSON.parse(line.slice(7)) as HelperResult;
+            } catch {
+              r = { ok: false, error: 'The helper gave an answer iAgentHub could not read.' };
+            }
+            const done = w.done;
+            w.done = undefined;
+            done?.(r);
+          }
+        });
+        p.stderr.on('data', () => undefined);
+        const gone = () => {
+          if (this.worker === w) this.worker = null;
+          const done = w.done;
+          w.done = undefined;
+          done?.({ ok: false, error: 'The helper stopped.', code: 'worker' });
+        };
+        p.on('error', gone);
+        p.on('close', gone);
+      }
+      const w = this.worker;
+      if (w.idle) clearTimeout(w.idle);
+      w.busy = true;
+      const t = setTimeout(() => {
+        w.done = undefined;
+        this.stopWorker();
+        resolve({ ok: false, error: 'It took too long and was stopped.', code: 'timeout' });
+      }, timeoutMs);
+      w.done = (r) => {
+        clearTimeout(t);
+        w.busy = false;
+        w.idle = setTimeout(() => this.stopWorker(), 3 * 60_000);
+        w.idle.unref();
+        resolve(r);
+      };
+      w.p.stdin.write(JSON.stringify(input) + '\n', 'utf8');
+    });
+  }
+
+  private helperOnce(input: Record<string, unknown>, timeoutMs: number): Promise<HelperResult> {
+    return new Promise((resolve) => {
+      const pwsh = findPwsh();
+      if (!pwsh) return resolve({ ok: false, error: 'PowerShell 7 is not installed.', code: 'no-pwsh' });
+      try {
+        this.ensureHelper();
+      } catch (e) {
+        return resolve({ ok: false, error: `Could not write the helper: ${(e as Error).message}` });
+      }
+      const p = spawn(pwsh, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', this.helperFile], { windowsHide: true });
+      let out = '';
+      let err = '';
+      const t = setTimeout(() => {
+        p.kill();
+        resolve({ ok: false, error: 'It took too long and was stopped.', code: 'timeout' });
+      }, timeoutMs);
+      p.stdout.on('data', (b: Buffer) => {
+        out += b.toString('utf8');
+        if (out.length > 64 * 1024 * 1024) p.kill();
+      });
+      p.stderr.on('data', (b: Buffer) => {
+        err += b.toString('utf8');
+      });
+      p.on('error', (e) => {
+        clearTimeout(t);
+        resolve({ ok: false, error: e.message });
+      });
+      p.on('close', () => {
+        clearTimeout(t);
+        const i = out.lastIndexOf('@@HUB@@');
+        if (i < 0) return resolve({ ok: false, error: short(err || out || 'The helper gave no answer.', 600) });
+        try {
+          resolve(JSON.parse(out.slice(i + 7).trim()) as HelperResult);
+        } catch {
+          resolve({ ok: false, error: 'The helper gave an answer iAgentHub could not read.' });
+        }
+      });
+      p.stdin.end(JSON.stringify(input), 'utf8');
+    });
+  }
+}
+
+/**
+ * Commands that would read Remote Desktop Manager passwords directly, or change iAgentHub's access files.
+ * The hub's PreToolUse hook refuses them, so Claude goes through the approval instead.
+ */
+const BLOCKED = [
+  /Get-RDM\w*(Password|Credential)/i,
+  /Get-RDMEntry(Password|Credentials)/i,
+  /Get-DSPam(Password|Credential)/i,
+  /ClearTextPassword|PasswordResolved|SensitiveResolved/i,
+  /access-helper\.ps1/i,
+  /Devolutions[\\/]+RemoteDesktopManager[\\/].*\.(db|cfg|cfgx|xml)/i,
+];
+
+export type GuardResult = { decision: 'deny' | 'ask'; reason: string } | null;
+
+export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[] = []): GuardResult {
+  const tool = String(p.tool_name ?? '');
+  if (isMailSend(tool))
+    return { decision: 'ask', reason: 'iAgentHub: this sends an email. Check the recipients, subject and text, then allow it only if it is right.' };
+  const input = (p.tool_input ?? {}) as Record<string, unknown>;
+  let text = '';
+  if (tool === 'Bash' || tool === 'PowerShell') text = String(input.command ?? '');
+  else if (['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'].includes(tool)) text = [input.file_path, input.path, input.pattern, input.notebook_path].filter(Boolean).join(' ');
+  else return null;
+  if (!text) return null;
+  const norm = (x: string) => x.replace(/[\\/]+/g, '/').toLowerCase();
+  const flat = norm(text);
+  const hitsFile = protectedFiles.some((f) => flat.includes(norm(f)));
+  if (hitsFile || BLOCKED.some((r) => r.test(text)))
+    return {
+      decision: 'deny',
+      reason: 'iAgentHub blocks reading Remote Desktop Manager passwords and changing its access settings. To run something on a server, use the iAgentHub access endpoint (/access/ssh or /access/api); the user approves it there.',
+    };
+  return null;
+}

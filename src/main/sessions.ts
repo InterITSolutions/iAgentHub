@@ -1,0 +1,672 @@
+import * as pty from '@lydell/node-pty';
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { CreateOptions, HubSession, ResumeOptions, SessionStatus, Snapshot } from '../shared/types';
+import { describeTool } from './describe';
+import type { HookPayload } from './hookServer';
+import { findTranscript, readTranscriptInfo, UsageTracker } from './transcripts';
+
+const MAX_BUFFER = 768 * 1024;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+interface Entry {
+  meta: HubSession;
+  proc?: pty.IPty;
+  buffer: string;
+  /** Total characters ever emitted for this entry; terminal chunks are positioned by it. */
+  offset: number;
+  pending: string;
+  pendingStart: number;
+  flushTimer?: NodeJS.Timeout;
+  lastRefresh: number;
+  refreshTimer?: NodeJS.Timeout;
+  startTimer?: NodeJS.Timeout;
+  /** A hook arrived since the process started. */
+  sawHook?: boolean;
+  trustWaiting?: boolean;
+  usage?: UsageTracker;
+  /** File content before Claude first changed it in this run (null: the file did not exist). */
+  originals?: Map<string, string | null>;
+}
+
+function findOnPath(exe: string): string | undefined {
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    const f = path.join(dir, exe);
+    if (fs.existsSync(f)) return f;
+  }
+  return undefined;
+}
+
+/** Windows PowerShell 5.1 does not escape embedded quotes when it passes an argument to a native program. */
+function escapeForLegacyPowerShell(s: string): string {
+  let r = s.replace(/(\\*)"/g, (_m, bs: string) => bs + bs + '\\"');
+  if (/\s/.test(r)) r = r.replace(/(\\+)$/, '$1$1');
+  return r;
+}
+
+function buildLaunch(claudeArgs: string[], prompt?: string): { file: string; args: string[]; promptEnv?: string; sysEnv: string } {
+  if (process.platform === 'win32') {
+    const pwsh = findOnPath('pwsh.exe');
+    let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; claude ' + claudeArgs.join(' ') + ' --append-system-prompt $env:IAGENTHUB_SYSTEM';
+    // The status line that reports plan usage to the app (see usage.ts).
+    if (process.env.IAGENTHUB_SETTINGS) cmd += ' --settings $env:IAGENTHUB_SETTINGS';
+    const sysEnv = pwsh ? HUB_SYSTEM_PROMPT : escapeForLegacyPowerShell(HUB_SYSTEM_PROMPT);
+    let promptEnv: string | undefined;
+    if (prompt) {
+      cmd += ' $env:IAGENTHUB_PROMPT';
+      promptEnv = pwsh ? prompt : escapeForLegacyPowerShell(prompt);
+    }
+    return { file: pwsh ?? 'powershell.exe', args: ['-NoLogo', '-NoExit', '-Command', cmd], promptEnv, sysEnv };
+  }
+  const sh = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
+  let cmd = 'claude ' + claudeArgs.join(' ') + ' --append-system-prompt "$IAGENTHUB_SYSTEM"';
+  if (process.env.IAGENTHUB_SETTINGS) cmd += ' --settings "$IAGENTHUB_SETTINGS"';
+  if (prompt) cmd += ' "$IAGENTHUB_PROMPT"';
+  cmd += `; exec '${sh}' -l -i`;
+  return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: prompt, sysEnv: HUB_SYSTEM_PROMPT };
+}
+
+/** A short, safe worktree name from the instance's name or first task. */
+function worktreeName(from: string): string {
+  const slug = from
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'dj')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 28)
+    .replace(/-+$/, '');
+  return `hub-${slug || 'rad'}-${randomUUID().slice(0, 4)}`;
+}
+
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+
+function toolFile(p: HookPayload): string | undefined {
+  const i = (p.tool_input ?? {}) as Record<string, unknown>;
+  const f = typeof i.file_path === 'string' ? i.file_path : typeof i.notebook_path === 'string' ? i.notebook_path : '';
+  if (!f) return undefined;
+  const base = typeof p.cwd === 'string' && p.cwd ? p.cwd : process.cwd();
+  return path.resolve(base, f);
+}
+
+function samePath(a: string, b: string) {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+/** Tells Claude how to show a file in the hub's editor. */
+const HUB_SYSTEM_PROMPT =
+  'You are running inside iAgentHub, a desktop app that shows this terminal next to a code editor. ' +
+  'When the user asks you to open or show a file, open it in the iAgentHub editor by running this command (absolute path): ' +
+  'curl -s -X POST http://127.0.0.1:47821/open -H "X-iAgentHub-Id: $IAGENTHUB_ID" --data-binary "<absolute file path>" ' +
+  '(in PowerShell use $env:IAGENTHUB_ID and curl.exe). Do not print the file content unless asked; the user sees it in the editor. ' +
+  'iAgentHub can also run commands on servers saved in Remote Desktop Manager, without you ever seeing a password. ' +
+  'Use it only when the user asks you to do something on a server, and never connect anywhere on your own. ' +
+  'See which servers you may ask for: curl.exe -s http://127.0.0.1:47821/access/list -H "X-iAgentHub-Id: $env:IAGENTHUB_ID". ' +
+  'Run a shell command over SSH: curl.exe -s -X POST http://127.0.0.1:47821/access/ssh -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-Entry: <server name>" --data-binary "<command>" ' +
+  '(for a long script, save it to a file and send --data-binary "@<file>"). ' +
+  'Call the Proxmox API of a web entry: curl.exe -s -X POST http://127.0.0.1:47821/access/api -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-Entry: <server name>" -H "X-Method: GET" -H "X-Path: /nodes" ' +
+  '(paths are under /api2/json; a body is sent as JSON when it starts with {). Web entries also take SSH on port 22. ' +
+  'The user approves each server in iAgentHub for a limited time. If the answer says it is waiting for approval, run the same request again. ' +
+  'If the user says no, do not ask again. Never try to read passwords from Remote Desktop Manager yourself. ' +
+  'When you write an email for the user, do not add a signature or a name block at the end: iAgentHub adds the user’s own signature when the email is saved or sent. ' +
+  'Put formatted text in htmlBody and the same text without formatting in body. ' +
+  'Before you send, reply to or forward an email, show the user the recipients, subject and full text and wait for their OK; iAgentHub asks them to confirm as well.';
+
+const INHERITED_SESSION_VARS = new Set(['CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT', 'AI_AGENT', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION']);
+
+function stripAnsi(s: string): string {
+  return s.replace(/\x1b\[[0-9;?<>=]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g, ' ');
+}
+
+function childEnv(hubId: string, promptEnv: string | undefined, sysEnv: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (typeof v === 'string') env[k] = v;
+  // Variables that would make Claude Code think it runs inside another Claude Code session.
+  for (const k of Object.keys(env)) {
+    if (INHERITED_SESSION_VARS.has(k) || /^CLAUDE_CODE_(ENTRYPOINT|EXECPATH|SSE_PORT|SESSION|PARENT|CHILD|MESSAGING)/.test(k)) delete env[k];
+  }
+  env.TERM = 'xterm-256color';
+  env.COLORTERM = 'truecolor';
+  if (process.platform !== 'win32' && !env.LANG) env.LANG = 'en_US.UTF-8';
+  env.IAGENTHUB_ID = hubId;
+  env.IAGENTHUB_SYSTEM = sysEnv;
+  if (promptEnv) env.IAGENTHUB_PROMPT = promptEnv;
+  else delete env.IAGENTHUB_PROMPT;
+  return env;
+}
+
+export class SessionManager extends EventEmitter {
+  private entries = new Map<string, Entry>();
+  private saveTimer?: NodeJS.Timeout;
+  private closing = false;
+
+  constructor(private storeFile: string) {
+    super();
+    this.load();
+    setInterval(() => this.pruneExternal(), 60_000).unref();
+  }
+
+  // ---------- state ----------
+
+  list(): HubSession[] {
+    return [...this.entries.values()].map((e) => ({ ...e.meta }));
+  }
+
+  private newEntry(meta: HubSession): Entry {
+    return { meta, buffer: '', offset: 0, pending: '', pendingStart: 0, lastRefresh: 0 };
+  }
+
+  private load() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.storeFile, 'utf8')) as { sessions?: HubSession[] };
+      for (const m of raw.sessions ?? []) {
+        if (!m?.id || !m.cwd) continue;
+        const meta: HubSession = { ...m, managed: true, alive: false, ranThisRun: false, status: 'ended', activity: undefined, waitingReason: undefined };
+        this.entries.set(meta.id, this.newEntry(meta));
+      }
+    } catch {
+      /* first run */
+    }
+  }
+
+  /** Saves to a new file from now on (the data folder changed). */
+  setStoreFile(file: string) {
+    this.storeFile = file;
+    this.saveNow();
+  }
+
+  private scheduleSave() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => this.saveNow(), 600);
+  }
+
+  saveNow() {
+    const sessions = [...this.entries.values()]
+      .filter((e) => e.meta.managed)
+      .map((e) => {
+        const { activity: _a, waitingReason: _w, alive: _l, ranThisRun: _r, ...rest } = e.meta;
+        return rest;
+      });
+    try {
+      fs.mkdirSync(path.dirname(this.storeFile), { recursive: true });
+      fs.writeFileSync(this.storeFile, JSON.stringify({ sessions }, null, 2), 'utf8');
+    } catch (e) {
+      console.error('[store] save failed', e);
+    }
+  }
+
+  private changed() {
+    this.emit('changed');
+    this.scheduleSave();
+  }
+
+  private setStatus(e: Entry, status: SessionStatus, extra: Partial<HubSession> = {}) {
+    const prev = e.meta.status;
+    if (prev !== status) e.meta.statusSince = Date.now();
+    Object.assign(e.meta, extra, { status, updatedAt: Date.now() });
+    if (prev !== status) this.emit('status', { ...e.meta }, prev);
+    this.changed();
+  }
+
+  // ---------- launching ----------
+
+  create(o: CreateOptions): string {
+    const cwd = this.checkFolder(o.cwd);
+    const id = randomUUID();
+    const now = Date.now();
+    const prompt = o.prompt?.trim() || undefined;
+    const meta: HubSession = {
+      id,
+      claudeSessionId: id,
+      cwd,
+      name: o.name?.trim() || undefined,
+      firstPrompt: prompt,
+      lastPrompt: prompt,
+      status: 'starting',
+      statusSince: now,
+      createdAt: now,
+      updatedAt: now,
+      managed: true,
+      alive: false,
+      ranThisRun: true,
+    };
+    const args = ['--session-id', id];
+    if (o.worktree) {
+      meta.worktree = worktreeName(o.name || prompt || path.basename(cwd));
+      args.push('--worktree', meta.worktree);
+    }
+    const e = this.newEntry(meta);
+    this.entries.set(id, e);
+    this.spawn(e, args, prompt, o.cols, o.rows);
+    return id;
+  }
+
+  resume(o: ResumeOptions): string {
+    if (!UUID_RE.test(o.claudeSessionId)) throw new Error('Invalid session id.');
+    const existing = [...this.entries.values()].find((e) => e.meta.managed && e.meta.claudeSessionId === o.claudeSessionId);
+    if (existing) {
+      if (!existing.proc) this.restart(existing.meta.id, o.cols, o.rows);
+      return existing.meta.id;
+    }
+    const cwd = this.checkFolder(o.cwd);
+    const id = randomUUID();
+    const now = Date.now();
+    const meta: HubSession = {
+      id,
+      claudeSessionId: o.claudeSessionId,
+      cwd,
+      name: o.name?.trim() || undefined,
+      status: 'starting',
+      statusSince: now,
+      createdAt: now,
+      updatedAt: now,
+      managed: true,
+      alive: false,
+      ranThisRun: true,
+      transcriptPath: findTranscript(o.claudeSessionId),
+    };
+    const e = this.newEntry(meta);
+    this.entries.set(id, e);
+    this.spawn(e, this.resumeArgs(meta.claudeSessionId), undefined, o.cols, o.rows);
+    void this.refresh(e, true);
+    return id;
+  }
+
+  restart(id: string, cols: number, rows: number) {
+    const e = this.entries.get(id);
+    if (!e || e.proc) return;
+    this.checkFolder(e.meta.cwd);
+    e.buffer = '';
+    this.emit('reset', id);
+    e.meta.ranThisRun = true;
+    this.spawn(e, this.resumeArgs(e.meta.claudeSessionId), undefined, cols, rows);
+  }
+
+  /** A conversation with no messages has no transcript yet; it cannot be resumed, so it starts fresh with the same id. */
+  private resumeArgs(sessionId: string): string[] {
+    return findTranscript(sessionId) ? ['--resume', sessionId] : ['--session-id', sessionId];
+  }
+
+  /** A worktree instance continues inside its worktree folder; its conversation is saved there. */
+  private runDir(m: HubSession): string {
+    if (m.worktreePath && fs.existsSync(m.worktreePath)) return m.worktreePath;
+    return m.cwd;
+  }
+
+  private checkFolder(p: string): string {
+    const cwd = path.resolve(p);
+    let ok = false;
+    try {
+      ok = fs.statSync(cwd).isDirectory();
+    } catch {
+      ok = false;
+    }
+    if (!ok) throw new Error(`Folder not found: ${cwd}`);
+    return cwd;
+  }
+
+  private spawn(e: Entry, claudeArgs: string[], prompt: string | undefined, cols: number, rows: number) {
+    const spec = buildLaunch(claudeArgs, prompt);
+    let proc: pty.IPty;
+    try {
+      proc = pty.spawn(spec.file, spec.args, {
+        name: 'xterm-256color',
+        cols: Math.max(20, Math.floor(cols) || 120),
+        rows: Math.max(5, Math.floor(rows) || 34),
+        cwd: this.runDir(e.meta),
+        env: childEnv(e.meta.id, spec.promptEnv, spec.sysEnv),
+      });
+    } catch (err) {
+      this.setStatus(e, 'error', { alive: false, waitingReason: `Terminal did not start: ${(err as Error).message}` });
+      throw err;
+    }
+    e.proc = proc;
+    e.sawHook = false;
+    e.trustWaiting = false;
+    e.meta.alive = true;
+    this.setStatus(e, 'starting', { activity: undefined, waitingReason: undefined });
+
+    proc.onData((d) => this.pushData(e, d));
+    proc.onExit(() => {
+      if (e.proc !== proc) return;
+      this.flush(e);
+      e.proc = undefined;
+      clearTimeout(e.startTimer);
+      this.setStatus(e, 'ended', { alive: false, activity: undefined, waitingReason: undefined });
+    });
+
+    clearTimeout(e.startTimer);
+    e.startTimer = setTimeout(() => {
+      if (e.proc === proc && e.meta.status === 'starting') this.setStatus(e, 'idle');
+    }, 6000);
+  }
+
+  // ---------- terminal I/O ----------
+
+  private pushData(e: Entry, d: string) {
+    // Before the first hook, the folder-trust question is the one thing Claude can wait on; hooks don't report it.
+    if (!e.sawHook && !e.trustWaiting && (e.meta.status === 'starting' || e.meta.status === 'idle') && /trust\s*this\s*folder/i.test(stripAnsi(e.buffer.slice(-6000) + d))) {
+      clearTimeout(e.startTimer);
+      e.trustWaiting = true;
+      this.setStatus(e, 'waiting', { waitingReason: 'Asks whether you trust this folder' });
+    }
+    e.buffer += d;
+    if (e.buffer.length > MAX_BUFFER) {
+      let cut = e.buffer.length - MAX_BUFFER;
+      const nl = e.buffer.indexOf('\n', cut);
+      if (nl !== -1 && nl - cut < 4096) cut = nl + 1;
+      e.buffer = e.buffer.slice(cut);
+    }
+    if (!e.pending) e.pendingStart = e.offset;
+    e.pending += d;
+    e.offset += d.length;
+    if (!e.flushTimer) e.flushTimer = setTimeout(() => this.flush(e), 8);
+  }
+
+  private flush(e: Entry) {
+    clearTimeout(e.flushTimer);
+    e.flushTimer = undefined;
+    if (!e.pending) return;
+    this.emit('data', { id: e.meta.id, start: e.pendingStart, data: e.pending });
+    e.pending = '';
+  }
+
+  snapshot(id: string): Snapshot {
+    const e = this.entries.get(id);
+    if (!e) return { data: '', end: 0 };
+    this.flush(e);
+    return { data: e.buffer, end: e.offset };
+  }
+
+  write(id: string, data: string) {
+    const e = this.entries.get(id);
+    if (!e?.proc) return;
+    e.proc.write(data);
+    if (e.trustWaiting && data.includes('\r')) {
+      e.trustWaiting = false;
+      if (e.meta.status === 'waiting') this.setStatus(e, 'idle', { waitingReason: undefined });
+    }
+  }
+
+  resize(id: string, cols: number, rows: number) {
+    const p = this.entries.get(id)?.proc;
+    if (!p || !(cols > 0) || !(rows > 0)) return;
+    try {
+      p.resize(Math.floor(cols), Math.floor(rows));
+    } catch {
+      /* process already gone */
+    }
+  }
+
+  kill(id: string) {
+    const e = this.entries.get(id);
+    try {
+      e?.proc?.kill();
+    } catch {
+      /* already gone */
+    }
+  }
+
+  remove(id: string) {
+    const e = this.entries.get(id);
+    if (!e) return;
+    this.kill(id);
+    e.proc = undefined;
+    this.entries.delete(id);
+    this.changed();
+  }
+
+  /** True while an instance with this conversation is running here. */
+  conversationRunning(claudeSessionId: string) {
+    return [...this.entries.values()].some((e) => e.meta.claudeSessionId === claudeSessionId && (e.proc || (!e.meta.managed && e.meta.status === 'working')));
+  }
+
+  /** Drops every list entry for a conversation that was deleted. */
+  forgetConversation(claudeSessionId: string) {
+    for (const [id, e] of this.entries) if (e.meta.claudeSessionId === claudeSessionId && !e.proc) this.entries.delete(id);
+    this.changed();
+  }
+
+  rename(id: string, name: string) {
+    const e = this.entries.get(id);
+    if (!e) return;
+    e.meta.name = name.trim() || undefined;
+    this.changed();
+  }
+
+  aliveCount(): number {
+    return [...this.entries.values()].filter((e) => e.proc).length;
+  }
+
+  killAll() {
+    // Closing calls this twice (window close, then quit); only the first call knows what was open.
+    const first = !this.closing;
+    this.closing = true;
+    for (const e of this.entries.values()) {
+      if (first && e.meta.managed) e.meta.openAtExit = !!e.proc;
+      try {
+        e.proc?.kill();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.saveNow();
+  }
+
+  // ---------- reopening after a restart ----------
+
+  restoreList(): string[] {
+    return [...this.entries.values()].filter((e) => e.meta.managed && e.meta.openAtExit && !e.proc).map((e) => e.meta.id);
+  }
+
+  restoreAll(cols: number, rows: number): string[] {
+    const failed: string[] = [];
+    for (const id of this.restoreList()) {
+      const e = this.entries.get(id);
+      if (!e) continue;
+      e.meta.openAtExit = false;
+      try {
+        this.restart(id, cols, rows);
+      } catch (err) {
+        failed.push(`${e.meta.name || e.meta.aiTitle || path.basename(e.meta.cwd)}: ${(err as Error).message}`);
+      }
+    }
+    this.changed();
+    return failed;
+  }
+
+  restoreDismiss() {
+    for (const e of this.entries.values()) e.meta.openAtExit = false;
+    this.changed();
+  }
+
+  // ---------- hooks ----------
+
+  private rememberOriginal(e: Entry, file?: string) {
+    if (!file) return;
+    e.originals ??= new Map();
+    if (e.originals.has(file)) return;
+    try {
+      const st = fs.statSync(file);
+      e.originals.set(file, st.size <= 4 * 1024 * 1024 ? fs.readFileSync(file, 'utf8') : '');
+    } catch {
+      e.originals.set(file, null);
+    }
+  }
+
+  private noteChanged(e: Entry, file?: string) {
+    if (!file) return;
+    const list = e.meta.changedFiles ?? [];
+    const old = list.find((f) => samePath(f.path, file));
+    const kind = old?.kind ?? (e.originals?.get(file) === null ? 'new' : 'edited');
+    e.meta.changedFiles = [{ path: file, kind, at: Date.now() }, ...list.filter((f) => !samePath(f.path, file))].slice(0, 300);
+    this.changed();
+    this.emit('fileChanged', e.meta.id, file);
+  }
+
+  /** The file as it was before Claude changed it, if this run saw that. */
+  originalOf(id: string, file: string): string | null | undefined {
+    const m = this.entries.get(id)?.originals;
+    if (!m) return undefined;
+    for (const [k, v] of m) if (samePath(k, file)) return v;
+    return undefined;
+  }
+
+  /** Hub id for an open-file request from a terminal; falls back to the selected instance. */
+  has(id: string) {
+    return this.entries.has(id);
+  }
+
+  folderOf(id: string): string | undefined {
+    const m = this.entries.get(id)?.meta;
+    return m ? this.runDir(m) : undefined;
+  }
+
+  handleHook(p: HookPayload, hubId: string) {
+    const sid = typeof p.session_id === 'string' ? p.session_id : '';
+    let e = hubId ? this.entries.get(hubId) : undefined;
+    let isNew = false;
+    if (!e && sid) e = [...this.entries.values()].find((x) => x.meta.claudeSessionId === sid || x.meta.id === `ext-${sid}`);
+    if (!e) {
+      if (!sid || p.hook_event_name === 'SessionEnd') return;
+      const now = Date.now();
+      const meta: HubSession = {
+        id: `ext-${sid}`,
+        claudeSessionId: sid,
+        cwd: typeof p.cwd === 'string' ? p.cwd : '',
+        status: 'idle',
+        statusSince: now,
+        createdAt: now,
+        updatedAt: now,
+        managed: false,
+        alive: true,
+        ranThisRun: false,
+      };
+      e = this.newEntry(meta);
+      this.entries.set(meta.id, e);
+      isNew = true;
+    }
+    if (sid && e.meta.claudeSessionId !== sid) e.meta.claudeSessionId = sid;
+    if (typeof p.transcript_path === 'string' && p.transcript_path) e.meta.transcriptPath = p.transcript_path;
+    if (!e.meta.managed && typeof p.cwd === 'string' && p.cwd) e.meta.cwd = p.cwd;
+    if (e.meta.managed && e.meta.worktree && typeof p.cwd === 'string' && p.cwd && p.cwd !== e.meta.worktreePath && p.cwd.includes(e.meta.worktree))
+      e.meta.worktreePath = p.cwd;
+    clearTimeout(e.startTimer);
+    e.sawHook = true;
+    e.trustWaiting = false;
+
+    const status = e.meta.status;
+    const sub = p.agent_id ? 'Subagent: ' : '';
+    switch (p.hook_event_name) {
+      case 'UserPromptSubmit': {
+        const prompt = typeof p.prompt === 'string' ? p.prompt.trim() : '';
+        const extra: Partial<HubSession> = { activity: 'Thinking…', waitingReason: undefined };
+        if (prompt) {
+          extra.lastPrompt = prompt;
+          if (!e.meta.firstPrompt) extra.firstPrompt = prompt;
+        }
+        if (typeof p.session_title === 'string' && p.session_title) extra.aiTitle = p.session_title;
+        this.setStatus(e, 'working', extra);
+        void this.refresh(e, false);
+        break;
+      }
+      case 'PreToolUse': {
+        const tool = String(p.tool_name ?? '');
+        if (!p.agent_id && tool === 'AskUserQuestion') this.setStatus(e, 'waiting', { waitingReason: 'Asking you a question' });
+        else if (!p.agent_id && tool === 'ExitPlanMode') this.setStatus(e, 'waiting', { waitingReason: 'The plan is ready for your approval' });
+        else this.setStatus(e, 'working', { activity: sub + describeTool(tool, p.tool_input), waitingReason: undefined });
+        if (EDIT_TOOLS.has(tool)) this.rememberOriginal(e, toolFile(p));
+        break;
+      }
+      case 'PostToolUse':
+        if (EDIT_TOOLS.has(String(p.tool_name ?? ''))) this.noteChanged(e, toolFile(p));
+        if (status !== 'working' && status !== 'ended') this.setStatus(e, 'working', { waitingReason: undefined, activity: e.meta.activity ?? 'Thinking…' });
+        break;
+      case 'PermissionRequest':
+        this.setStatus(e, 'waiting', { waitingReason: `Needs permission: ${describeTool(String(p.tool_name ?? ''), p.tool_input)}` });
+        break;
+      case 'Notification': {
+        const type = String(p.notification_type ?? '');
+        const msg = String(p.message ?? '');
+        if (type === 'permission_prompt' || (!type && /permission/i.test(msg))) {
+          if (status !== 'waiting') this.setStatus(e, 'waiting', { waitingReason: msg || 'Needs permission' });
+        } else if (type === 'elicitation_dialog') {
+          this.setStatus(e, 'waiting', { waitingReason: msg || 'Waiting for your input' });
+        } else if (type === 'idle_prompt' || /waiting for your input/i.test(msg)) {
+          if (status === 'working' || status === 'starting') this.setStatus(e, 'idle', { activity: undefined });
+        }
+        break;
+      }
+      case 'Stop': {
+        const last = typeof p.last_assistant_message === 'string' && p.last_assistant_message.trim() ? p.last_assistant_message.trim() : e.meta.lastAssistant;
+        this.setStatus(e, 'idle', { activity: undefined, waitingReason: undefined, lastAssistant: last });
+        void this.refresh(e, true);
+        break;
+      }
+      case 'StopFailure': {
+        const why = String(p.error ?? p.message ?? p.reason ?? '').trim();
+        this.setStatus(e, 'error', { activity: undefined, waitingReason: why ? `Error: ${why}` : 'Stopped because of an error' });
+        break;
+      }
+      case 'SessionEnd':
+        if (p.reason === 'clear') {
+          this.setStatus(e, 'idle', { activity: undefined, waitingReason: undefined, aiTitle: undefined, firstPrompt: undefined, lastPrompt: undefined, summary: undefined, lastAssistant: undefined });
+        } else {
+          this.setStatus(e, 'ended', { activity: undefined, waitingReason: undefined, ...(e.meta.managed ? {} : { alive: false }) });
+        }
+        break;
+      default:
+        this.changed();
+    }
+    if (isNew) void this.refresh(e, true);
+    else if (Date.now() - e.lastRefresh > 15_000) void this.refresh(e, false);
+  }
+
+  /** Pulls title and summary from the transcript file. */
+  private async refresh(e: Entry, force: boolean) {
+    const now = Date.now();
+    if (!force && now - e.lastRefresh < 3000) {
+      if (!e.refreshTimer) e.refreshTimer = setTimeout(() => {
+        e.refreshTimer = undefined;
+        void this.refresh(e, true);
+      }, 3000);
+      return;
+    }
+    e.lastRefresh = now;
+    const file = e.meta.transcriptPath ?? findTranscript(e.meta.claudeSessionId);
+    if (!file) return;
+    e.meta.transcriptPath = file;
+    const info = await readTranscriptInfo(file);
+    if (!info || !this.entries.has(e.meta.id)) return;
+    const m = e.meta;
+    if (info.customTitle) m.aiTitle = info.customTitle;
+    else if (info.aiTitle) m.aiTitle = info.aiTitle;
+    if (info.summary) m.summary = info.summary;
+    if (info.gitBranch) m.gitBranch = info.gitBranch;
+    if (!m.firstPrompt && info.firstPrompt) m.firstPrompt = info.firstPrompt;
+    if (!m.lastPrompt && info.lastPrompt) m.lastPrompt = info.lastPrompt;
+    if (info.lastAssistant && (m.status !== 'working' || !m.lastAssistant)) m.lastAssistant = info.lastAssistant;
+    if (!m.cwd && info.cwd) m.cwd = info.cwd;
+    if (!e.usage || e.usage.file !== file) e.usage = new UsageTracker(file);
+    if (await e.usage.update()) m.usage = { ...e.usage.info };
+    this.changed();
+  }
+
+  private pruneExternal() {
+    const now = Date.now();
+    let removed = false;
+    for (const [id, e] of this.entries) {
+      if (e.meta.managed) continue;
+      const age = now - e.meta.updatedAt;
+      if ((e.meta.status === 'ended' && age > 30 * 60_000) || age > 12 * 3600_000) {
+        this.entries.delete(id);
+        removed = true;
+      }
+    }
+    if (removed) this.changed();
+  }
+}

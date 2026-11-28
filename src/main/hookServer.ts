@@ -1,0 +1,110 @@
+import http from 'node:http';
+import { HOOK_PORT } from './hooks';
+
+export type HookPayload = Record<string, unknown> & {
+  session_id?: string;
+  hook_event_name?: string;
+  transcript_path?: string;
+  cwd?: string;
+};
+
+export type AccessCall = { route: string; hubId: string; headers: http.IncomingHttpHeaders; query: URLSearchParams; body: string };
+
+export type HookHandlers = {
+  onEvent: (p: HookPayload, hubId: string) => void;
+  onOpen?: (file: string, hubId: string) => void;
+  /** Returns a reason to refuse a tool call, or null. */
+  guard?: (p: HookPayload) => { decision: 'deny' | 'ask'; reason: string; updatedInput?: Record<string, unknown> } | null;
+  onAccess?: (c: AccessCall) => Promise<{ status: number; text: string }>;
+  /** Claude Code's status line report; the answer is the text it shows. */
+  onStatusLine?: (body: string) => string;
+};
+
+const ALLOWED_HOSTS = new Set([`127.0.0.1:${HOOK_PORT}`, `localhost:${HOOK_PORT}`]);
+
+/**
+ * Local endpoint for Claude Code's http hooks, for Claude asking to open a file,
+ * and for Claude asking to use a server (/access/...). Hooks get "no decision" unless the guard refuses.
+ */
+export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?: string }> {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? '/', `http://127.0.0.1:${HOOK_PORT}`);
+      const route = url.pathname;
+      const isOpen = route.startsWith('/open');
+      const isHook = route.startsWith('/hook');
+      const isAccess = route.startsWith('/access/');
+      const isStatus = route === '/status';
+      // Browsers send an Origin header; Claude's curl does not. A web page must never reach these.
+      const fromPage = !!req.headers.origin;
+      if (
+        !ALLOWED_HOSTS.has(req.headers.host ?? '') ||
+        fromPage ||
+        !(isOpen || isHook || isAccess || isStatus) ||
+        (req.method !== 'POST' && !(isAccess && req.method === 'GET'))
+      ) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', (c: string) => {
+        body += c;
+        if (body.length > 8 * 1024 * 1024) req.destroy();
+      });
+      req.on('end', () => {
+        const hubId = String(req.headers['x-iagenthub-id'] ?? '').trim();
+        if (isStatus) {
+          let text = '';
+          try {
+            text = h.onStatusLine?.(body) ?? '';
+          } catch (e) {
+            console.error('[status] bad report', e);
+          }
+          res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end(text);
+          return;
+        }
+        if (isAccess) {
+          const reply = h.onAccess ? h.onAccess({ route, hubId, headers: req.headers, query: url.searchParams, body }) : Promise.resolve({ status: 404, text: 'Not available.' });
+          reply
+            .catch((e: Error) => ({ status: 500, text: e.message }))
+            .then((r) => {
+              res.writeHead(r.status, { 'Content-Type': 'text/plain; charset=utf-8' });
+              res.end(r.text);
+            });
+          return;
+        }
+        let answer = '{}';
+        try {
+          if (isOpen) {
+            const file = body.trim().replace(/^["']|["']$/g, '');
+            if (file) h.onOpen?.(file, hubId);
+          } else {
+            const p = JSON.parse(body) as HookPayload;
+            if (p.hook_event_name === 'PreToolUse' && h.guard) {
+              const g = h.guard(p);
+              if (g) answer = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: g.decision, permissionDecisionReason: g.reason, ...(g.updatedInput ? { updatedInput: g.updatedInput } : {}) } });
+            }
+            h.onEvent(p, hubId);
+          }
+        } catch (e) {
+          console.error('[hook] bad payload', e);
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(answer);
+      });
+    });
+    server.on('error', (e: NodeJS.ErrnoException) => {
+      resolve({
+        ok: false,
+        error: e.code === 'EADDRINUSE' ? `Port ${HOOK_PORT} is in use, so live status doesn't work. Is iAgentHub already open?` : e.message,
+      });
+    });
+    // Long approvals: Claude's request may wait about 100 seconds for the user.
+    server.requestTimeout = 0;
+    server.headersTimeout = 30_000;
+    server.listen(HOOK_PORT, '127.0.0.1', () => resolve({ ok: true }));
+  });
+}

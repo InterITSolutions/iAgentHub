@@ -1,0 +1,433 @@
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import type { HooksState, Prefs, StorageItem, StorageState } from '../shared/types';
+import { errorText, hub } from './api';
+import { CHANGELOG } from './changelog';
+import { Modal } from './Modals';
+import { AccessPanel } from './Access';
+import { GooglePanel } from './Google';
+import { SetupPanel } from './Setup';
+import { ConfirmButton, Toggle } from './ui';
+import { dateLabel, formatBytes } from './util';
+
+type Section = 'storage' | 'setup' | 'access' | 'google' | 'projects' | 'status' | 'terminal' | 'about';
+
+const SECTIONS: { id: Section; label: string }[] = [
+  { id: 'storage', label: 'Where data is stored' },
+  { id: 'setup', label: 'Setup and GitHub' },
+  { id: 'access', label: 'Server access' },
+  { id: 'google', label: 'Google' },
+  { id: 'projects', label: 'Projects' },
+  { id: 'status', label: 'Live status' },
+  { id: 'terminal', label: 'Terminal and alerts' },
+  { id: 'about', label: 'About' },
+];
+
+function Row({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="set-row">
+      <div className="set-text">
+        <div className="set-title">{title}</div>
+        {desc && <div className="set-desc">{desc}</div>}
+      </div>
+      {children && <div className="set-ctl">{children}</div>}
+    </div>
+  );
+}
+
+function PathLine({ p }: { p: string }) {
+  return (
+    <code className="path-line" title={p}>
+      {p}
+    </code>
+  );
+}
+
+function ItemCard({ it, dataDir, busy, onMove, onBack, onDeleteOld }: { it: StorageItem; dataDir: string; busy: boolean; onMove: () => void; onBack: () => void; onDeleteOld: () => void }) {
+  let badge: ReactNode;
+  let where: ReactNode;
+  switch (it.state) {
+    case 'linked':
+      badge = <span className="badge ok">In the data folder</span>;
+      where = (
+        <>
+          Stored in <PathLine p={it.realPath} />. Claude Code reaches it through <PathLine p={it.localPath} />, which is only a link.
+        </>
+      );
+      break;
+    case 'local':
+      badge = <span className="badge warn">Only on this computer</span>;
+      where = (
+        <>
+          Stored in <PathLine p={it.localPath} />, outside the data folder.
+        </>
+      );
+      break;
+    case 'elsewhere':
+      badge = <span className="badge warn">In another folder</span>;
+      where = (
+        <>
+          Stored in <PathLine p={it.realPath} />, not in <PathLine p={dataDir} />.
+        </>
+      );
+      break;
+    default:
+      badge = <span className="badge">Not created yet</span>;
+      where = <>Claude Code has not made this folder yet. It can be created straight in the data folder.</>;
+  }
+  return (
+    <div className={`item-card st-${it.state}`}>
+      <div className="item-top">
+        <div>
+          <div className="set-title">
+            {it.label} {badge}
+          </div>
+          <div className="set-desc">{it.description}</div>
+        </div>
+        <div className="item-size">{it.state !== 'missing' && `${formatBytes(it.bytes)} · ${it.files.toLocaleString('en-GB')} files`}</div>
+      </div>
+      <div className="item-where">{where}</div>
+      <div className="item-actions">
+        {it.state !== 'missing' && (
+          <button className="btn small ghost" onClick={() => void hub.openFolder(it.realPath)}>
+            Open folder
+          </button>
+        )}
+        {it.state === 'linked' ? (
+          <ConfirmButton label="Move back to this computer" confirmLabel="Copy it back?" onConfirm={onBack} disabled={busy} />
+        ) : (
+          <button className="btn small primary" disabled={busy} onClick={onMove}>
+            {it.state === 'missing' ? 'Create in data folder' : 'Move to data folder'}
+          </button>
+        )}
+      </div>
+      {it.oldCopy && (
+        <div className="old-copy">
+          <span>
+            The original from before the move is kept at <PathLine p={it.oldCopy} />
+            {it.oldCopyBytes !== undefined && ` (${formatBytes(it.oldCopyBytes)})`}. You can delete it once everything works.
+          </span>
+          <ConfirmButton label="Delete original" confirmLabel="Delete for good?" danger onConfirm={onDeleteOld} disabled={busy || it.state !== 'linked'} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StorageSection() {
+  const [st, setSt] = useState<StorageState | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      setSt(await hub.storage(true));
+    } catch (e) {
+      setError(errorText(e));
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const run = async (label: string, fn: () => Promise<StorageState>, ok?: string) => {
+    setBusy(label);
+    setError('');
+    setDone('');
+    try {
+      setSt(await fn());
+      if (ok) setDone(ok);
+    } catch (e) {
+      setError(errorText(e));
+      void load();
+    }
+    setBusy(null);
+  };
+
+  const changeDir = async () => {
+    if (!st) return;
+    const p = await hub.pickFolder(st.dataDir, 'Choose the data folder');
+    if (p) await run('dir', () => hub.setDataDir(p), 'Data folder changed. Folders that were already moved stay where they are until you move them here.');
+  };
+
+  const moveAll = async () => {
+    if (!st) return;
+    for (const it of st.items.filter((i) => i.state !== 'linked')) {
+      setBusy('all');
+      try {
+        setSt(await hub.moveItem(it.key));
+      } catch (e) {
+        setError(`${it.label}: ${errorText(e)}`);
+        setBusy(null);
+        void load();
+        return;
+      }
+    }
+    setBusy(null);
+    setDone('Everything is in the data folder now.');
+  };
+
+  if (!st) return <p className="muted">{error || 'Reading folders…'}</p>;
+  const pending = st.items.filter((i) => i.state !== 'linked');
+
+  return (
+    <>
+      <p className="set-intro">
+        Everything Claude remembers is kept in one data folder. Conversations and memory are stored there directly, not copied, so the folder is always
+        current and its backup has everything.
+      </p>
+
+      <Row title="Data folder" desc={<PathLine p={st.dataDir} />}>
+        <button className="btn small ghost" onClick={() => void hub.openFolder(st.dataDir)}>
+          Open
+        </button>
+        <button className="btn small" disabled={busy !== null} onClick={() => void changeDir()}>
+          Change…
+        </button>
+      </Row>
+
+      {st.claudeRunning > 0 && pending.length > 0 && (
+        <div className="warn">
+          <strong>
+            Claude Code is running ({st.claudeRunning} {st.claudeRunning === 1 ? 'process' : 'processes'}).
+          </strong>{' '}
+          Moving needs every Claude session closed, here, in other terminals and the Claude conversation in another window (that one counts too), because they write into these folders while they run.{' '}
+          <button className="link" onClick={() => void load()}>
+            Check again
+          </button>
+        </div>
+      )}
+
+      <div className="items">
+        {st.items.map((it) => (
+          <ItemCard
+            key={it.key}
+            it={it}
+            dataDir={st.dataDir}
+            busy={busy !== null}
+            onMove={() => void run(it.key, () => hub.moveItem(it.key), `${it.label} moved. Claude now saves it straight into the data folder.`)}
+            onBack={() => void run(it.key, () => hub.moveBack(it.key), `${it.label} copied back to this computer. The copy in the data folder is kept.`)}
+            onDeleteOld={() => void run(it.key, () => hub.deleteOldCopy(it.key), 'Original deleted.')}
+          />
+        ))}
+      </div>
+      {pending.length > 1 && (
+        <div className="set-actions">
+          <button className="btn primary" disabled={busy !== null} onClick={() => void moveAll()}>
+            {busy === 'all' ? 'Moving…' : `Move all ${pending.length} to the data folder`}
+          </button>
+        </div>
+      )}
+      {busy && busy !== 'all' && <p className="muted small">Working… large folders take a minute.</p>}
+      {error && <p className="form-error">{error}</p>}
+      {done && <p className="form-ok">{done}</p>}
+
+      <h4 className="set-sub">Copied for safety</h4>
+      <Row
+        title="Settings files"
+        desc={
+          <>
+            Single files can’t be linked, so a copy goes to <PathLine p={st.backupDir} /> every 10 minutes when they change.
+            {st.lastBackup && ` Last check ${dateLabel(st.lastBackup)}.`}
+          </>
+        }
+      >
+        <button className="btn small ghost" onClick={() => void hub.openFolder(st.backupDir)}>
+          Open
+        </button>
+        <button className="btn small" disabled={busy !== null} onClick={() => void run('backup', () => hub.backupNow(), 'Copied.')}>
+          Copy now
+        </button>
+      </Row>
+      <ul className="backup-list">
+        {st.backups.map((b) => (
+          <li key={b.source}>
+            <span>{b.label}</span>
+            <code>{b.source.split(/[\\/]/).pop()}</code>
+            <span className="muted">{b.exists ? 'copied' : 'not used yet'}</span>
+          </li>
+        ))}
+      </ul>
+
+      <h4 className="set-sub">Stays on this computer</h4>
+      <Row
+        title="Claude sign-in"
+        desc={
+          <>
+            <PathLine p={st.credentialsPath} /> holds the key to your Claude account. It is never moved or copied: anyone who gets this file can use your account,
+            so it stays out of the data folder and its cloud backup. On a new computer you simply sign in again.
+          </>
+        }
+      />
+      <Row title="iAgentHub data" desc={<>The instance list and these settings are in <PathLine p={st.hubDataDir} />.</>}>
+        <button className="btn small ghost" onClick={() => void hub.openFolder(st.hubDataDir)}>
+          Open
+        </button>
+      </Row>
+    </>
+  );
+}
+
+function ProjectsSection({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Prefs>) => void }) {
+  const change = async () => {
+    const p = await hub.pickFolder(prefs.projectsRoot, 'Choose the projects folder');
+    if (p) onPrefs({ projectsRoot: p });
+  };
+  return (
+    <>
+      <p className="set-intro">Each folder inside the projects folder shows up as a project when you start a new instance, and the instance list is grouped by it.</p>
+      <Row title="Projects folder" desc={<PathLine p={prefs.projectsRoot ?? ''} />}>
+        <button className="btn small ghost" onClick={() => prefs.projectsRoot && void hub.openFolder(prefs.projectsRoot)}>
+          Open
+        </button>
+        <button className="btn small" onClick={() => void change()}>
+          Change…
+        </button>
+      </Row>
+    </>
+  );
+}
+
+function StatusSection({ hooks, onHooks }: { hooks: HooksState | null; onHooks: (h: HooksState) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (!hooks) return null;
+  const toggle = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      onHooks(await (hooks.installed ? hub.uninstallHooks() : hub.installHooks()));
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setBusy(false);
+  };
+  return (
+    <>
+      <p className="set-intro">
+        Claude Code tells iAgentHub what each instance is doing through hooks: small entries in its settings file that report to this app on your computer
+        only. When iAgentHub isn’t running, Claude Code skips them silently.
+      </p>
+      <Row
+        title="Live status"
+        desc={
+          hooks.serverError || hooks.error ? (
+            <span className="err-text">{hooks.serverError || hooks.error}</span>
+          ) : (
+            <>
+              {hooks.installed ? 'On.' : 'Off, so the list can’t show what instances are doing.'} Entries live in <PathLine p={hooks.settingsPath} />. Turning it off removes only iAgentHub’s own entries.
+            </>
+          )
+        }
+      >
+        {!hooks.serverError && !hooks.error && <Toggle checked={hooks.installed} onChange={() => !busy && void toggle()} label="Live status" />}
+      </Row>
+      {error && <p className="form-error">{error}</p>}
+    </>
+  );
+}
+
+function TerminalSection({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Prefs>) => void }) {
+  const size = prefs.fontSize ?? 13;
+  const mode = prefs.restoreMode ?? 'ask';
+  return (
+    <>
+      <Row title="Text size" desc="Size of the text in every terminal.">
+        <div className="stepper">
+          <button className="btn small ghost" onClick={() => onPrefs({ fontSize: size - 1 })} disabled={size <= 10} aria-label="Smaller">
+            −
+          </button>
+          <span className="stepper-value">{size}</span>
+          <button className="btn small ghost" onClick={() => onPrefs({ fontSize: size + 1 })} disabled={size >= 20} aria-label="Larger">
+            +
+          </button>
+        </div>
+      </Row>
+      <Row title="Notifications" desc="A system notification when an instance needs you, finishes or stops, while you are looking at something else.">
+        <Toggle checked={prefs.notifications !== false} onChange={(v) => onPrefs({ notifications: v })} label="Notifications" />
+      </Row>
+      <Row title="After a restart" desc="What to do with instances that were open when iAgentHub closed.">
+        <div className="segmented">
+          {(
+            [
+              ['ask', 'Ask'],
+              ['auto', 'Reopen'],
+              ['off', 'Do nothing'],
+            ] as const
+          ).map(([v, l]) => (
+            <button key={v} className={mode === v ? 'on' : ''} onClick={() => onPrefs({ restoreMode: v })}>
+              {l}
+            </button>
+          ))}
+        </div>
+      </Row>
+    </>
+  );
+}
+
+function AboutSection({ version }: { version: string }) {
+  return (
+    <>
+      <Row title="iAgentHub" desc={`Version ${version}`} />
+      <h4 className="set-sub">What’s new</h4>
+      <div className="changelog">
+        {CHANGELOG.map((r) => (
+          <div key={r.version} className="release">
+            <div className="release-head">
+              <strong>{r.version}</strong>
+              <span className="muted">{r.date}</span>
+            </div>
+            <ul>
+              {r.items.map((i) => (
+                <li key={i}>{i}</li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+export function SettingsModal({
+  prefs,
+  hooks,
+  version,
+  onPrefs,
+  onHooks,
+  initialSection,
+  onClose,
+}: {
+  prefs: Prefs;
+  hooks: HooksState | null;
+  version: string;
+  onPrefs: (p: Partial<Prefs>) => void;
+  onHooks: (h: HooksState) => void;
+  initialSection?: string;
+  onClose: () => void;
+}) {
+  const [section, setSection] = useState<Section>((SECTIONS.find((x) => x.id === initialSection)?.id ?? 'storage') as Section);
+  return (
+    <Modal title="Settings" onClose={onClose} wide className="settings-modal">
+      <div className="settings">
+        <nav className="set-nav">
+          {SECTIONS.map((s) => (
+            <button key={s.id} className={section === s.id ? 'on' : ''} onClick={() => setSection(s.id)}>
+              {s.label}
+            </button>
+          ))}
+        </nav>
+        <div className="set-body">
+          {section === 'storage' && <StorageSection />}
+          {section === 'setup' && <SetupPanel onOpenSection={(s) => setSection(s as Section)} />}
+          {section === 'access' && <AccessPanel />}
+          {section === 'google' && <GooglePanel />}
+          {section === 'projects' && <ProjectsSection prefs={prefs} onPrefs={onPrefs} />}
+          {section === 'status' && <StatusSection hooks={hooks} onHooks={onHooks} />}
+          {section === 'terminal' && <TerminalSection prefs={prefs} onPrefs={onPrefs} />}
+          {section === 'about' && <AboutSection version={version} />}
+        </div>
+      </div>
+    </Modal>
+  );
+}
