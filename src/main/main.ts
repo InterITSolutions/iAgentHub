@@ -103,10 +103,22 @@ function hooksState(): HooksState {
 if (process.env.IAGENTHUB_USER_DATA) app.setPath('userData', process.env.IAGENTHUB_USER_DATA);
 registerMediaScheme();
 
-if (!app.requestSingleInstanceLock()) {
+/** The Windows installer starts the app with this before an update: the open copy closes the normal way and keeps which instances were open. */
+const QUIT_FOR_UPDATE = '--quit-for-update';
+const quitForUpdate = process.argv.includes(QUIT_FOR_UPDATE);
+
+if (!app.requestSingleInstanceLock({ quitForUpdate }) || quitForUpdate) {
   app.quit();
 } else {
-  app.on('second-instance', focusWindow);
+  app.on('second-instance', (_e, argv, data) => {
+    if ((data as { quitForUpdate?: boolean } | null)?.quitForUpdate || argv.includes(QUIT_FOR_UPDATE)) {
+      quitting = true;
+      manager?.killAll();
+      app.quit();
+      return;
+    }
+    focusWindow();
+  });
   app.whenReady().then(init);
   app.on('window-all-closed', () => app.quit());
   app.on('before-quit', () => {

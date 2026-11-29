@@ -20,14 +20,14 @@ A desktop app for Windows and Mac that runs several [Claude Code](https://docs.a
 - **Google (optional).** Connect Gmail, Calendar, Drive, Docs and Sheets to Claude Code, Codex or both. Every email Claude writes gets your signature, either your Gmail signature exactly as it is or one saved in the app. An email is never sent without your OK.
 - **Plan usage.** The top bar shows how much of your Claude plan's 5-hour and weekly limit is used and when each starts again, and the same for Codex. When a limit is reached it shows when you can continue, and a notification tells you when Claude is available again. (Pro and Max plans; Claude Code reports it after each answer, Codex writes it into its conversation files.)
 - **Past conversations.** Claude and Codex conversations in one list. Search them by title and full text, continue them, or delete Claude ones (they go to the Recycle Bin).
-- **New versions.** iAgentHub tells you when a new release is out and, on Windows, installs it with one click.
+- **New versions.** iAgentHub tells you when a new release is out and, on Windows, installs it with one click. The installer says whether it installs or updates, and from which version to which.
 - **Everything in one data folder.** Settings shows where every piece of Claude data is stored and can move it into one folder that you back up.
 
 ## Install
 
 Download the latest version from [Releases](../../releases):
 
-- Windows: `iAgentHub-Setup-<version>.exe` installs it; `iAgentHub-<version>-portable.exe` runs without installing.
+- Windows: `iAgentHub-Setup-<version>.exe` installs it; `iAgentHub-<version>-portable.exe` runs without installing. Running a newer Setup over an installed iAgentHub updates it in the same folder and keeps your settings, instances and conversations. If iAgentHub is open, the installer closes it first.
 - Mac: `iAgentHub-<version>-arm64.dmg` (Apple Silicon) or `-x64.dmg` (Intel).
 
 The app is not signed with a paid certificate. On Windows, SmartScreen may ask you to confirm ("More info" → "Run anyway"). On a Mac, run `xattr -cr "/Applications/iAgentHub.app"` once after copying it.
@@ -38,7 +38,7 @@ On first start iAgentHub checks for Claude Code, Git and GitHub CLI and installs
 
 Settings → **Claude and Codex** installs the Codex CLI (winget on Windows, Homebrew on Mac, npm if neither is there) and signs it in with your ChatGPT account in the browser. Choose there whether new instances start with Claude or Codex; the New instance window lets you pick each time.
 
-Codex has no hooks, so iAgentHub follows its conversation files in `~/.codex/sessions` for the status, task, answer, title, token use, plan usage and the files it changed, and watches its terminal for the questions it asks there. iAgentHub only reads those files. It never reads or changes Codex's sign-in or its settings file; its own instructions (open files in the editor, use approved servers) are passed for that run only.
+Codex has no hooks, so iAgentHub follows its conversation files in `~/.codex/sessions` for the status, task, answer, title, token use, plan usage and the files it changed, and watches its terminal for the questions it asks there. iAgentHub only reads those files. It never reads or changes Codex's sign-in. Its own instructions (open files in the editor, and use approved servers if you allow Codex to) are passed for that run only. Codex's settings file (`config.toml`) changes only when you add Google to Codex in Settings → Google; a copy from before is kept as `config.toml.before-iagenthub`.
 
 ## Telegram
 
@@ -46,22 +46,25 @@ Codex has no hooks, so iAgentHub follows its conversation files in `~/.codex/ses
 2. Paste the token it gives you in Settings → **Telegram**. It is stored encrypted by your operating system.
 3. Open the bot from the link shown there and press Start (or send it the code shown). Only that chat gets messages and can answer.
 
-Choose which events send a message and whether only while you are away from iAgentHub. Reply to a message to type into that instance; a single key such as `1` or `y` is pressed as it is. `/list` shows what runs and `/send 2 text` types into instance 2.
+Choose which events send a message and whether only while you are away from iAgentHub. Reply to a message to type into that instance; a single key such as `1` or `y` is pressed as it is. `/list` shows what runs and `/send 2 text` (or just `/2 text`) types into instance 2. A message without a command goes to the instance you last wrote to, or to the only one running.
+
+What the instance answers to a message you send from Telegram comes back to the same chat, as a reply to your message, even while you are at the computer. So does a question it asks you next, or an error it stops with.
 
 ## Server access
 
 1. Settings → **Server access**. Install what is missing: Remote Desktop Manager, PowerShell 7, the Remote Desktop Manager module and the SSH module. Open Remote Desktop Manager once after installing it.
 2. Tick the servers Claude may ask for. Servers that are not ticked are refused without asking you.
-3. When an instance needs a server, a window asks you. Allow it for one command or for a set time, or say no.
+3. Under **Who may use servers**, choose Claude Code, Codex or both. Claude Code only is the default. The choice applies to instances started after it.
+4. When an instance needs a server, a window asks you. Allow it for one command or for a set time, or say no.
 
 How it stays safe:
 
-- iAgentHub takes the user name and password from Remote Desktop Manager and passes them straight to the connection. Claude only receives the command output.
+- iAgentHub takes the user name and password from Remote Desktop Manager and passes them straight to the connection. The agent only receives the command output.
 - Each server's key (SSH) or certificate (Proxmox) is remembered the first time. If it changes later, the connection stops before any password is sent.
 - Approvals end when their time is up or when the instance closes. You can end them at any time.
-- Claude Code is stopped from reading Remote Desktop Manager passwords itself.
+- Claude Code is stopped from reading Remote Desktop Manager passwords itself. Codex has no hooks, so iAgentHub can not stop it the same way; it is told not to, and every server still needs your approval.
 
-This keeps Claude to what you approve. It is not a locked wall: any program running under your own user account can open Remote Desktop Manager too.
+This keeps the agents to what you approve. It is not a locked wall: any program running under your own user account can open Remote Desktop Manager too.
 
 ## Google
 
@@ -70,7 +73,7 @@ Two ways, both in Settings → **Google**:
 - **From iAgentHub.** Google asks for your own free sign-in client the first time. The page links to Google's setup and shows the two addresses to paste there. You then paste the Client ID and secret, choose the services and whether they are for Claude Code, Codex or both, and sign in with Google. iAgentHub does not keep the secret; the agent stores the sign-in. With Codex, iAgentHub can not add your signature or ask before an email is sent.
 - **Through your Claude account.** On claude.ai, open Settings → Connectors and turn on Gmail, Google Calendar and Google Drive. They then appear in every Claude Code instance and on the same page. This needs a paid Claude plan.
 
-Signature: choose **Use my Gmail signature** to get exactly the signature set up in Gmail, or save one in the app by pasting it with its formatting, as HTML or as plain text, with a preview. iAgentHub adds it to every email and draft, so it does not depend on Claude remembering. Before an email is sent, replied to or forwarded, Claude Code asks you to confirm.
+Signature: choose **Use my Gmail signature** to get exactly the signature set up in Gmail, or save one in the app by pasting it with its formatting, as HTML or as plain text, with a preview. iAgentHub adds it to every email and draft Claude Code writes, so it does not depend on Claude remembering. Before an email is sent, replied to or forwarded, Claude Code asks you to confirm. With Codex this depends on Codex's own approval setting, and the signature is not added.
 
 ## Privacy
 
@@ -84,6 +87,7 @@ iAgentHub has no account, no server and no tracking. It talks only to the progra
 | Instance list and settings | `<data folder>/iagenthub` |
 | Conversations and memory | `~/.claude/projects`. Settings can move them into the data folder and leave a link behind. |
 | Codex conversations | `~/.codex/sessions`, kept by Codex; iAgentHub only reads them. |
+| Google for Codex | `~/.codex/config.toml`, written only when you add Google to Codex. |
 | Claude sign-in | `~/.claude/.credentials.json`. It is never moved or copied. |
 
 ## Live status

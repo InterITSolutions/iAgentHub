@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.2.1',
+    date: '29 Nov 2026',
+    items: [
+      'Windows installer: it says whether it installs or updates, and from which version to which. An update goes straight into the same folder, without asking for the folder again',
+      'Windows installer: when iAgentHub is open, the first page says so; from this version on it closes the normal way, so the instances that were open are offered again when it starts',
+    ],
+  },
+  {
     version: '1.2.0',
     date: '29 Nov 2026',
     items: [

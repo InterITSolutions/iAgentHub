@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1 (29 Nov 2026)
+
+- Windows installer: it says whether it installs or updates, and from which version to which. An update goes straight into the same folder, without asking for the folder again
+- Windows installer: when iAgentHub is open, the first page says so; from this version on it closes the normal way, so the instances that were open are offered again when it starts
+
 ## 1.2.0 (29 Nov 2026)
 
 - Telegram: the answer to a message you send from Telegram comes back to the same chat, as a reply to it, even while you are at the computer

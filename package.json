@@ -1,7 +1,7 @@
 {
   "name": "iagenthub",
   "productName": "iAgentHub",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Run and follow several Claude Code instances side by side. Unofficial; not affiliated with Anthropic.",
   "license": "MIT",
   "main": "out/main/main.js",
@@ -45,6 +45,8 @@
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
+    "multiLanguageInstaller": false,
+    "installerSidebar": "build/installerSidebar.bmp",
       "artifactName": "iAgentHub-Setup-${version}.exe"
     },
     "portable": {
