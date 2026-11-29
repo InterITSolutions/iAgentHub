@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1 (29 Nov 2026)
+
+- Devices: another computer can write only the instruction files and folders that are synced (CLAUDE.md, AGENTS.md, commands, agents, skills, prompts), never settings or sign-ins
+
 ## 1.3.0 (29 Nov 2026)
 
 - Devices: pair iAgentHub on your other computers, in the same network or over a VPN, and keep them up to date: Claude Code and Codex conversations, Claude’s memory, the instance list, settings, saved prompts, scheduled tasks and the instructions for every project (Settings → Devices)

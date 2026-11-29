@@ -445,6 +445,12 @@ export const CLAUDE_TREE: FileTreeSpec = { root: CLAUDE_DIR, files: ['CLAUDE.md'
 /** Codex's instructions for every project, its prompts and skills (not its settings file: it holds secrets and paths of this computer). */
 export const CODEX_TREE: FileTreeSpec = { root: CODEX_HOME, files: ['AGENTS.md'], dirs: ['prompts', 'skills'] };
 
+/** Only the files and folders the spec names: another computer can never write settings, sign-ins or anything else there. */
+export function inTree(spec: FileTreeSpec, rel: string): boolean {
+  if (typeof rel !== 'string' || rel.includes('\\') || rel.startsWith('/')) return false;
+  return spec.files.includes(rel) || spec.dirs.some((d) => rel.startsWith(d + '/') && rel.length > d.length + 1);
+}
+
 /** rel path ("/" separators) → file content as base64. Null when the folder is not there at all. */
 export function readTree(spec: FileTreeSpec): Record<string, string> | null {
   if (!isDir(spec.root)) return null;
@@ -483,6 +489,7 @@ export function readTree(spec: FileTreeSpec): Record<string, string> | null {
 
 /** A path from another computer, only if it stays inside `root`. */
 export function safeJoin(root: string, rel: string): string | null {
+  if (typeof rel !== 'string' || rel.includes('\\')) return null;
   const parts = rel.split('/').filter(Boolean);
   if (!parts.length || parts.some((p) => p === '..' || p === '.' || /[<>:"|?*\x00-\x1f]/.test(p))) return null;
   const abs = path.join(root, ...parts);

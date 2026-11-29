@@ -1,6 +1,11 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.3.1',
+    date: '29 Nov 2026',
+    items: ['Devices: another computer can write only the instruction files and folders that are synced (CLAUDE.md, AGENTS.md, commands, agents, skills, prompts), never settings or sign-ins'],
+  },
+  {
     version: '1.3.0',
     date: '29 Nov 2026',
     items: [

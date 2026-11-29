@@ -19,6 +19,7 @@ import {
   ConvIndex,
   derivedId,
   gitRemoteOf,
+  inTree,
   isDir,
   isWinPath,
   keepAsCopy,
@@ -880,7 +881,7 @@ export class DeviceManager extends EventEmitter {
       apply: (set, del) => {
         const done: string[] = [];
         for (const [rel, b64] of Object.entries(set)) {
-          const abs = safeJoin(spec.root, rel);
+          const abs = inTree(spec, rel) ? safeJoin(spec.root, rel) : null;
           if (!abs || typeof b64 !== 'string') continue;
           if (fs.existsSync(abs)) {
             try {
@@ -899,7 +900,7 @@ export class DeviceManager extends EventEmitter {
           done.push(rel);
         }
         for (const rel of del) {
-          const abs = safeJoin(spec.root, rel);
+          const abs = inTree(spec, rel) ? safeJoin(spec.root, rel) : null;
           if (abs) moveToTrash(this.trashDir, abs, label);
           done.push(rel);
         }
