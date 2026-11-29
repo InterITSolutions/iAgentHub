@@ -1,0 +1,1371 @@
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
+import dgram from 'node:dgram';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { safeStorage } from 'electron';
+import type { DevicePeer, DevicesState, SyncOptions } from '../../shared/types';
+import { CODEX_HOME } from '../codex';
+import { accept, connect, type Channel, type Hello, type Me } from './channel';
+import {
+  appendLines,
+  CLAUDE_TREE,
+  claudeProjectDir,
+  CODEX_SESSIONS,
+  CODEX_TREE,
+  ConvIndex,
+  derivedId,
+  gitRemoteOf,
+  isDir,
+  isWinPath,
+  keepAsCopy,
+  memoryDirs,
+  moveToTrash,
+  readLines,
+  readTree,
+  rebase,
+  rewriteLine,
+  safeJoin,
+  sha,
+  stableJson,
+  under,
+  UUID_RE,
+  writeFileSafe,
+  type ConvInfo,
+  type ConvKind,
+  type FileTreeSpec,
+} from './syncdata';
+
+/**
+ * Settings → Devices: iAgentHub on the user's other computers, in the same network or over a VPN.
+ *
+ * Two computers are paired once with a one-time code; after that each knows the other by its id and a
+ * shared secret, and they talk only to each other, encrypted (see channel.ts). There is no server and no
+ * account in between. They keep each other up to date with conversations, the list of instances,
+ * settings and instructions, and tell each other which conversations are open right now, so the same
+ * conversation is not continued on two computers at once.
+ */
+
+const PORT = Number(process.env.IAGENTHUB_SYNC_PORT) || 47830;
+// Development aid: a test copy listens only on 127.0.0.1 and does not look around the network (0).
+const LISTEN_HOST = process.env.IAGENTHUB_SYNC_HOST || '::';
+const DISCOVERY_PORT = process.env.IAGENTHUB_DISCOVERY_PORT !== undefined ? Number(process.env.IAGENTHUB_DISCOVERY_PORT) : 47831;
+const CODE_TTL = 5 * 60_000;
+/** No 0/O, 1/I: easy to read out and type. 12 characters, 60 bits. */
+const CODE_CHARS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+const DIAL_EVERY = 20_000;
+const PING_EVERY = 25_000;
+const DEAD_AFTER = 80_000;
+const REQ_TIMEOUT = 120_000;
+
+export type Group = 'conversations' | 'instances' | 'settings' | 'instructions';
+
+export interface ApplyCtx {
+  /** This computer's folder for a folder of the other computer, or null when it is not found here. */
+  mapCwd(cwd: string): string | null;
+  hasConversation(kind: ConvKind, id: string): boolean;
+  peerName: string;
+}
+
+/** A set of things with ids that both computers keep the same. */
+export interface Collection {
+  group: Group;
+  /** Items now; null when they can not be read right now (nothing counts as deleted then). `times`: when each was last changed, if known. */
+  read(): Promise<{ items: Record<string, unknown>; times?: Record<string, number> } | null> | { items: Record<string, unknown>; times?: Record<string, number> } | null;
+  /** What is compared: leave out what differs per computer, like folders. */
+  hashOf?(item: unknown): unknown;
+  /** Puts items from the other computer in place. Returns the ids that were applied (or are the same here already). */
+  apply(set: Record<string, unknown>, del: string[], ctx: ApplyCtx): Promise<string[]> | string[];
+}
+
+export interface DevicesHost {
+  /** Conversations open on this computer right now: "claude:<id>" / "codex:<id>". */
+  openConversations(): string[];
+  /** Closes the instance that has this conversation open here (another computer takes it over). */
+  closeConversation(kind: ConvKind, id: string): Promise<boolean>;
+  /** Folders of projects on this computer (to find the same project). */
+  localProjects(): string[];
+  projectsRoot(): string;
+  /** Conversations were added or changed by a sync. */
+  conversationsChanged(): void;
+  collections: Record<string, Collection>;
+}
+
+interface PeerRec {
+  id: string;
+  name: string;
+  platform: string;
+  secret: string;
+  encrypted: boolean;
+  addresses: string[];
+  lastAddr?: string;
+  lastSync?: number;
+  lastResult?: string;
+  lastError?: string;
+  pairedAt: number;
+}
+
+interface Saved {
+  id: string;
+  name?: string;
+  peers: PeerRec[];
+  options: SyncOptions;
+  /** peer id → their folder → folder here. */
+  mappings: Record<string, Record<string, string>>;
+}
+
+interface ItemState {
+  h: string;
+  s: number;
+  d?: boolean;
+}
+
+interface Live {
+  ch: Channel;
+  open: Set<string>;
+  pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>;
+  lastSeen: number;
+}
+
+interface Manifest {
+  platform: string;
+  root: string;
+  home: string;
+  convs?: ConvInfo[];
+  /** Codex titles: id → its line in session_index.jsonl. */
+  titles?: Record<string, string>;
+  /** folder → Git origin. */
+  projects: Record<string, string>;
+  colls: Record<string, Record<string, ItemState>>;
+}
+
+const DEFAULT_OPTIONS: SyncOptions = { interval: 5, conversations: true, instances: true, settings: true, instructions: true };
+
+const groupOn = (o: SyncOptions, g: Group) => o[g] !== false;
+
+function newCode(): string {
+  let s = '';
+  for (let i = 0; i < 12; i++) s += CODE_CHARS[randomInt(CODE_CHARS.length)];
+  return `${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8)}`;
+}
+const cleanCode = (c: string) => c.toUpperCase().replace(/[^0-9A-Z]/g, '');
+const codeSecret = (c: string) => Buffer.from(sha(`iagenthub-pair|${cleanCode(c)}`), 'hex');
+
+function splitAddr(a: string): { host: string; port: number } | null {
+  const s = a.trim();
+  if (!s) return null;
+  let m = /^\[([^\]]+)\](?::(\d+))?$/.exec(s);
+  if (m) return { host: m[1], port: Number(m[2]) || PORT };
+  m = /^([^:]+):(\d+)$/.exec(s);
+  if (m) return { host: m[1], port: Number(m[2]) };
+  return { host: s, port: PORT };
+}
+
+function localIPv4(): { address: string; broadcast: string }[] {
+  const out: { address: string; broadcast: string }[] = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const i of list ?? []) {
+      if (i.family !== 'IPv4' || i.internal) continue;
+      const a = i.address.split('.').map(Number);
+      const m = i.netmask.split('.').map(Number);
+      out.push({ address: i.address, broadcast: a.map((x, k) => (x & m[k]) | (~m[k] & 255)).join('.') });
+    }
+  }
+  return out;
+}
+
+const platformName = () => (process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux');
+
+export class DeviceManager extends EventEmitter {
+  private data: Saved;
+  private state: Record<string, Record<string, ItemState>> = {};
+  private live = new Map<string, Live>();
+  private dialing = new Set<string>();
+  private syncing = new Map<string, Promise<void>>();
+  private again = new Set<string>();
+  private server: net.Server | null = null;
+  private listenError?: string;
+  private udp: dgram.Socket | null = null;
+  private scanUntil = 0;
+  private found = new Map<string, { name: string; address: string; port: number; pairing: boolean; at: number }>();
+  private pairing: { code: string; expires: number; fails: number } | null = null;
+  private pendingFolders = new Map<string, { peerId: string; cwd: string; count: number }>();
+  private timers: NodeJS.Timeout[] = [];
+  private syncTimer?: NodeJS.Timeout;
+  private lastOpen = '';
+  private rid = 1;
+  private handshakes = 0;
+  readonly index: ConvIndex;
+
+  constructor(
+    private dir: string,
+    private host: DevicesHost,
+  ) {
+    super();
+    fs.mkdirSync(dir, { recursive: true });
+    this.index = new ConvIndex(path.join(dir, 'sync-index.json'));
+    let saved: Partial<Saved> = {};
+    try {
+      saved = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Saved;
+    } catch {
+      /* first run */
+    }
+    this.data = {
+      id: typeof saved.id === 'string' && saved.id ? saved.id : randomUUID(),
+      name: saved.name,
+      peers: Array.isArray(saved.peers) ? saved.peers.filter((p) => p?.id && p.secret) : [],
+      options: { ...DEFAULT_OPTIONS, ...(saved.options ?? {}) },
+      mappings: saved.mappings ?? {},
+    };
+    try {
+      this.state = JSON.parse(fs.readFileSync(this.stateFile, 'utf8')) as typeof this.state;
+    } catch {
+      this.state = {};
+    }
+    this.save();
+    this.timers.push(setInterval(() => this.dialAll(), DIAL_EVERY));
+    this.timers.push(setInterval(() => this.heartbeat(), PING_EVERY));
+    this.timers.push(setInterval(() => this.announce(), 30_000));
+    for (const t of this.timers) t.unref();
+    this.resetSyncTimer();
+    if (this.data.peers.length) this.goOnline();
+  }
+
+  get id() {
+    return this.data.id;
+  }
+
+  get name() {
+    return this.data.name?.trim() || os.hostname();
+  }
+
+  private get file() {
+    return path.join(this.dir, 'devices.json');
+  }
+
+  private get stateFile() {
+    return path.join(this.dir, 'sync-state.json');
+  }
+
+  private get trashDir() {
+    return path.join(this.dir, 'sync-trash');
+  }
+
+  private me(): Me {
+    return { id: this.data.id, name: this.name, platform: platformName() };
+  }
+
+  private save() {
+    try {
+      fs.writeFileSync(this.file, JSON.stringify(this.data, null, 2), 'utf8');
+    } catch (e) {
+      console.error('[devices] save failed', e);
+    }
+  }
+
+  private saveState() {
+    try {
+      fs.writeFileSync(this.stateFile, JSON.stringify(this.state), 'utf8');
+    } catch (e) {
+      console.error('[devices] state save failed', e);
+    }
+  }
+
+  private changed() {
+    this.emit('changed', this.getState());
+  }
+
+  // ---------- what the window shows ----------
+
+  getState(): DevicesState {
+    const now = Date.now();
+    const pending = [...this.pendingFolders.values()]
+      .filter((p) => this.data.peers.some((x) => x.id === p.peerId))
+      .map((p) => ({ ...p, peerName: this.peer(p.peerId)?.name ?? 'Other computer' }));
+    const mappings: DevicesState['mappings'] = [];
+    for (const [peerId, m] of Object.entries(this.data.mappings)) {
+      const peerName = this.peer(peerId)?.name;
+      if (!peerName) continue;
+      for (const [remote, local] of Object.entries(m)) mappings.push({ peerId, peerName, remote, local });
+    }
+    return {
+      me: { id: this.data.id, name: this.name, platform: platformName(), addresses: localIPv4().map((i) => i.address), port: PORT, listening: !!this.server?.listening, error: this.listenError },
+      pairing: this.pairing && this.pairing.expires > now ? { code: this.pairing.code, expires: this.pairing.expires } : undefined,
+      peers: this.data.peers.map((p): DevicePeer => {
+        const l = this.live.get(p.id);
+        return {
+          id: p.id,
+          name: p.name,
+          platform: p.platform,
+          online: !!l && !l.ch.isClosed,
+          address: l?.ch.address ?? p.lastAddr,
+          addresses: p.addresses,
+          lastSync: p.lastSync,
+          lastResult: p.lastResult,
+          lastError: l ? undefined : p.lastError,
+          syncing: this.syncing.has(p.id),
+          openThere: l?.open.size ?? 0,
+        };
+      }),
+      found: [...this.found.entries()]
+        .filter(([id, f]) => now - f.at < 90_000 && !this.peer(id))
+        .map(([id, f]) => ({ id, name: f.name, address: f.address, pairing: f.pairing })),
+      options: this.data.options,
+      pending,
+      mappings,
+      secure: safeStorage.isEncryptionAvailable(),
+    };
+  }
+
+  private peer(id: string) {
+    return this.data.peers.find((p) => p.id === id);
+  }
+
+  // ---------- settings from the window ----------
+
+  rename(name: string) {
+    this.data.name = name.trim().slice(0, 60) || undefined;
+    this.save();
+    this.sendPresence(true);
+    this.announce();
+    this.changed();
+  }
+
+  setOptions(o: Partial<SyncOptions>) {
+    const n = { ...this.data.options };
+    if (typeof o.interval === 'number' && o.interval >= 0 && o.interval <= 24 * 60) n.interval = Math.round(o.interval);
+    for (const k of ['conversations', 'instances', 'settings', 'instructions'] as const) if (typeof o[k] === 'boolean') n[k] = o[k];
+    this.data.options = n;
+    this.save();
+    this.resetSyncTimer();
+    this.changed();
+  }
+
+  setAddresses(peerId: string, addresses: string[]) {
+    const p = this.peer(peerId);
+    if (!p) throw new Error('This computer is not paired any more.');
+    p.addresses = addresses
+      .map((a) => a.trim())
+      .filter((a) => !!splitAddr(a))
+      .slice(0, 5);
+    this.save();
+    void this.dial(p);
+    this.changed();
+  }
+
+  mapFolder(peerId: string, remote: string, local: string | null) {
+    const m = (this.data.mappings[peerId] ??= {});
+    if (local) {
+      if (!isDir(local)) throw new Error(`Folder not found: ${local}`);
+      m[remote] = local;
+    } else delete m[remote];
+    this.save();
+    this.pendingFolders.delete(`${peerId}|${remote}`);
+    this.changed();
+    void this.syncWith(peerId).catch(() => {});
+  }
+
+  remove(peerId: string) {
+    const l = this.live.get(peerId);
+    if (l) {
+      l.ch.send({ t: 'unpair' });
+      setTimeout(() => l.ch.close(), 300);
+    }
+    this.forget(peerId);
+  }
+
+  private forget(peerId: string) {
+    this.data.peers = this.data.peers.filter((p) => p.id !== peerId);
+    delete this.data.mappings[peerId];
+    for (const k of [...this.pendingFolders.keys()]) if (k.startsWith(peerId + '|')) this.pendingFolders.delete(k);
+    this.save();
+    this.live.get(peerId)?.ch.close();
+    this.live.delete(peerId);
+    if (!this.data.peers.length && !this.pairing) this.goOffline();
+    this.changed();
+    this.emit('presence');
+  }
+
+  // ---------- pairing ----------
+
+  startPairing(): DevicesState {
+    this.pairing = { code: newCode(), expires: Date.now() + CODE_TTL, fails: 0 };
+    this.goOnline();
+    this.announce();
+    const t = setTimeout(() => {
+      if (this.pairing && this.pairing.expires <= Date.now()) this.stopPairing();
+    }, CODE_TTL + 500);
+    t.unref();
+    this.changed();
+    return this.getState();
+  }
+
+  stopPairing(): DevicesState {
+    this.pairing = null;
+    if (!this.data.peers.length) this.goOffline();
+    this.announce();
+    this.changed();
+    return this.getState();
+  }
+
+  /** Listens for iAgentHub on other computers of this network for a while (the "Enter a code" form is open). */
+  scan(): DevicesState {
+    this.scanUntil = Date.now() + 10 * 60_000;
+    this.startDiscovery();
+    this.announce();
+    return this.getState();
+  }
+
+  /** Pairs with the computer that shows `code`, at `address` or found in this network. */
+  async join(code: string, address?: string): Promise<DevicesState> {
+    if (cleanCode(code).length !== 12) throw new Error('The code has 12 letters and numbers, like ABCD-EFGH-JKLM.');
+    const secret = codeSecret(code);
+    let targets: { host: string; port: number }[] = [];
+    if (address?.trim()) {
+      const a = splitAddr(address);
+      if (!a) throw new Error('That address is not valid.');
+      targets = [a];
+    } else {
+      this.scan();
+      for (let i = 0; i < 8 && ![...this.found.values()].some((f) => f.pairing); i++) await new Promise((r) => setTimeout(r, 500));
+      targets = [...this.found.values()].filter((f) => f.pairing && Date.now() - f.at < 60_000).map((f) => ({ host: f.address, port: f.port }));
+      if (!targets.length) throw new Error('No computer showing a code was found in this network. Type its address, shown under the code there.');
+    }
+    let lastErr: Error = new Error('The other computer could not be reached.');
+    for (const t of targets) {
+      let ch: Channel;
+      try {
+        ch = await connect({ host: t.host, port: t.port, me: this.me(), mode: 'pair', secret });
+      } catch (e) {
+        lastErr = e as Error;
+        continue;
+      }
+      const got = await new Promise<{ id: string; name: string; platform: string; secret: string } | null>((resolve) => {
+        const timer = setTimeout(() => resolve(null), 10_000);
+        ch.once('message', (m: { t?: string; id?: string; name?: string; platform?: string; secret?: string }) => {
+          clearTimeout(timer);
+          if (m?.t === 'paired' && m.id && m.secret) resolve({ id: m.id, name: String(m.name ?? ''), platform: String(m.platform ?? ''), secret: m.secret });
+          else resolve(null);
+        });
+        ch.once('close', () => resolve(null));
+      });
+      if (!got || got.id !== ch.peer.id || Buffer.from(got.secret, 'base64').length !== 32) {
+        ch.close();
+        lastErr = new Error('Pairing did not finish. Show a new code and try again.');
+        continue;
+      }
+      this.addPeer(got.id, got.name || ch.peer.name, got.platform || ch.peer.platform, Buffer.from(got.secret, 'base64'), `${t.host}:${t.port}`);
+      ch.send({ t: 'paired-ok', ...this.me() });
+      setTimeout(() => ch.close(), 500);
+      this.goOnline();
+      setTimeout(() => void this.dial(this.peer(got.id)!), 1200);
+      this.changed();
+      return this.getState();
+    }
+    throw lastErr;
+  }
+
+  private addPeer(id: string, name: string, platform: string, secret: Buffer, addr?: string) {
+    const secure = safeStorage.isEncryptionAvailable();
+    const rec: PeerRec = {
+      id,
+      name: name.slice(0, 80) || 'Other computer',
+      platform,
+      secret: secure ? safeStorage.encryptString(secret.toString('base64')).toString('base64') : secret.toString('base64'),
+      encrypted: secure,
+      addresses: [],
+      lastAddr: addr,
+      pairedAt: Date.now(),
+    };
+    this.data.peers = [...this.data.peers.filter((p) => p.id !== id), rec];
+    this.save();
+  }
+
+  private secretOf(p: PeerRec): Buffer | null {
+    try {
+      const b64 = p.encrypted ? safeStorage.decryptString(Buffer.from(p.secret, 'base64')) : p.secret;
+      const b = Buffer.from(b64, 'base64');
+      return b.length === 32 ? b : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // ---------- network ----------
+
+  private goOnline() {
+    this.listen();
+    this.startDiscovery();
+    this.announce();
+    this.dialAll();
+  }
+
+  private goOffline() {
+    if (this.scanUntil > Date.now()) return;
+    this.server?.close();
+    this.server = null;
+    this.udp?.close();
+    this.udp = null;
+  }
+
+  private listen(host = LISTEN_HOST) {
+    if (this.server) return;
+    const srv = net.createServer((s) => this.onIncoming(s));
+    srv.on('error', (e: NodeJS.ErrnoException) => {
+      this.server = null;
+      // A system without IPv6: listen on IPv4 only.
+      if (host === '::' && (e.code === 'EAFNOSUPPORT' || e.code === 'EADDRNOTAVAIL' || e.code === 'EINVAL')) return this.listen('0.0.0.0');
+      this.listenError = e.code === 'EADDRINUSE' ? `Port ${PORT} is used by another program, so other computers can not reach this one.` : `Other computers can not reach this one: ${e.message}`;
+      this.changed();
+    });
+    srv.listen({ port: PORT, host, ipv6Only: false }, () => {
+      this.listenError = undefined;
+      this.changed();
+    });
+    this.server = srv;
+  }
+
+  private onIncoming(socket: net.Socket) {
+    if (this.handshakes > 16) return socket.destroy();
+    this.handshakes++;
+    let done = false;
+    const finish = () => {
+      if (!done) {
+        done = true;
+        this.handshakes--;
+      }
+    };
+    accept(
+      socket,
+      this.me(),
+      (h: Hello) => {
+        if (h.mode === 'pair') return this.pairing && this.pairing.expires > Date.now() ? codeSecret(this.pairing.code) : null;
+        const p = this.peer(h.id);
+        return p ? this.secretOf(p) : null;
+      },
+      (h) => {
+        if (h.mode !== 'pair' || !this.pairing) return;
+        if (++this.pairing.fails >= 5) {
+          this.pairing = null;
+          this.emit('notice', 'Pairing stopped: the code was typed wrong too many times. Show a new code to try again.');
+          this.changed();
+        }
+      },
+    )
+      .then(({ channel, hello }) => {
+        finish();
+        if (hello.mode === 'pair') this.finishPairing(channel);
+        else this.register(channel);
+      })
+      .catch(() => finish());
+  }
+
+  /** This computer showed the code; the other one typed it. */
+  private finishPairing(ch: Channel) {
+    if (!this.pairing) return ch.close();
+    this.pairing = null;
+    const secret = randomBytes(32);
+    ch.send({ t: 'paired', ...this.me(), secret: secret.toString('base64') });
+    const timer = setTimeout(() => ch.close(), 10_000);
+    ch.once('message', (m: { t?: string; id?: string; name?: string; platform?: string }) => {
+      clearTimeout(timer);
+      if (m?.t === 'paired-ok' && m.id === ch.peer.id) {
+        this.addPeer(ch.peer.id, String(m.name ?? ch.peer.name), String(m.platform ?? ch.peer.platform), secret, undefined);
+        this.emit('notice', `Paired with ${String(m.name ?? ch.peer.name)}.`);
+      }
+      setTimeout(() => ch.close(), 300);
+      this.changed();
+    });
+  }
+
+  private startDiscovery() {
+    if (this.udp || !DISCOVERY_PORT) return;
+    const s = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    s.on('error', () => {
+      s.close();
+      if (this.udp === s) this.udp = null;
+    });
+    s.on('message', (buf, rinfo) => {
+      try {
+        const m = JSON.parse(buf.toString('utf8')) as { app?: string; v?: number; id?: string; name?: string; port?: number; pairing?: boolean; ask?: boolean };
+        if (m.app !== 'iagenthub' || m.v !== 1 || !m.id || m.id === this.data.id) return;
+        if (m.ask) {
+          // Someone opened "Enter a code": answer if this one shows a code.
+          if (this.pairing) this.announce();
+          return;
+        }
+        const port = Number(m.port) || PORT;
+        this.found.set(m.id, { name: String(m.name ?? '').slice(0, 80), address: rinfo.address, port, pairing: !!m.pairing, at: Date.now() });
+        const p = this.peer(m.id);
+        if (p) {
+          const addr = `${rinfo.address}:${port}`;
+          if (p.lastAddr !== addr) {
+            p.lastAddr = addr;
+            this.save();
+          }
+          if (!this.live.has(p.id)) void this.dial(p);
+        }
+        this.changed();
+      } catch {
+        /* not ours */
+      }
+    });
+    s.bind(DISCOVERY_PORT, () => {
+      try {
+        s.setBroadcast(true);
+      } catch {
+        /* ignore */
+      }
+      this.announce();
+      if (this.scanUntil > Date.now()) this.ask();
+    });
+    this.udp = s;
+  }
+
+  private broadcast(msg: Buffer) {
+    if (!this.udp) return;
+    const targets = new Set(['255.255.255.255', ...localIPv4().map((i) => i.broadcast)]);
+    for (const t of targets) this.udp.send(msg, DISCOVERY_PORT, t, () => {});
+  }
+
+  private announce() {
+    if (!this.udp || !this.server) return;
+    this.broadcast(Buffer.from(JSON.stringify({ app: 'iagenthub', v: 1, id: this.data.id, name: this.name, port: PORT, pairing: !!this.pairing && this.pairing.expires > Date.now() })));
+  }
+
+  private ask() {
+    this.broadcast(Buffer.from(JSON.stringify({ app: 'iagenthub', v: 1, id: this.data.id, ask: true })));
+  }
+
+  private dialAll() {
+    if (this.scanUntil > Date.now()) this.ask();
+    for (const p of this.data.peers) if (!this.live.has(p.id)) void this.dial(p);
+  }
+
+  private async dial(p: PeerRec) {
+    if (!p || this.live.has(p.id) || this.dialing.has(p.id)) return;
+    const secret = this.secretOf(p);
+    if (!secret) {
+      p.lastError = 'The pairing key can not be read on this computer. Remove it and pair again.';
+      return;
+    }
+    const addrs = [...new Set([p.lastAddr, ...p.addresses].filter((a): a is string => !!a))];
+    if (!addrs.length) return;
+    this.dialing.add(p.id);
+    try {
+      for (const a of addrs) {
+        const t = splitAddr(a);
+        if (!t) continue;
+        try {
+          const ch = await connect({ host: t.host, port: t.port, me: this.me(), mode: 'peer', secret, expectId: p.id });
+          if (p.addresses.includes(a) || p.lastAddr !== `${t.host}:${t.port}`) {
+            p.lastAddr = `${t.host}:${t.port}`;
+            this.save();
+          }
+          this.register(ch);
+          return;
+        } catch {
+          /* next address */
+        }
+      }
+      if (p.lastError !== 'Not reachable right now.') {
+        p.lastError = 'Not reachable right now.';
+        this.changed();
+      }
+    } finally {
+      this.dialing.delete(p.id);
+    }
+  }
+
+  private register(ch: Channel) {
+    const p = this.peer(ch.peer.id);
+    if (!p) return ch.close();
+    const old = this.live.get(p.id);
+    if (old && !old.ch.isClosed) {
+      // Both opened a connection at the same time: both keep the one the lower id opened.
+      const preferred = [this.data.id, p.id].sort()[0];
+      const keepOld = old.ch.initiatorId === preferred && ch.initiatorId !== preferred;
+      if (keepOld) return ch.close();
+      old.ch.removeAllListeners('close');
+      old.ch.close();
+    }
+    const l: Live = { ch, open: new Set(), pending: new Map(), lastSeen: Date.now() };
+    this.live.set(p.id, l);
+    p.name = ch.peer.name || p.name;
+    p.platform = ch.peer.platform || p.platform;
+    p.lastError = undefined;
+    this.save();
+    ch.on('message', (m: Record<string, unknown>) => {
+      l.lastSeen = Date.now();
+      void this.onMessage(p.id, l, m);
+    });
+    ch.on('close', () => {
+      if (this.live.get(p.id) === l) this.live.delete(p.id);
+      for (const r of l.pending.values()) {
+        clearTimeout(r.timer);
+        r.reject(new Error('The connection to the other computer was lost.'));
+      }
+      l.pending.clear();
+      this.changed();
+      this.emit('presence');
+    });
+    ch.send({ t: 'presence', name: this.name, open: this.host.openConversations() });
+    this.changed();
+    setTimeout(() => void this.syncWith(p.id).catch(() => {}), 1500);
+  }
+
+  private heartbeat() {
+    const now = Date.now();
+    for (const [id, l] of this.live) {
+      if (now - l.lastSeen > DEAD_AFTER) {
+        l.ch.close();
+        this.live.delete(id);
+        continue;
+      }
+      l.ch.send({ t: 'ping' });
+    }
+  }
+
+  private request<T>(l: Live, op: string, args: Record<string, unknown> = {}, timeout = REQ_TIMEOUT): Promise<T> {
+    const rid = this.rid++;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        l.pending.delete(rid);
+        reject(new Error('The other computer did not answer in time.'));
+      }, timeout);
+      l.pending.set(rid, { resolve: resolve as (v: unknown) => void, reject, timer });
+      if (!l.ch.send({ t: 'req', rid, op, args })) {
+        /* buffered; the answer still comes */
+      }
+    });
+  }
+
+  private async onMessage(peerId: string, l: Live, m: Record<string, unknown>) {
+    switch (m.t) {
+      case 'ping':
+        l.ch.send({ t: 'pong' });
+        return;
+      case 'presence': {
+        l.open = new Set(Array.isArray(m.open) ? (m.open as unknown[]).map(String) : []);
+        const p = this.peer(peerId);
+        if (p && typeof m.name === 'string' && m.name && m.name !== p.name) {
+          p.name = m.name.slice(0, 80);
+          this.save();
+        }
+        this.changed();
+        this.emit('presence');
+        return;
+      }
+      case 'poke':
+        this.syncSoon(peerId, 1200);
+        return;
+      case 'unpair':
+        this.forget(peerId);
+        this.emit('notice', `${this.peer(peerId)?.name ?? 'The other computer'} removed the pairing.`);
+        return;
+      case 'res': {
+        const r = l.pending.get(Number(m.rid));
+        if (!r) return;
+        l.pending.delete(Number(m.rid));
+        clearTimeout(r.timer);
+        if (m.ok) r.resolve(m.data);
+        else r.reject(new Error(String(m.error ?? 'The other computer could not do it.')));
+        return;
+      }
+      case 'req': {
+        try {
+          const data = await this.handle(String(m.op), (m.args ?? {}) as Record<string, unknown>);
+          l.ch.send({ t: 'res', rid: m.rid, ok: true, data });
+        } catch (e) {
+          l.ch.send({ t: 'res', rid: m.rid, ok: false, error: (e as Error).message });
+        }
+        return;
+      }
+    }
+  }
+
+  // ---------- answering the other computer ----------
+
+  private async handle(op: string, a: Record<string, unknown>): Promise<unknown> {
+    const o = this.data.options;
+    switch (op) {
+      case 'manifest':
+        return this.manifest();
+      case 'lines': {
+        if (!groupOn(o, 'conversations')) throw new Error('Conversations are not shared from this computer.');
+        const kind: ConvKind = a.kind === 'codex' ? 'codex' : 'claude';
+        const id = String(a.id ?? '').toLowerCase();
+        if (!UUID_RE.test(id)) throw new Error('Bad id.');
+        const file = this.index.fileOf(kind, id);
+        if (!file) throw new Error('This conversation is not here.');
+        return readLines(file, typeof a.afterId === 'string' ? a.afterId : null, typeof a.cursor === 'number' ? a.cursor : undefined);
+      }
+      case 'items': {
+        const name = String(a.coll ?? '');
+        const c = this.host.collections[name] ?? this.ownCollections()[name];
+        if (!c || !groupOn(o, c.group)) throw new Error('Not shared from this computer.');
+        const r = await c.read();
+        const out: Record<string, unknown> = {};
+        for (const id of Array.isArray(a.ids) ? (a.ids as string[]) : []) if (r && id in r.items) out[id] = r.items[id];
+        return out;
+      }
+      case 'takeover': {
+        const kind: ConvKind = a.kind === 'codex' ? 'codex' : 'claude';
+        const id = String(a.id ?? '').toLowerCase();
+        const ok = await this.host.closeConversation(kind, id);
+        this.sendPresence(true);
+        return { ok };
+      }
+      default:
+        throw new Error('Unknown request.');
+    }
+  }
+
+  private async manifest(): Promise<Manifest> {
+    const o = this.data.options;
+    await this.scanCollections();
+    const colls: Manifest['colls'] = {};
+    for (const [name, c] of Object.entries(this.allCollections())) if (groupOn(o, c.group)) colls[name] = this.state[name] ?? {};
+    const projects: Record<string, string> = {};
+    let convs: ConvInfo[] | undefined;
+    let titles: Record<string, string> | undefined;
+    if (groupOn(o, 'conversations')) {
+      convs = await this.index.list();
+      titles = this.codexTitleLines(new Set(convs.filter((c) => c.kind === 'codex').map((c) => c.id)));
+    }
+    const cwds = new Set<string>((convs ?? []).map((c) => c.cwd));
+    for (const cwd of cwds) projects[cwd] = gitRemoteOf(cwd);
+    return { platform: platformName(), root: this.host.projectsRoot(), home: os.homedir(), convs, titles, projects, colls };
+  }
+
+  private codexTitleLines(ids: Set<string>): Record<string, string> {
+    const out: Record<string, string> = {};
+    try {
+      for (const line of fs.readFileSync(path.join(CODEX_HOME, 'session_index.jsonl'), 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          const id = String((JSON.parse(line) as { id?: string }).id ?? '').toLowerCase();
+          if (ids.has(id)) out[id] = line.trim();
+        } catch {
+          /* skip */
+        }
+      }
+    } catch {
+      /* no titles */
+    }
+    return out;
+  }
+
+  // ---------- collections ----------
+
+  private treeCollection(spec: FileTreeSpec, label: string): Collection {
+    return {
+      group: 'instructions',
+      read: () => {
+        const items = readTree(spec);
+        if (!items) return null;
+        const times: Record<string, number> = {};
+        for (const rel of Object.keys(items)) {
+          try {
+            times[rel] = fs.statSync(path.join(spec.root, ...rel.split('/'))).mtimeMs;
+          } catch {
+            /* gone */
+          }
+        }
+        return { items, times };
+      },
+      apply: (set, del) => {
+        const done: string[] = [];
+        for (const [rel, b64] of Object.entries(set)) {
+          const abs = safeJoin(spec.root, rel);
+          if (!abs || typeof b64 !== 'string') continue;
+          if (fs.existsSync(abs)) {
+            try {
+              if (fs.readFileSync(abs).toString('base64') === b64) {
+                done.push(rel);
+                continue;
+              }
+              // The version from before is kept, never just overwritten.
+              fs.mkdirSync(path.join(this.trashDir, 'replaced'), { recursive: true });
+              fs.copyFileSync(abs, path.join(this.trashDir, 'replaced', `${label}-${rel.replace(/[\\/]/g, '_')}-${Date.now()}`));
+            } catch {
+              /* keep going */
+            }
+          }
+          writeFileSafe(abs, b64);
+          done.push(rel);
+        }
+        for (const rel of del) {
+          const abs = safeJoin(spec.root, rel);
+          if (abs) moveToTrash(this.trashDir, abs, label);
+          done.push(rel);
+        }
+        return done;
+      },
+    };
+  }
+
+  private memoryCollection(): Collection {
+    const projKey = (cwd: string) => gitRemoteOf(cwd) || path.basename(cwd).toLowerCase();
+    const read = async () => {
+      const items: Record<string, unknown> = {};
+      const times: Record<string, number> = {};
+      const where = new Map<string, string>();
+      for (const { dir, cwd } of await memoryDirs(this.index)) {
+        const tree = readTree({ root: dir, files: [], dirs: [''] }) ?? {};
+        for (const [rel0, b64] of Object.entries(tree)) {
+          const rel = rel0.replace(/^\/+/, '');
+          const key = `${projKey(cwd)}|${rel}`;
+          items[key] = { cwd, b64 };
+          const abs = path.join(dir, ...rel.split('/'));
+          where.set(key, abs);
+          try {
+            times[key] = fs.statSync(abs).mtimeMs;
+          } catch {
+            /* gone */
+          }
+        }
+      }
+      return { items, times, where };
+    };
+    return {
+      group: 'conversations',
+      read: async () => {
+        const r = await read();
+        return { items: r.items, times: r.times };
+      },
+      hashOf: (v) => (v as { b64?: string }).b64,
+      apply: async (set, del, ctx) => {
+        const done: string[] = [];
+        const local = await read();
+        for (const [key, v] of Object.entries(set)) {
+          const item = v as { cwd?: string; b64?: string };
+          const rel = key.split('|').slice(1).join('|');
+          const cwd = item.cwd ? ctx.mapCwd(item.cwd) : null;
+          if (!cwd || typeof item.b64 !== 'string') continue;
+          const abs = safeJoin(path.join(claudeProjectDir(cwd), 'memory'), rel);
+          if (!abs) continue;
+          writeFileSafe(abs, item.b64);
+          done.push(key);
+        }
+        for (const key of del) {
+          const abs = local.where.get(key);
+          if (abs) moveToTrash(this.trashDir, abs, 'memory');
+          done.push(key);
+        }
+        return done;
+      },
+    };
+  }
+
+  private own?: Record<string, Collection>;
+  private ownCollections(): Record<string, Collection> {
+    this.own ??= {
+      claudeConfig: this.treeCollection(CLAUDE_TREE, 'claude'),
+      codexConfig: this.treeCollection(CODEX_TREE, 'codex'),
+      memory: this.memoryCollection(),
+    };
+    return this.own;
+  }
+
+  private allCollections(): Record<string, Collection> {
+    return { ...this.ownCollections(), ...this.host.collections };
+  }
+
+  private hashItem(c: Collection, v: unknown) {
+    return sha(stableJson(c.hashOf ? c.hashOf(v) : v)).slice(0, 32);
+  }
+
+  /** Notes what changed here since last time, with the time it changed. */
+  private async scanCollections() {
+    const now = Date.now();
+    let dirty = false;
+    for (const [name, c] of Object.entries(this.allCollections())) {
+      let r: Awaited<ReturnType<Collection['read']>>;
+      try {
+        r = await c.read();
+      } catch {
+        continue;
+      }
+      if (!r) continue;
+      const st = (this.state[name] ??= {});
+      const ids = Object.keys(r.items);
+      const known = Object.values(st).filter((x) => !x.d).length;
+      for (const id of ids) {
+        const h = this.hashItem(c, r.items[id]);
+        const cur = st[id];
+        if (cur && !cur.d && cur.h === h) continue;
+        // First time seen: when it was really changed, so an old setting does not beat a newer one elsewhere.
+        st[id] = { h, s: !cur ? Math.min(now, r.times?.[id] ?? now) : now };
+        dirty = true;
+      }
+      // Everything gone at once is more likely a folder that is not there right now than a deletion.
+      if (!ids.length && known > 3) continue;
+      const present = new Set(ids);
+      for (const [id, cur] of Object.entries(st)) {
+        if (cur.d || present.has(id)) continue;
+        st[id] = { h: '', s: now, d: true };
+        dirty = true;
+      }
+    }
+    if (dirty) this.saveState();
+  }
+
+  // ---------- syncing ----------
+
+  private resetSyncTimer() {
+    clearInterval(this.syncTimer);
+    const min = this.data.options.interval;
+    if (min > 0) {
+      this.syncTimer = setInterval(() => void this.syncAll(), min * 60_000);
+      this.syncTimer.unref();
+    }
+  }
+
+  async syncAll(): Promise<DevicesState> {
+    await Promise.all([...this.live.keys()].map((id) => this.syncWith(id).catch(() => {})));
+    if (!this.live.size && this.data.peers.length) this.dialAll();
+    return this.getState();
+  }
+
+  private syncSoon(peerId: string, ms: number) {
+    setTimeout(() => void this.syncWith(peerId).catch(() => {}), ms);
+  }
+
+  /** Something here changed that the others should get now (an instance closed). */
+  poke() {
+    for (const l of this.live.values()) l.ch.send({ t: 'poke' });
+  }
+
+  /** Which conversations are open here changed. */
+  sendPresence(force = false) {
+    const open = this.host.openConversations();
+    const key = open.join(',');
+    if (!force && key === this.lastOpen) return;
+    this.lastOpen = key;
+    for (const l of this.live.values()) l.ch.send({ t: 'presence', name: this.name, open });
+  }
+
+  syncWith(peerId: string): Promise<void> {
+    const running = this.syncing.get(peerId);
+    if (running) {
+      this.again.add(peerId);
+      return running;
+    }
+    const p = (async () => {
+      try {
+        await this.doSync(peerId);
+      } finally {
+        this.syncing.delete(peerId);
+        this.changed();
+        if (this.again.delete(peerId)) this.syncSoon(peerId, 500);
+      }
+    })();
+    this.syncing.set(peerId, p);
+    this.changed();
+    return p;
+  }
+
+  private async doSync(peerId: string) {
+    const l = this.live.get(peerId);
+    const p = this.peer(peerId);
+    if (!l || !p) throw new Error('Not connected.');
+    const o = this.data.options;
+    const stats = { convs: 0, lines: 0, copies: 0, items: 0 };
+    try {
+      await this.scanCollections();
+      const m = await this.request<Manifest>(l, 'manifest');
+      for (const k of [...this.pendingFolders.keys()]) if (k.startsWith(peerId + '|')) this.pendingFolders.delete(k);
+      const ctx = this.mapper(p, m);
+      if (groupOn(o, 'conversations') && m.convs) await this.pullConversations(l, p, m, ctx, stats);
+      // Memory, the instance list and the rest after the conversations they belong to.
+      const order = Object.entries(this.allCollections()).sort(([a], [b]) => (a === 'instances' ? 1 : 0) - (b === 'instances' ? 1 : 0));
+      for (const [name, c] of order) {
+        if (!groupOn(o, c.group) || !m.colls[name]) continue;
+        stats.items += await this.pullCollection(l, name, c, m.colls[name], ctx);
+      }
+      if (stats.convs || stats.items) this.host.conversationsChanged();
+      const parts: string[] = [];
+      if (stats.convs) parts.push(`${stats.convs} conversation${stats.convs === 1 ? '' : 's'}`);
+      if (stats.items) parts.push(`${stats.items} setting${stats.items === 1 ? '' : 's'} and files`);
+      if (stats.copies) parts.push(`${stats.copies} kept as a copy`);
+      p.lastResult = parts.length ? `Got ${parts.join(', ')}` : 'Up to date';
+      p.lastSync = Date.now();
+      p.lastError = undefined;
+      this.save();
+    } catch (e) {
+      p.lastError = (e as Error).message;
+      this.save();
+      throw e;
+    }
+  }
+
+  /** Finds this computer's folder for a folder of the other computer. */
+  private mapper(p: PeerRec, m: Manifest): ApplyCtx {
+    const cache = new Map<string, string | null>();
+    const winHere = process.platform === 'win32';
+    const localRoot = this.host.projectsRoot();
+    let cands: { cwd: string; base: string; git?: string }[] | null = null;
+    const candidates = () => {
+      if (cands) return cands;
+      const set = new Set<string>(this.host.localProjects());
+      try {
+        for (const d of fs.readdirSync(localRoot, { withFileTypes: true })) if (d.isDirectory() && !d.name.startsWith('.')) set.add(path.join(localRoot, d.name));
+      } catch {
+        /* no projects folder */
+      }
+      cands = [...set].filter(isDir).map((cwd) => ({ cwd, base: path.basename(cwd).toLowerCase() }));
+      return cands;
+    };
+    const direct = (cwd: string): string | null => {
+      const manual = Object.entries(this.data.mappings[p.id] ?? {})
+        .filter(([r]) => under(cwd, r))
+        .sort((a, b) => b[0].length - a[0].length)[0];
+      if (manual) return rebase(cwd, manual[0], manual[1]);
+      // The same place under the projects folder or the home folder of this computer.
+      for (const [from, to] of [
+        [m.root, localRoot],
+        [m.home, os.homedir()],
+      ]) {
+        if (from && to && under(cwd, from)) {
+          const c = rebase(cwd, from, to);
+          if (isDir(c)) return c;
+        }
+      }
+      if (isWinPath(cwd) === winHere && isDir(cwd)) return cwd;
+      const git = m.projects?.[cwd];
+      if (git) {
+        const hit = candidates().find((c) => (c.git ??= gitRemoteOf(c.cwd)) === git);
+        if (hit) return hit.cwd;
+      }
+      const base = cwd.split(/[\\/]+/).filter(Boolean).pop()?.toLowerCase() ?? '';
+      const same = base ? candidates().filter((c) => c.base === base) : [];
+      if (same.length === 1) return same[0].cwd;
+      return null;
+    };
+    const mapCwd = (cwd: string): string | null => {
+      if (!cwd) return null;
+      if (cache.has(cwd)) return cache.get(cwd)!;
+      let r = direct(cwd);
+      if (!r) {
+        // A folder inside a project (a working copy, a subfolder): find the project, then the same folder in it.
+        const parts = cwd.split(/[\\/]+/);
+        for (let up = 1; up <= 4 && !r && parts.length - up > 1; up++) {
+          const anc = parts.slice(0, parts.length - up).join(isWinPath(cwd) ? '\\' : '/');
+          const a = direct(anc);
+          if (a) {
+            const c = rebase(cwd, anc, a);
+            if (isDir(c)) r = c;
+          }
+        }
+      }
+      cache.set(cwd, r);
+      return r;
+    };
+    return {
+      mapCwd,
+      hasConversation: (kind, id) => !!this.index.fileOf(kind, id),
+      peerName: p.name,
+    };
+  }
+
+  private notFound(peerId: string, cwd: string) {
+    const k = `${peerId}|${cwd}`;
+    const cur = this.pendingFolders.get(k);
+    if (cur) cur.count++;
+    else this.pendingFolders.set(k, { peerId, cwd, count: 1 });
+  }
+
+  private async pullConversations(l: Live, p: PeerRec, m: Manifest, ctx: ApplyCtx, stats: { convs: number; lines: number; copies: number }) {
+    const locals = new Map((await this.index.list()).map((c) => [`${c.kind}:${c.id}`, c]));
+    const openHere = new Set(this.host.openConversations());
+    for (const rc of m.convs ?? []) {
+      if (!UUID_RE.test(rc.id) || (rc.kind !== 'claude' && rc.kind !== 'codex')) continue;
+      const key = `${rc.kind}:${rc.id}`;
+      // Never written to while it is open here.
+      if (openHere.has(key)) continue;
+      const lc = locals.get(key);
+      if (lc && lc.lastId === rc.lastId) continue;
+      // The other computer has less: it gets ours when it syncs. Same length but different: the lower id decides.
+      if (lc && (rc.lines < lc.lines || (rc.lines === lc.lines && !(p.id < this.data.id)))) continue;
+      const localCwd = lc ? lc.cwd : ctx.mapCwd(rc.cwd);
+      if (!localCwd) {
+        this.notFound(p.id, rc.cwd);
+        continue;
+      }
+      const map = (x: string) => (under(x, rc.cwd) ? rebase(x, rc.cwd, localCwd) : (ctx.mapCwd(x) ?? x));
+      try {
+        const r = await this.pullOne(l, rc, lc, localCwd, map);
+        if (r) {
+          stats.convs++;
+          if (r === 'copy') stats.copies++;
+        }
+      } catch (e) {
+        console.error('[devices] conversation', rc.id, (e as Error).message);
+      }
+    }
+    if (m.titles) this.addCodexTitles(m.titles);
+  }
+
+  /** Brings one conversation up to date. Returns false when nothing was done. */
+  private async pullOne(l: Live, rc: ConvInfo, lc: ConvInfo | undefined, localCwd: string, map: (p: string) => string): Promise<false | 'added' | 'grown' | 'copy'> {
+    const page = (args: Record<string, unknown>) => this.request<{ found: boolean; lines: string[]; next: number; more: boolean }>(l, 'lines', { kind: rc.kind, id: rc.id, ...args });
+    if (lc) {
+      const file = this.index.fileOf(rc.kind, rc.id);
+      if (!file) return false;
+      const rec = await this.index.rec(file, rc.kind, rc.id);
+      if (!rec || rec.lastId !== lc.lastId || rec.size !== rec.done) return false;
+      let r = await page({ afterId: rec.lastId });
+      if (r.found) {
+        let size = rec.size;
+        for (;;) {
+          if (r.lines.length) {
+            appendLines(file, r.lines.map((x) => rewriteLine(x, map)), size);
+            size = fs.statSync(file).size;
+          }
+          if (!r.more) break;
+          r = await page({ cursor: r.next });
+        }
+        await this.index.rec(file, rc.kind, rc.id);
+        return 'grown';
+      }
+      // Continued on both computers: this computer's version is kept as a copy, the other one's takes its place.
+      const copyId = derivedId(rc.id, this.data.id, rec.lastId);
+      await keepAsCopy(rc.kind, file, rc.id, copyId);
+      await this.writeWhole(file, page, map);
+      await this.index.rec(file, rc.kind, rc.id);
+      return 'copy';
+    }
+    let file: string | null;
+    if (rc.kind === 'claude') file = path.join(claudeProjectDir(localCwd), `${rc.id}.jsonl`);
+    else {
+      file = rc.rel ? safeJoin(CODEX_SESSIONS, rc.rel) : null;
+      if (file && !path.basename(file).toLowerCase().endsWith(`${rc.id}.jsonl`)) file = null;
+    }
+    if (!file || fs.existsSync(file)) return false;
+    await this.writeWhole(file, page, map);
+    await this.index.rec(file, rc.kind, rc.id);
+    return 'added';
+  }
+
+  private async writeWhole(file: string, page: (a: Record<string, unknown>) => Promise<{ found: boolean; lines: string[]; next: number; more: boolean }>, map: (p: string) => string) {
+    const tmp = `${file}.sync-${process.pid}.tmp`;
+    await fsp.mkdir(path.dirname(file), { recursive: true });
+    await fsp.writeFile(tmp, '', 'utf8');
+    try {
+      let r = await page({ afterId: null });
+      for (;;) {
+        if (r.lines.length) await fsp.appendFile(tmp, r.lines.map((x) => rewriteLine(x, map)).join('\n') + '\n', 'utf8');
+        if (!r.more) break;
+        r = await page({ cursor: r.next });
+      }
+      await fsp.rename(tmp, file);
+    } catch (e) {
+      await fsp.rm(tmp, { force: true }).catch(() => {});
+      throw e;
+    }
+  }
+
+  private addCodexTitles(titles: Record<string, string>) {
+    const file = path.join(CODEX_HOME, 'session_index.jsonl');
+    const have = new Set<string>();
+    try {
+      for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+        try {
+          if (line.trim()) have.add(String((JSON.parse(line) as { id?: string }).id ?? '').toLowerCase());
+        } catch {
+          /* skip */
+        }
+      }
+    } catch {
+      /* none yet */
+    }
+    const add = Object.entries(titles)
+      .filter(([id, line]) => !have.has(id) && this.index.fileOf('codex', id) && line.startsWith('{'))
+      .map(([, line]) => line);
+    if (!add.length) return;
+    try {
+      fs.mkdirSync(CODEX_HOME, { recursive: true });
+      fs.appendFileSync(file, add.join('\n') + '\n', 'utf8');
+    } catch {
+      /* titles are only nice to have */
+    }
+  }
+
+  private async pullCollection(l: Live, name: string, c: Collection, theirs: Record<string, ItemState>, ctx: ApplyCtx): Promise<number> {
+    const st = (this.state[name] ??= {});
+    const need: string[] = [];
+    const del: string[] = [];
+    for (const [id, ts] of Object.entries(theirs)) {
+      const mine = st[id];
+      if (mine && ts.s <= mine.s) continue;
+      if (mine && mine.h === ts.h && !!mine.d === !!ts.d) continue;
+      if (ts.d) {
+        if (mine && !mine.d) del.push(id);
+        else st[id] = { ...ts };
+      } else need.push(id);
+    }
+    if (!need.length && !del.length) return 0;
+    const items = need.length ? await this.request<Record<string, unknown>>(l, 'items', { coll: name, ids: need }) : {};
+    const set: Record<string, unknown> = {};
+    for (const id of need) if (id in items) set[id] = items[id];
+    let applied: string[] = [];
+    try {
+      applied = await c.apply(set, del, ctx);
+    } catch (e) {
+      console.error('[devices] apply', name, (e as Error).message);
+    }
+    for (const id of applied) {
+      const ts = theirs[id];
+      if (ts) st[id] = { ...ts };
+    }
+    // Items whose folder is not here wait; the folder is listed so the user can choose it.
+    for (const id of need) {
+      if (applied.includes(id)) continue;
+      const cwd = (set[id] as { cwd?: string } | undefined)?.cwd;
+      if (cwd && !ctx.mapCwd(cwd)) this.notFound(this.peerIdOf(l), cwd);
+    }
+    this.saveState();
+    return applied.length;
+  }
+
+  private peerIdOf(l: Live): string {
+    for (const [id, x] of this.live) if (x === l) return id;
+    return '';
+  }
+
+  // ---------- open on another computer ----------
+
+  /** Name of the other computer where this conversation is open now. */
+  openOn(id: string): string | undefined {
+    if (!id) return undefined;
+    const k = id.toLowerCase();
+    for (const [peerId, l] of this.live) if (!l.ch.isClosed && (l.open.has(`claude:${k}`) || l.open.has(`codex:${k}`))) return this.peer(peerId)?.name ?? 'another computer';
+    return undefined;
+  }
+
+  /** Closes the conversation on the other computer and brings its last state here. */
+  async takeOver(kind: ConvKind, id: string): Promise<void> {
+    const k = `${kind}:${id.toLowerCase()}`;
+    for (const [peerId, l] of this.live) {
+      if (!l.open.has(k)) continue;
+      const r = await this.request<{ ok: boolean }>(l, 'takeover', { kind, id }, 30_000);
+      if (!r.ok) throw new Error(`${this.peer(peerId)?.name ?? 'The other computer'} could not close it.`);
+      l.open.delete(k);
+      await this.syncWith(peerId).catch(() => {});
+      this.emit('presence');
+      return;
+    }
+  }
+
+  stop() {
+    for (const t of this.timers) clearInterval(t);
+    clearInterval(this.syncTimer);
+    for (const l of this.live.values()) l.ch.close();
+    this.server?.close();
+    this.udp?.close();
+  }
+}

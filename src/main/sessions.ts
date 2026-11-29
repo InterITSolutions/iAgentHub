@@ -360,6 +360,7 @@ export class SessionManager extends EventEmitter {
   resume(o: ResumeOptions): string {
     if (!UUID_RE.test(o.claudeSessionId)) throw new Error('Invalid session id.');
     const agent: AgentKind = o.agent === 'codex' ? 'codex' : 'claude';
+    this.checkNotElsewhere(o.claudeSessionId);
     const existing = [...this.entries.values()].find((e) => e.meta.managed && e.meta.claudeSessionId.toLowerCase() === o.claudeSessionId.toLowerCase());
     if (existing) {
       if (!existing.proc) this.restart(existing.meta.id, o.cols, o.rows);
@@ -393,6 +394,7 @@ export class SessionManager extends EventEmitter {
   restart(id: string, cols: number, rows: number) {
     const e = this.entries.get(id);
     if (!e || e.proc) return;
+    this.checkNotElsewhere(e.meta.claudeSessionId);
     this.checkFolder(e.meta.cwd);
     e.buffer = '';
     this.emit('reset', id);
@@ -686,6 +688,108 @@ export class SessionManager extends EventEmitter {
   forgetConversation(claudeSessionId: string) {
     for (const [id, e] of this.entries) if (e.meta.claudeSessionId === claudeSessionId && !e.proc) this.entries.delete(id);
     this.changed();
+  }
+
+  // ---------- other computers (Settings → Devices) ----------
+
+  /** Set by the app: the other computer where a conversation is open now. */
+  openElsewhere: (conversationId: string) => string | undefined = () => undefined;
+
+  private checkNotElsewhere(conversationId: string) {
+    const where = conversationId ? this.openElsewhere(conversationId) : undefined;
+    if (where) throw new Error(`This conversation is open on ${where}. Take it over to continue it here.`);
+  }
+
+  /** Conversations open here right now, as "claude:<id>" / "codex:<id>". */
+  openConversations(): string[] {
+    const out = new Set<string>();
+    for (const e of this.entries.values()) {
+      const sid = e.meta.claudeSessionId?.toLowerCase();
+      if (!sid || !UUID_RE.test(sid)) continue;
+      if (e.proc || (!e.meta.managed && e.meta.status !== 'ended')) out.add(`${agentOf(e.meta)}:${sid}`);
+    }
+    return [...out].sort();
+  }
+
+  /** Closes the instance that has this conversation open, and waits until it has stopped. */
+  async closeConversation(agent: AgentKind, conversationId: string): Promise<boolean> {
+    const list = [...this.entries.values()].filter((e) => e.proc && agentOf(e.meta) === agent && e.meta.claudeSessionId.toLowerCase() === conversationId.toLowerCase());
+    if (!list.length) return true;
+    for (const e of list) this.kill(e.meta.id);
+    for (let i = 0; i < 40 && list.some((e) => e.proc); i++) await new Promise((r) => setTimeout(r, 200));
+    return !list.some((e) => e.proc);
+  }
+
+  /** The instance list as another computer gets it: one item per conversation. */
+  syncItems(): { items: Record<string, unknown>; times: Record<string, number> } {
+    const items: Record<string, unknown> = {};
+    const times: Record<string, number> = {};
+    for (const e of this.entries.values()) {
+      const m = e.meta;
+      const sid = m.claudeSessionId?.toLowerCase();
+      if (!m.managed || !sid || !UUID_RE.test(sid)) continue;
+      const key = `${agentOf(m)}:${sid}`;
+      items[key] = { agent: agentOf(m), conv: sid, cwd: m.cwd, name: m.name, aiTitle: m.aiTitle, firstPrompt: m.firstPrompt, createdAt: m.createdAt };
+      times[key] = m.createdAt;
+    }
+    return { items, times };
+  }
+
+  /** Instances from another computer: added here as closed, or their names brought up to date; removed ones leave the list. */
+  applySynced(
+    set: Record<string, { agent?: AgentKind; conv?: string; cwd?: string; name?: string; aiTitle?: string; firstPrompt?: string; createdAt?: number }>,
+    del: string[],
+    ctx: { mapCwd(cwd: string): string | null; hasConversation(kind: AgentKind, id: string): boolean; peerName: string },
+  ): string[] {
+    const done: string[] = [];
+    const byKey = new Map<string, Entry>();
+    for (const e of this.entries.values()) if (e.meta.managed && e.meta.claudeSessionId) byKey.set(`${agentOf(e.meta)}:${e.meta.claudeSessionId.toLowerCase()}`, e);
+    for (const [key, it] of Object.entries(set)) {
+      const agent: AgentKind = it.agent === 'codex' ? 'codex' : 'claude';
+      const conv = String(it.conv ?? '').toLowerCase();
+      if (!UUID_RE.test(conv)) continue;
+      const have = byKey.get(key);
+      if (have) {
+        if (!have.proc) {
+          have.meta.name = it.name || undefined;
+          if (it.aiTitle) have.meta.aiTitle = it.aiTitle;
+        }
+        done.push(key);
+        continue;
+      }
+      // Only with its conversation here: otherwise Continue would start an empty one.
+      if (!ctx.hasConversation(agent, conv)) continue;
+      const cwd = it.cwd ? ctx.mapCwd(it.cwd) : null;
+      if (!cwd) continue;
+      const now = Date.now();
+      const meta: HubSession = {
+        id: randomUUID(),
+        agent,
+        claudeSessionId: conv,
+        cwd,
+        name: it.name || undefined,
+        aiTitle: it.aiTitle,
+        firstPrompt: it.firstPrompt,
+        status: 'ended',
+        statusSince: now,
+        createdAt: Number(it.createdAt) || now,
+        updatedAt: now,
+        managed: true,
+        alive: false,
+        ranThisRun: false,
+        syncedFrom: ctx.peerName,
+        transcriptPath: agent === 'codex' ? findCodexRollout(conv) : findTranscript(conv),
+      };
+      this.entries.set(meta.id, this.newEntry(meta));
+      done.push(key);
+    }
+    for (const key of del) {
+      const e = byKey.get(key);
+      if (e && !e.proc) this.entries.delete(e.meta.id);
+      done.push(key);
+    }
+    if (done.length) this.changed();
+    return done;
   }
 
   rename(id: string, name: string) {

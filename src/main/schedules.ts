@@ -57,6 +57,8 @@ export function nextDue(s: Schedule, now = new Date()): number | undefined {
  */
 export class ScheduleManager extends EventEmitter {
   private list: Schedule[] = [];
+  /** Id of this computer (Settings → Devices). A task set to run on another computer is only shown here. */
+  device = '';
 
   constructor(
     private file: string,
@@ -105,6 +107,7 @@ export class ScheduleManager extends EventEmitter {
       when: { kind, time, days: kind === 'weekly' ? [...new Set(input.when.days)].filter((d) => d >= 0 && d <= 6).sort() : undefined, date: kind === 'once' ? input.when.date : undefined },
       lastRun: this.list.find((x) => x.id === input.id)?.lastRun,
       lastResult: this.list.find((x) => x.id === input.id)?.lastResult,
+      device: typeof input.device === 'string' && input.device ? input.device : this.list.find((x) => x.id === input.id)?.device || this.device || undefined,
     };
     // A changed time should not count as missed right away.
     if (!input.id) s.lastRun = Date.now();
@@ -119,6 +122,35 @@ export class ScheduleManager extends EventEmitter {
     this.list = this.list.filter((s) => s.id !== id);
     this.save();
     return this.all();
+  }
+
+  /** Tasks as another computer gets them; one without a computer runs on this one. */
+  syncItems(): { items: Record<string, unknown> } {
+    const items: Record<string, unknown> = {};
+    for (const s of this.list) {
+      const { nextRun: _n, ...rest } = s;
+      items[s.id] = { ...rest, device: s.device || this.device };
+    }
+    return { items };
+  }
+
+  /** Tasks from another computer. */
+  applySynced(set: Record<string, Schedule>, del: string[]): string[] {
+    const done: string[] = [];
+    for (const [id, s] of Object.entries(set)) {
+      if (!s || typeof s.task !== 'string' || !s.when) continue;
+      const clean: Schedule = { ...s, id, agent: s.agent === 'codex' ? 'codex' : 'claude', nextRun: undefined };
+      const i = this.list.findIndex((x) => x.id === id);
+      if (i >= 0) this.list[i] = clean;
+      else this.list.push(clean);
+      done.push(id);
+    }
+    for (const id of del) {
+      this.list = this.list.filter((x) => x.id !== id);
+      done.push(id);
+    }
+    if (done.length) this.save();
+    return done;
   }
 
   runNow(id: string): Schedule[] {
@@ -146,6 +178,7 @@ export class ScheduleManager extends EventEmitter {
     const now = new Date();
     for (const s of this.list) {
       if (!s.enabled) continue;
+      if (s.device && this.device && s.device !== this.device) continue;
       const due = lastDue(s, now);
       if (due === undefined) continue;
       if ((s.lastRun ?? 0) >= due) continue;

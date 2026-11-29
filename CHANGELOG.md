@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 (29 Nov 2026)
+
+- Devices: pair iAgentHub on your other computers, in the same network or over a VPN, and keep them up to date: Claude Code and Codex conversations, Claude’s memory, the instance list, settings, saved prompts, scheduled tasks and the instructions for every project (Settings → Devices)
+- Devices: automatic sync every few minutes (you choose how often) and Sync now; an instance you close goes to the other computers right away
+- Devices: a conversation open on one computer shows “Open on …” on the others, and Take over closes it there and continues it here
+- Devices: the computers talk only to each other, encrypted, with no account or server in between; sign-ins and passwords never leave a computer, and nothing is deleted by a sync
+- Scheduled tasks: choose which computer a task runs on
+
 ## 1.2.1 (29 Nov 2026)
 
 - Windows installer: it says whether it installs or updates, and from which version to which. An update goes straight into the same folder, without asking for the folder again

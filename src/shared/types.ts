@@ -44,6 +44,56 @@ export interface HubSession {
   openAtExit?: boolean;
   /** Files Claude created or edited in this instance, newest first. */
   changedFiles?: ChangedFile[];
+  /** Name of the other computer where this conversation is open right now (Settings → Devices). */
+  openOn?: string;
+  /** Came from another computer: its name. */
+  syncedFrom?: string;
+}
+
+export interface SyncOptions {
+  /** Minutes between automatic syncs; 0 = only with Sync now (and when an instance closes). */
+  interval: number;
+  /** Claude Code and Codex conversations, and Claude's memory for each project. */
+  conversations: boolean;
+  /** The list of instances, with their names. */
+  instances: boolean;
+  /** iAgentHub settings, saved prompts, scheduled tasks and the mail signature. */
+  settings: boolean;
+  /** Instructions for every project: CLAUDE.md, AGENTS.md, commands, agents and skills. */
+  instructions: boolean;
+}
+
+export interface DevicePeer {
+  id: string;
+  name: string;
+  platform: string;
+  online: boolean;
+  /** Where it was reached last. */
+  address?: string;
+  /** Addresses typed by the user (for VPN). */
+  addresses: string[];
+  lastSync?: number;
+  lastResult?: string;
+  lastError?: string;
+  syncing: boolean;
+  /** Instances open there right now. */
+  openThere: number;
+}
+
+export interface DevicesState {
+  me: { id: string; name: string; platform: string; addresses: string[]; port: number; listening: boolean; error?: string };
+  /** A code shown for pairing, until it expires. */
+  pairing?: { code: string; expires: number };
+  peers: DevicePeer[];
+  /** iAgentHub on other computers of this network. */
+  found: { id: string; name: string; address: string; pairing: boolean }[];
+  options: SyncOptions;
+  /** Folders of conversations from another computer that were not found here. */
+  pending: { peerId: string; peerName: string; cwd: string; count: number }[];
+  /** Folder chosen here for a folder of another computer. */
+  mappings: { peerId: string; peerName: string; remote: string; local: string }[];
+  /** The pairing keys are encrypted by the operating system. */
+  secure: boolean;
 }
 
 export interface ChangedFile {
@@ -431,6 +481,8 @@ export interface Schedule {
   lastRun?: number;
   lastResult?: string;
   nextRun?: number;
+  /** Device id of the computer it runs on (Settings → Devices). Missing: this computer. */
+  device?: string;
 }
 
 /** One instance's work on its own branch, for review and merge. */
@@ -562,6 +614,22 @@ export interface HubApi {
   deleteSchedule(id: string): Promise<Schedule[]>;
   runSchedule(id: string): Promise<Schedule[]>;
   onSchedules(cb: (s: Schedule[]) => void): () => void;
+  devices(): Promise<DevicesState>;
+  devicesPair(): Promise<DevicesState>;
+  devicesStopPair(): Promise<DevicesState>;
+  devicesScan(): Promise<DevicesState>;
+  devicesJoin(code: string, address?: string): Promise<DevicesState>;
+  devicesRemove(id: string): Promise<DevicesState>;
+  devicesRename(name: string): Promise<DevicesState>;
+  devicesOptions(o: Partial<SyncOptions>): Promise<DevicesState>;
+  devicesSyncNow(): Promise<DevicesState>;
+  devicesAddresses(id: string, list: string[]): Promise<DevicesState>;
+  devicesMapFolder(peerId: string, remote: string, local: string | null): Promise<DevicesState>;
+  /** Closes the conversation on the other computer where it is open, and brings it here. */
+  takeOver(agent: AgentKind, id: string): Promise<void>;
+  /** Name of the other computer where this conversation is open now. */
+  openOn(id: string): Promise<string | null>;
+  onDevices(cb: (s: DevicesState) => void): () => void;
   branches(ids: string[]): Promise<BranchInfo[]>;
   mergeBranch(id: string): Promise<BranchInfo>;
   removeCopy(id: string, force: boolean): Promise<void>;

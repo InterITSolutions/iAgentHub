@@ -11,6 +11,7 @@ A desktop app for Windows and Mac that runs several [Claude Code](https://docs.a
 - **Side by side.** Up to 8 terminals at once, Claude and Codex mixed, as a grid, columns or rows. Each has a bar with its status, and one message can go to all of them.
 - **Team.** Start several instances on one project at once, each with its own task and, with Git, its own working copy. They open side by side. Or give one task to Claude and Codex and compare. **Review and merge** shows what each changed on its branch, merges the finished ones, and can ask one instance to review the others.
 - **Telegram.** A message on your phone when an instance needs you, finishes or stops, with its answer. Reply to it to answer the instance from anywhere; the answer to what you send comes back to the same chat.
+- **Your other computers.** Pair iAgentHub on your other computers, in the same network or over a VPN, and they keep each other up to date: conversations, the instance list, settings and instructions. A conversation open on one computer can be taken over on another.
 - **Saved prompts and scheduled tasks.** Messages you send often, one click away. Tasks that start an instance at a set time, for example every weekday at 08:00.
 - **Files and editor.** A panel next to the terminal lists the files Claude created or changed and what Git would commit. Click one to open it in the editor, see Claude's changes side by side, edit and save, or ask Claude about the selected code. Claude can also open a file there when you ask it to.
 - **Image and video preview.** Pictures, videos and sounds an agent makes open in the same place: zoom and move an image, copy it, or play a video. New ones show as thumbnails in Files, and a click on a media path in the terminal opens it.
@@ -50,6 +51,29 @@ Choose which events send a message and whether only while you are away from iAge
 
 What the instance answers to a message you send from Telegram comes back to the same chat, as a reply to your message, even while you are at the computer. So does a question it asks you next, or an error it stops with.
 
+## Devices
+
+Settings → **Devices** keeps iAgentHub on your other computers (Windows or Mac) up to date. The computers have to be in the same network, or connected by a VPN.
+
+1. On one computer, press **Show a code on this computer**.
+2. On the other, press **Enter a code from the other computer** and type it. It finds the first computer by itself in the same network; over a VPN, also type the address shown under the code.
+
+What is kept the same:
+
+- Claude Code and Codex conversations, and Claude's memory for each project. Each goes into the same project on the other computer, found by its place under the projects folder, its Git origin or its name. A project that is not found is listed, so you can choose its folder once.
+- The list of instances, with their names.
+- iAgentHub settings, saved prompts, scheduled tasks (each runs on the computer you choose) and the mail signature.
+- Instructions for every project: `CLAUDE.md`, Codex's `AGENTS.md`, and the commands, agents, skills and prompts of both.
+
+It syncs every few minutes (you choose how often, or only with **Sync now**), and an instance you close goes to the other computers right away. A conversation open on one computer shows **Open on …** on the others; **Take over** closes it there and continues it here. If the same conversation was continued on two computers anyway, both versions are kept, one of them as a copy.
+
+How it stays safe:
+
+- The computers talk only to each other, directly, with no account or server in between. Pairing takes a one-time code that is valid for 5 minutes; after that each computer accepts only the ones it was paired with.
+- Everything between them is encrypted (X25519 and AES-256-GCM, with new keys for every connection). The pairing keys are encrypted by the operating system.
+- Sign-ins and passwords never leave a computer: Claude, Codex, GitHub, Google and Telegram are set up on each computer, and so is Server access.
+- Nothing is deleted by a sync. A file it replaces or removes is kept in the app folder under `sync-trash`.
+
 ## Server access
 
 1. Settings → **Server access**. Install what is missing: Remote Desktop Manager, PowerShell 7, the Remote Desktop Manager module and the SSH module. Open Remote Desktop Manager once after installing it.
@@ -88,6 +112,7 @@ iAgentHub has no account, no server and no tracking. It talks only to the progra
 | Conversations and memory | `~/.claude/projects`. Settings can move them into the data folder and leave a link behind. |
 | Codex conversations | `~/.codex/sessions`, kept by Codex; iAgentHub only reads them. |
 | Google for Codex | `~/.codex/config.toml`, written only when you add Google to Codex. |
+| Paired computers | `devices.json` in the app folder (not the data folder), with the pairing keys encrypted by the operating system. |
 | Claude sign-in | `~/.claude/.credentials.json`. It is never moved or copied. |
 
 ## Live status

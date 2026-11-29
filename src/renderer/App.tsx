@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { HooksState, HubSession, Prefs, SavedPrompt } from '../shared/types';
+import type { AgentKind, HooksState, HubSession, Prefs, SavedPrompt } from '../shared/types';
 import { errorText, hub, isMac } from './api';
 import { GitModal } from './GitPanel';
 import { AccessPrompt, useAccess } from './Access';
@@ -258,8 +258,8 @@ function SessionHeader({
                 danger
                 onConfirm={() => void wrap(hub.remove(s.id))}
               />
-              <button className="btn small primary" onClick={onResume}>
-                Continue
+              <button className="btn small primary" onClick={onResume} title={s.openOn ? `Open on ${s.openOn}: closes it there and continues it here` : undefined}>
+                {s.openOn ? 'Take over' : 'Continue'}
               </button>
             </>
           )}
@@ -334,6 +334,19 @@ function EmptyState({ onNew, onHistory }: { onNew: () => void; onHistory: () => 
       </p>
     </div>
   );
+}
+
+/**
+ * A conversation open on another computer (Settings → Devices) is taken over first, if the user agrees:
+ * it closes there, its last state comes here, and then it continues here.
+ */
+async function takeOverIfOpen(agent: AgentKind, id: string, where?: string): Promise<boolean> {
+  if (!id) return true;
+  const w = where ?? (await hub.openOn(id));
+  if (!w) return true;
+  if (!window.confirm(`This conversation is open on ${w}.\n\nTake it over? It closes there and continues here.`)) return false;
+  await hub.takeOver(agent, id);
+  return true;
 }
 
 function InfoPanel({ s, onResume }: { s: HubSession; onResume: () => void }) {
@@ -419,7 +432,7 @@ export function App() {
           if (cmd === 'view-review') setTimeout(() => setModal('review'), 600);
           return;
         }
-        if (['access', 'google', 'agents', 'telegram', 'prompts', 'schedules', 'updates'].includes(cmd)) {
+        if (['access', 'google', 'agents', 'telegram', 'prompts', 'schedules', 'updates', 'devices'].includes(cmd)) {
           setSettingsSection(cmd);
           setModal('settings');
           return;
@@ -553,6 +566,7 @@ export function App() {
 
   const resumeSelected = async (s: HubSession) => {
     try {
+      if (!(await takeOverIfOpen(s.agent ?? 'claude', s.claudeSessionId, s.openOn))) return;
       if (s.managed) await hub.restart(s.id, sizeRef.current.cols, sizeRef.current.rows);
       else {
         const id = await hub.resume({ agent: s.agent, claudeSessionId: s.claudeSessionId, cwd: s.cwd, ...sizeRef.current });
@@ -989,6 +1003,7 @@ export function App() {
             select(id);
           }}
           onResume={async (item) => {
+            if (!(await takeOverIfOpen(item.agent ?? 'claude', item.sessionId))) return;
             const id = await hub.resume({ agent: item.agent, claudeSessionId: item.sessionId, cwd: item.cwd, ...sizeRef.current });
             const ext = sessions.find((s) => !s.managed && s.claudeSessionId === item.sessionId);
             if (ext) await hub.remove(ext.id);

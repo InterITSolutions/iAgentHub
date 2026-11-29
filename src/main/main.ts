@@ -39,6 +39,8 @@ import { StorageManager } from './storage';
 import { clearHistoryCache, findTranscript, listHistory, searchTranscripts } from './transcripts';
 import { CLAUDE_DIR } from './paths';
 import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, registerMediaScheme, saveForAgent } from './media';
+import { DeviceManager, type Collection } from './devices/devices';
+import type { MailSignature as Signature, SyncOptions } from '../shared/types';
 
 const isMac = process.platform === 'darwin';
 const debug = !!process.env.IAGENTHUB_DEBUG;
@@ -54,6 +56,7 @@ let updates: UpdateChecker;
 let schedules: ScheduleManager;
 let prefs: PrefsStore;
 let storage: StorageManager;
+let devices: DeviceManager;
 let locationFile = '';
 let selectedId: string | null = null;
 let hookServerError: string | undefined;
@@ -95,6 +98,119 @@ function fullPrefs(): Prefs {
   };
 }
 
+/** The instance list for the window, with the other computer where a closed one is open now. */
+function sessionsForWindow(): HubSession[] {
+  return manager.list().map((s) => (s.alive || !devices ? s : { ...s, openOn: devices.openOn(s.claudeSessionId) }));
+}
+
+/** Settings that are the same on every computer of the user (not folders or sign-ins of this one). */
+const SYNCED_PREFS: (keyof Prefs)[] = ['notifications', 'fontSize', 'restoreMode', 'defaultAgent', 'checkUpdates', 'accessAgents'];
+
+const mtimeOf = (f: string) => {
+  try {
+    return fs.statSync(f).mtimeMs;
+  } catch {
+    return undefined;
+  }
+};
+
+/** What Settings → Devices keeps the same on the user's other computers, apart from conversations and instructions. */
+function syncCollections(hubDir: string): Record<string, Collection> {
+  const prefsFile = path.join(hubDir, 'prefs.json');
+  const promptsFile = path.join(hubDir, 'prompts.json');
+  return {
+    prefs: {
+      group: 'settings',
+      read: () => {
+        const items: Record<string, unknown> = {};
+        const times: Record<string, number> = {};
+        const t = mtimeOf(prefsFile);
+        for (const k of SYNCED_PREFS) {
+          if (prefs.data[k] === undefined) continue;
+          items[k] = prefs.data[k];
+          if (t) times[k] = t;
+        }
+        return { items, times };
+      },
+      apply: (set, del) => {
+        const patch: Partial<Prefs> = {};
+        const done: string[] = [];
+        for (const [k, v] of Object.entries(set)) {
+          if (!SYNCED_PREFS.includes(k as keyof Prefs)) continue;
+          (patch as Record<string, unknown>)[k] = v;
+          done.push(k);
+        }
+        for (const k of del) {
+          if (!SYNCED_PREFS.includes(k as keyof Prefs)) continue;
+          (patch as Record<string, unknown>)[k] = undefined;
+          done.push(k);
+        }
+        if (done.length) {
+          prefs.set(patch);
+          send('hub:prefs', fullPrefs());
+        }
+        return done;
+      },
+    },
+    prompts: {
+      group: 'settings',
+      read: () => {
+        const items: Record<string, unknown> = {};
+        const times: Record<string, number> = {};
+        const t = mtimeOf(promptsFile);
+        for (const p of prompts.all()) {
+          items[p.id] = { title: p.title, text: p.text, send: p.send };
+          if (t) times[p.id] = t;
+        }
+        return { items, times };
+      },
+      apply: (set, del) => {
+        const done: string[] = [];
+        let list = prompts.all();
+        for (const [id, v] of Object.entries(set)) {
+          const p = v as { title?: string; text?: string; send?: boolean };
+          if (typeof p?.title !== 'string' || typeof p.text !== 'string') continue;
+          done.push(id);
+          const i = list.findIndex((x) => x.id === id);
+          if (i >= 0) list[i] = { id, title: p.title, text: p.text, send: p.send !== false };
+          // The same message saved on both computers (the ones every install starts with) is kept once.
+          else if (!list.some((x) => x.title === p.title && x.text === p.text)) list.push({ id, title: p.title, text: p.text, send: p.send !== false });
+        }
+        if (del.length) list = list.filter((x) => !del.includes(x.id));
+        done.push(...del);
+        if (done.length) send('hub:prompts', prompts.set(list));
+        return done;
+      },
+    },
+    schedules: {
+      group: 'settings',
+      read: () => schedules.syncItems(),
+      apply: (set, del) => schedules.applySynced(set as Record<string, Schedule>, del),
+    },
+    signature: {
+      group: 'settings',
+      read: () => {
+        const t = mtimeOf(google.signatureFile);
+        // Not set on this computer: nothing to give, so it does not replace one set elsewhere.
+        if (!t) return { items: {} };
+        return { items: { signature: google.signature() }, times: { signature: t } };
+      },
+      apply: (set) => {
+        const s = set.signature as Signature | undefined;
+        if (!s) return [];
+        google.setSignature(s);
+        return ['signature'];
+      },
+    },
+    instances: {
+      group: 'instances',
+      read: () => manager.syncItems(),
+      hashOf: (v) => ({ ...(v as Record<string, unknown>), cwd: undefined }),
+      apply: (set, del, ctx) => manager.applySynced(set as Parameters<SessionManager['applySynced']>[0], del, ctx),
+    },
+  };
+}
+
 function hooksState(): HooksState {
   return { ...getHooksState(), serverError: hookServerError, disabled: !!prefs.data.hooksDisabled, settingsPath: SETTINGS_PATH };
 }
@@ -124,6 +240,7 @@ if (!app.requestSingleInstanceLock({ quitForUpdate }) || quitForUpdate) {
   app.on('before-quit', () => {
     quitting = true;
     manager?.killAll();
+    devices?.stop();
   });
 }
 
@@ -235,6 +352,25 @@ async function init() {
   });
   access = new AccessManager(hubDir, userData);
   google = new GoogleManager(hubDir);
+  // Other computers of the user: kept in the app folder, because the data folder could be shared or moved.
+  devices = new DeviceManager(userData, {
+    openConversations: () => manager.openConversations(),
+    closeConversation: (kind, id) => manager.closeConversation(kind, id),
+    localProjects: () => [...new Set([...manager.list().map((s) => s.cwd), prefs.data.lastCwd ?? ''].filter(Boolean))],
+    projectsRoot: () => prefs.data.projectsRoot || defaultProjectsRoot(),
+    conversationsChanged: () => {
+      clearHistoryCache();
+      send('hub:sessions', sessionsForWindow());
+    },
+    collections: syncCollections(hubDir),
+  });
+  manager.openElsewhere = (id) => devices.openOn(id);
+  schedules.device = devices.id;
+  devices.on('changed', (st) => send('hub:devices', st));
+  devices.on('presence', () => send('hub:sessions', sessionsForWindow()));
+  devices.on('notice', (text: string) => {
+    if (Notification.isSupported()) new Notification({ title: 'iAgentHub devices', body: text }).show();
+  });
   usage = new UsageTracker(hubDir, userData);
   usage.on('changed', (u) => send('hub:usage', u));
   usage.on('available', () => {
@@ -312,8 +448,17 @@ async function init() {
     if (changedTimer) return;
     changedTimer = setTimeout(() => {
       changedTimer = undefined;
-      send('hub:sessions', manager.list());
+      send('hub:sessions', sessionsForWindow());
+      // Other computers learn right away which conversations are open here.
+      devices.sendPresence();
     }, 60);
+  });
+  // A closed instance goes to the other computers now, not at the next sync.
+  let pokeTimer: NodeJS.Timeout | undefined;
+  manager.on('status', (s: HubSession) => {
+    if (s.status !== 'ended') return;
+    clearTimeout(pokeTimer);
+    pokeTimer = setTimeout(() => devices.poke(), 1500);
   });
   let dataLogged = 0;
   manager.on('data', (c: DataChunk) => {
@@ -719,7 +864,35 @@ function registerIpc() {
     if (failed.length) throw new Error(`Could not reopen: ${failed.join('; ')}`);
   });
   ipcMain.handle('hub:restoreDismiss', () => manager.restoreDismiss());
-  ipcMain.handle('hub:list', () => manager.list());
+  ipcMain.handle('hub:list', () => sessionsForWindow());
+  ipcMain.handle('hub:devices', () => devices.getState());
+  ipcMain.handle('hub:devicesPair', () => devices.startPairing());
+  ipcMain.handle('hub:devicesStopPair', () => devices.stopPairing());
+  ipcMain.handle('hub:devicesScan', () => devices.scan());
+  ipcMain.handle('hub:devicesJoin', (_e, code: string, address?: string) => devices.join(String(code ?? ''), typeof address === 'string' ? address : undefined));
+  ipcMain.handle('hub:devicesRemove', (_e, id: string) => {
+    devices.remove(String(id));
+    return devices.getState();
+  });
+  ipcMain.handle('hub:devicesRename', (_e, name: string) => {
+    devices.rename(String(name ?? ''));
+    return devices.getState();
+  });
+  ipcMain.handle('hub:devicesOptions', (_e, o: Partial<SyncOptions>) => {
+    devices.setOptions(o ?? {});
+    return devices.getState();
+  });
+  ipcMain.handle('hub:devicesSyncNow', () => devices.syncAll());
+  ipcMain.handle('hub:devicesAddresses', (_e, id: string, list: string[]) => {
+    devices.setAddresses(String(id), Array.isArray(list) ? list.map(String) : []);
+    return devices.getState();
+  });
+  ipcMain.handle('hub:devicesMapFolder', (_e, peerId: string, remote: string, local: string | null) => {
+    devices.mapFolder(String(peerId), String(remote), local ? path.resolve(String(local)) : null);
+    return devices.getState();
+  });
+  ipcMain.handle('hub:takeOver', (_e, agent: AgentKind, id: string) => devices.takeOver(agent === 'codex' ? 'codex' : 'claude', String(id ?? '')));
+  ipcMain.handle('hub:openOn', (_e, id: string) => devices.openOn(String(id ?? '')) ?? null);
   ipcMain.handle('hub:create', (_e, o: CreateOptions) => {
     const id = manager.create(o);
     prefs.set({ lastCwd: path.resolve(o.cwd) });

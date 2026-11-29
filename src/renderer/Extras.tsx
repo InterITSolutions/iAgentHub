@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { AgentKind, Prefs, SavedPrompt, Schedule, TelegramState, UpdateState } from '../shared/types';
+import type { AgentKind, DevicesState, Prefs, SavedPrompt, Schedule, TelegramState, UpdateState } from '../shared/types';
 import { AgentBadge, AgentPicker, useCodexState } from './Agents';
 import { errorText, hub } from './api';
 import { ConfirmButton, Toggle } from './ui';
@@ -370,11 +370,16 @@ export function SchedulesPanel({ prefs }: { prefs: Prefs }) {
   const [edit, setEdit] = useState<Schedule | null>(null);
   const [error, setError] = useState('');
   const [codex] = useCodexState();
+  const [devs, setDevs] = useState<DevicesState | null>(null);
 
   useEffect(() => {
     void hub.schedules().then(setList);
+    void hub.devices().then(setDevs);
     return hub.onSchedules(setList);
   }, []);
+  /** Computers a task can run on (Settings → Devices); only shown when there is more than this one. */
+  const computers = devs && devs.peers.length ? [{ id: devs.me.id, name: `${devs.me.name} (this computer)` }, ...devs.peers.map((p) => ({ id: p.id, name: p.name }))] : [];
+  const runsOn = (s: Schedule) => (devs && s.device && s.device !== devs.me.id ? (devs.peers.find((p) => p.id === s.device)?.name ?? 'another computer') : '');
 
   const act = async (fn: () => Promise<Schedule[]>) => {
     setError('');
@@ -406,6 +411,7 @@ export function SchedulesPanel({ prefs }: { prefs: Prefs }) {
                 <div className="set-desc">
                   {whenText(s)} · {folderName(s.cwd)}
                   {s.worktree ? ' · own working copy' : ''}
+                  {runsOn(s) ? ` · runs on ${runsOn(s)}` : ''}
                 </div>
                 <div className="set-desc">
                   {s.enabled && s.nextRun ? `Next: ${dateLabel(s.nextRun)}` : s.enabled ? 'No next time' : 'Paused'}
@@ -430,6 +436,7 @@ export function SchedulesPanel({ prefs }: { prefs: Prefs }) {
         <ScheduleEditor
           s={edit}
           codex={codex}
+          computers={computers}
           onChange={setEdit}
           onCancel={() => {
             setEdit(null);
@@ -450,7 +457,21 @@ export function SchedulesPanel({ prefs }: { prefs: Prefs }) {
   );
 }
 
-function ScheduleEditor({ s, codex, onChange, onSave, onCancel }: { s: Schedule; codex: ReturnType<typeof useCodexState>[0]; onChange: (s: Schedule) => void; onSave: () => void; onCancel: () => void }) {
+function ScheduleEditor({
+  s,
+  codex,
+  computers,
+  onChange,
+  onSave,
+  onCancel,
+}: {
+  s: Schedule;
+  codex: ReturnType<typeof useCodexState>[0];
+  computers: { id: string; name: string }[];
+  onChange: (s: Schedule) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
   const w = s.when;
   const setWhen = (patch: Partial<Schedule['when']>) => onChange({ ...s, when: { ...w, ...patch } });
   return (
@@ -517,6 +538,18 @@ function ScheduleEditor({ s, codex, onChange, onSave, onCancel }: { s: Schedule;
           </div>
         )}
       </div>
+      {computers.length > 1 && (
+        <label className="field">
+          <span>Runs on</span>
+          <select value={s.device || computers[0].id} onChange={(e) => onChange({ ...s, device: e.target.value })}>
+            {computers.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <label className="check">
         <input type="checkbox" checked={s.worktree} onChange={(e) => onChange({ ...s, worktree: e.target.checked })} />
         <span>

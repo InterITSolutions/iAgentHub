@@ -1,0 +1,321 @@
+import { useEffect, useState } from 'react';
+import type { DevicePeer, DevicesState, SyncOptions } from '../shared/types';
+import { errorText, hub } from './api';
+import { ConfirmButton, Toggle } from './ui';
+import { dateLabel } from './util';
+import './devices.css';
+
+const INTERVALS: [number, string][] = [
+  [0, 'Only with Sync now'],
+  [1, 'Every minute'],
+  [5, 'Every 5 minutes'],
+  [15, 'Every 15 minutes'],
+  [60, 'Every hour'],
+];
+
+const GROUPS: { key: keyof Omit<SyncOptions, 'interval'>; title: string; desc: string }[] = [
+  { key: 'conversations', title: 'Conversations', desc: 'Claude Code and Codex conversations, and Claude’s memory for each project. Each goes into the same project on the other computer.' },
+  { key: 'instances', title: 'Instance list', desc: 'The instances with their names, so you can continue them there.' },
+  { key: 'settings', title: 'iAgentHub settings', desc: 'Alerts, font size, the default agent, saved prompts, scheduled tasks and the mail signature.' },
+  { key: 'instructions', title: 'Instructions for every project', desc: 'CLAUDE.md and AGENTS.md, and the commands, agents, skills and prompts of Claude Code and Codex.' },
+];
+
+const platformLabel = (p: string) => (p === 'mac' ? 'Mac' : p === 'windows' ? 'Windows' : p === 'linux' ? 'Linux' : '');
+
+function countdown(until: number) {
+  const s = Math.max(0, Math.round((until - Date.now()) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** Settings → Devices: iAgentHub on the user's other computers. */
+export function DevicesPanel() {
+  const [st, setSt] = useState<DevicesState | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [name, setName] = useState('');
+  const [joining, setJoining] = useState(false);
+  const [code, setCode] = useState('');
+  const [address, setAddress] = useState('');
+  const [, tick] = useState(0);
+
+  useEffect(() => {
+    void hub.devices().then((s) => {
+      setSt(s);
+      setName(s.me.name);
+    });
+    const off = hub.onDevices(setSt);
+    const t = setInterval(() => tick((x) => x + 1), 1000);
+    return () => {
+      off();
+      clearInterval(t);
+    };
+  }, []);
+
+  const act = async (label: string, fn: () => Promise<DevicesState | void>) => {
+    setBusy(label);
+    setError('');
+    try {
+      const r = await fn();
+      if (r) setSt(r);
+      return true;
+    } catch (e) {
+      setError(errorText(e));
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (!st) return <p className="set-desc">Loading…</p>;
+  const online = st.peers.filter((p) => p.online).length;
+
+  return (
+    <div className="setup devices">
+      <p className="set-intro">
+        Keep iAgentHub on your other computers up to date: conversations of Claude Code and Codex, the instance list, settings and instructions. The computers talk only to each other,
+        encrypted, when they are in the same network or connected by VPN. There is no account and no server in between.
+      </p>
+
+      <h3 className="setup-h">This computer</h3>
+      <div className="dev-me">
+        <label className="field">
+          <span>Name the other computers see</span>
+          <div className="folder-row">
+            <input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} spellCheck={false} />
+            <button className="btn" disabled={!!busy || !name.trim() || name.trim() === st.me.name} onClick={() => void act('rename', () => hub.devicesRename(name))}>
+              Save
+            </button>
+          </div>
+        </label>
+        <div className="set-desc">
+          {st.me.addresses.length ? `Address in this network: ${st.me.addresses.join(', ')}` : 'No network connection.'}
+          {st.me.listening ? ' · Reachable for paired computers' : ''}
+        </div>
+        {st.me.error && <div className="git-error">{st.me.error}</div>}
+      </div>
+
+      <h3 className="setup-h">Paired computers</h3>
+      {!st.peers.length && <p className="set-desc">None yet. Pair one below.</p>}
+      {st.peers.map((p) => (
+        <PeerRow key={p.id} p={p} busy={busy} act={act} />
+      ))}
+
+      <h3 className="setup-h">Add a computer</h3>
+      {st.pairing ? (
+        <div className="dev-pair">
+          <div className="set-desc">On the other computer, open Settings → Devices → Enter a code, and type:</div>
+          <div className="dev-code">{st.pairing.code}</div>
+          <div className="set-desc">
+            Valid for {countdown(st.pairing.expires)}, once. If the other computer does not find this one by itself (over a VPN), type this address there too:{' '}
+            <b>{st.me.addresses.join(', ') || 'no address'}</b>
+          </div>
+          <button className="btn small ghost" onClick={() => void act('stop', () => hub.devicesStopPair())}>
+            Cancel
+          </button>
+        </div>
+      ) : joining ? (
+        <form
+          className="dev-pair form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void act('join', () => hub.devicesJoin(code, address)).then((ok) => {
+              if (ok) {
+                setJoining(false);
+                setCode('');
+                setAddress('');
+              }
+            });
+          }}
+        >
+          <label className="field">
+            <span>Code shown on the other computer</span>
+            <input autoFocus value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="ABCD-EFGH-JKLM" spellCheck={false} className="dev-code-input" />
+          </label>
+          <label className="field">
+            <span>Its address (only if it is not found by itself, e.g. over a VPN)</span>
+            <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="e.g. 10.8.0.5" spellCheck={false} />
+          </label>
+          {st.found.length > 0 && (
+            <div className="chips">
+              {st.found.map((f) => (
+                <button type="button" key={f.id} className={`chip ${address === f.address ? 'on' : ''}`} onClick={() => setAddress(f.address)} title={f.pairing ? 'Shows a code now' : 'iAgentHub on this computer'}>
+                  {f.name} ({f.address}){f.pairing ? ' · shows a code' : ''}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="form-actions">
+            <button type="button" className="btn ghost" onClick={() => setJoining(false)}>
+              Cancel
+            </button>
+            <button type="submit" className="btn primary" disabled={!!busy || code.replace(/[^0-9A-Za-z]/g, '').length !== 12}>
+              {busy === 'join' ? 'Pairing…' : 'Pair'}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="dev-actions">
+          <button className="btn small primary" disabled={!!busy} onClick={() => void act('pair', () => hub.devicesPair())}>
+            Show a code on this computer
+          </button>
+          <button
+            className="btn small"
+            disabled={!!busy}
+            onClick={() => {
+              setJoining(true);
+              void hub.devicesScan().then(setSt);
+            }}
+          >
+            Enter a code from the other computer
+          </button>
+        </div>
+      )}
+      <p className="set-desc">The first time, Windows or macOS asks whether iAgentHub may accept connections. Allow it for private networks.</p>
+
+      <h3 className="setup-h">Sync</h3>
+      <div className="dev-sync">
+        <select className="mini-input" value={st.options.interval} onChange={(e) => void act('opt', () => hub.devicesOptions({ interval: Number(e.target.value) }))}>
+          {INTERVALS.map(([v, l]) => (
+            <option key={v} value={v}>
+              {l}
+            </option>
+          ))}
+        </select>
+        <button className="btn small primary" disabled={!!busy || !online} onClick={() => void act('sync', () => hub.devicesSyncNow())} title={online ? '' : 'No paired computer is connected right now'}>
+          {busy === 'sync' ? 'Syncing…' : 'Sync now'}
+        </button>
+        <span className="set-desc">An instance you close goes to the other computers right away.</span>
+      </div>
+      {GROUPS.map((g) => (
+        <div key={g.key} className="set-row">
+          <div className="set-text">
+            <div className="set-title">{g.title}</div>
+            <div className="set-desc">{g.desc}</div>
+          </div>
+          <div className="set-ctl">
+            <Toggle checked={st.options[g.key] !== false} label={g.title} onChange={(v) => void act('opt', () => hub.devicesOptions({ [g.key]: v }))} />
+          </div>
+        </div>
+      ))}
+
+      {st.pending.length > 0 && (
+        <>
+          <h3 className="setup-h">Folders not found on this computer</h3>
+          <p className="set-desc">Conversations from these folders wait until you choose the same project here.</p>
+          {st.pending.map((f) => (
+            <div key={f.peerId + f.cwd} className="tool-row missing">
+              <span className="tool-dot" />
+              <div className="tool-text">
+                <div className="set-title">
+                  <code className="path-line">{f.cwd}</code>
+                </div>
+                <div className="set-desc">
+                  From {f.peerName} · {f.count} item{f.count === 1 ? '' : 's'}
+                </div>
+              </div>
+              <button
+                className="btn small"
+                disabled={!!busy}
+                onClick={async () => {
+                  const local = await hub.pickFolder();
+                  if (local) void act('map', () => hub.devicesMapFolder(f.peerId, f.cwd, local));
+                }}
+              >
+                Choose folder…
+              </button>
+            </div>
+          ))}
+        </>
+      )}
+
+      {st.mappings.length > 0 && (
+        <>
+          <h3 className="setup-h">Folders you chose</h3>
+          {st.mappings.map((m) => (
+            <div key={m.peerId + m.remote} className="tool-row ok">
+              <span className="tool-dot" />
+              <div className="tool-text">
+                <div className="set-desc">
+                  <code className="path-line">{m.remote}</code> on {m.peerName}
+                </div>
+                <div className="set-desc">
+                  is <code className="path-line">{m.local}</code> here
+                </div>
+              </div>
+              <button className="btn small ghost" disabled={!!busy} onClick={() => void act('map', () => hub.devicesMapFolder(m.peerId, m.remote, null))}>
+                Forget
+              </button>
+            </div>
+          ))}
+        </>
+      )}
+
+      <h3 className="setup-h">Set up on each computer</h3>
+      <ul className="dev-list set-desc">
+        <li>Signing in to Claude Code and to Codex (ChatGPT), and GitHub. Passwords and sign-ins never leave a computer.</li>
+        <li>Google: connect it in Settings → Google on each computer.</li>
+        <li>Telegram: use it on one computer only; Telegram gives the bot’s messages to one place.</li>
+        <li>Server access (Windows) and where data and projects are stored.</li>
+      </ul>
+      <p className="set-desc">
+        A conversation open on one computer can not be continued on another at the same time: there it shows “Open on …”, and Take over closes it on the first computer and continues it
+        here. Nothing is deleted by a sync: files it replaces or removes are kept in the app folder, under sync-trash.
+      </p>
+      {!st.secure && <div className="git-error">This system can not encrypt the pairing keys, so they are stored in plain form in the app folder.</div>}
+      {error && <div className="git-error">{error}</div>}
+    </div>
+  );
+}
+
+function PeerRow({ p, busy, act }: { p: DevicePeer; busy: string | null; act: (label: string, fn: () => Promise<DevicesState | void>) => Promise<boolean> }) {
+  const [editing, setEditing] = useState(false);
+  const [addrs, setAddrs] = useState(p.addresses.join(', '));
+  const status = p.online ? `Connected${p.address ? ` (${p.address})` : ''}` : p.lastError || 'Not connected';
+  return (
+    <div className={`tool-row dev-peer ${p.online ? 'ok' : ''}`}>
+      <span className="tool-dot" />
+      <div className="tool-text">
+        <div className="set-title">
+          {p.name} {platformLabel(p.platform) && <span className="badge">{platformLabel(p.platform)}</span>}
+          {p.syncing && <span className="badge ok">Syncing…</span>}
+        </div>
+        <div className="set-desc">
+          {status}
+          {p.online && p.openThere > 0 ? ` · ${p.openThere} conversation${p.openThere === 1 ? '' : 's'} open there` : ''}
+        </div>
+        {p.lastSync && (
+          <div className="set-desc">
+            Last sync {dateLabel(p.lastSync)}: {p.lastResult}
+          </div>
+        )}
+        {editing && (
+          <form
+            className="folder-row dev-addr"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void act('addr', () =>
+                hub.devicesAddresses(
+                  p.id,
+                  addrs.split(/[,\s]+/).filter(Boolean),
+                ),
+              ).then((ok) => ok && setEditing(false));
+            }}
+          >
+            <input autoFocus value={addrs} onChange={(e) => setAddrs(e.target.value)} placeholder="Its address over the VPN, e.g. 10.8.0.5" spellCheck={false} />
+            <button className="btn small primary" type="submit" disabled={!!busy}>
+              Save
+            </button>
+          </form>
+        )}
+      </div>
+      <div className="dev-peer-actions">
+        {!editing && (
+          <button className="btn small ghost" onClick={() => setEditing(true)} title="Where to reach it when it is not found in this network (VPN)">
+            Address
+          </button>
+        )}
+        <ConfirmButton label="Remove" confirmLabel="Unpair?" danger className="small" onConfirm={() => void act('remove', () => hub.devicesRemove(p.id))} />
+      </div>
+    </div>
+  );
+}
