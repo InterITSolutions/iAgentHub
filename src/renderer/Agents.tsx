@@ -14,6 +14,28 @@ export function AgentBadge({ agent, compact }: { agent?: AgentKind; compact?: bo
   );
 }
 
+/**
+ * Which agents a feature is for: Claude, Codex or both, as two check boxes, with a note on what
+ * turning Codex on means.
+ */
+export function AgentScope({ value, onChange, codexNote }: { value: AgentKind[]; onChange: (v: AgentKind[]) => void; codexNote?: string }) {
+  const has = (a: AgentKind) => value.includes(a);
+  const set = (a: AgentKind, on: boolean) => onChange((['claude', 'codex'] as const).filter((x) => (x === a ? on : has(x))));
+  return (
+    <div className="agent-scope">
+      {(['claude', 'codex'] as const).map((a) => (
+        <label key={a} className={`agent-scope-row ${has(a) ? 'on' : ''}`}>
+          <input type="checkbox" checked={has(a)} onChange={(e) => set(a, e.target.checked)} />
+          <AgentBadge agent={a} />
+          <span>{a === 'claude' ? 'Claude Code' : 'Codex'}</span>
+        </label>
+      ))}
+      {has('codex') && codexNote && <p className="agent-scope-note">{codexNote}</p>}
+      {!value.length && <p className="agent-scope-note">Turned off for both.</p>}
+    </div>
+  );
+}
+
 /** Claude or Codex, as two buttons. */
 export function AgentPicker({ value, onChange, codex }: { value: AgentKind; onChange: (a: AgentKind) => void; codex?: CodexState | null }) {
   return (

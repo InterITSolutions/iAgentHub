@@ -29,7 +29,7 @@ import { TelegramManager } from './telegram';
 import { UpdateChecker } from './updates';
 import { ScheduleManager } from './schedules';
 import { branchInfo, mergeBranch, removeCopy } from './team';
-import type { SavedPrompt, Schedule, TelegramState } from '../shared/types';
+import type { AgentKind, SavedPrompt, Schedule, TelegramState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
 import { defaultDataDir, defaultProjectsRoot } from './paths';
 import { PrefsStore } from './prefs';
@@ -187,6 +187,7 @@ async function init() {
   storage.startBackups();
   prefs = new PrefsStore(path.join(hubDir, 'prefs.json'));
   manager = new SessionManager(path.join(hubDir, 'sessions.json'));
+  manager.mayUseServers = (agent) => serverAgents().includes(agent);
 
   refreshPath();
   prompts = new PromptStore(path.join(hubDir, 'prompts.json'));
@@ -442,11 +443,18 @@ function createWindow() {
   }
 }
 
+/** The agents that may use Server access; Claude only unless the user chose otherwise. */
+function serverAgents(): AgentKind[] {
+  const a = prefs.data.accessAgents;
+  return Array.isArray(a) ? a.filter((x): x is AgentKind => x === 'claude' || x === 'codex') : ['claude'];
+}
+
 /** Claude asking to use a server. Only instances this app started may ask. */
 async function handleAccess(c: AccessCall): Promise<{ status: number; text: string }> {
   const s = manager.list().find((x) => x.id === c.hubId && x.managed && x.alive);
   const token = String(c.headers['x-iagenthub-token'] ?? '').trim();
-  if (s?.agent === 'codex') return { status: 403, text: 'Server access is only for Claude Code instances. iAgentHub can not yet keep Codex away from the files that protect it.' };
+  if (s && !serverAgents().includes(s.agent ?? 'claude'))
+    return { status: 403, text: `Server access is turned off for ${s.agent === 'codex' ? 'Codex' : 'Claude Code'}. The user can turn it on in iAgentHub → Settings → Server access.` };
   if (!s || !manager.tokenMatches(s.id, token)) return { status: 403, text: 'Only instances started in iAgentHub can use servers. Send the headers X-iAgentHub-Id with $env:IAGENTHUB_ID and X-iAgentHub-Token with $env:IAGENTHUB_TOKEN.' };
   const h = (k: string) => {
     const v = c.headers[k];
@@ -535,7 +543,7 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents'];
     const clean: Partial<Prefs> = {};
     for (const k of allowed) if (k in patch) (clean as Record<string, unknown>)[k] = patch[k];
     if ('defaultAgent' in clean) clean.defaultAgent = clean.defaultAgent === 'codex' ? 'codex' : 'claude';
@@ -675,10 +683,13 @@ function registerIpc() {
   });
   ipcMain.handle('hub:usage', () => usage.state());
   ipcMain.handle('hub:google', (_e, refresh?: boolean) => (refresh ? google.refresh() : google.state()));
-  ipcMain.handle('hub:googleConnect', (_e, id: string, secret: string, keys: GoogleKey[]) => google.connect(id, secret, Array.isArray(keys) ? keys : [], (l) => send('hub:setupLog', l)));
-  ipcMain.handle('hub:googleLogin', (_e, name: string) => google.login(String(name), (l) => send('hub:setupLog', l)));
-  ipcMain.handle('hub:googleLogout', (_e, name: string) => google.logout(String(name)));
-  ipcMain.handle('hub:googleRemove', (_e, key: GoogleKey) => google.remove(key));
+  const agentArg = (a: unknown): AgentKind => (a === 'codex' ? 'codex' : 'claude');
+  ipcMain.handle('hub:googleConnect', (_e, id: string, secret: string, keys: GoogleKey[], agents: AgentKind[]) =>
+    google.connect(id, secret, Array.isArray(keys) ? keys : [], (l) => send('hub:setupLog', l), Array.isArray(agents) ? agents.map(agentArg) : ['claude']),
+  );
+  ipcMain.handle('hub:googleLogin', (_e, name: string, agent?: AgentKind) => google.login(String(name), (l) => send('hub:setupLog', l), agentArg(agent)));
+  ipcMain.handle('hub:googleLogout', (_e, name: string, agent?: AgentKind) => google.logout(String(name), agentArg(agent)));
+  ipcMain.handle('hub:googleRemove', (_e, key: GoogleKey, agent?: AgentKind) => google.remove(key, agentArg(agent)));
   ipcMain.handle('hub:googleSetSignature', (_e, sig: MailSignature) => google.setSignature(sig ?? { mode: 'gmail', format: 'html', html: '', text: '' }));
   ipcMain.handle('hub:access', (_e, refresh?: boolean) => access.load(!!refresh));
   ipcMain.handle('hub:accessSetAllowed', (_e, ids: string[]) => access.setAllowed(Array.isArray(ids) ? ids : []));

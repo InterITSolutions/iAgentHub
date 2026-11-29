@@ -122,6 +122,8 @@ export interface Prefs {
   defaultAgent?: AgentKind;
   /** Look for a new version on GitHub (on start and every few hours). */
   checkUpdates?: boolean;
+  /** Which agents may use Server access (default: Claude only). */
+  accessAgents?: AgentKind[];
 }
 
 export type StorageItemState = 'linked' | 'local' | 'elsewhere' | 'missing';
@@ -473,6 +475,8 @@ export interface GoogleState {
   signatureFile: string;
   redirectUris: string[];
   setupUrl: string;
+  /** The same Google servers in Codex. */
+  codex: { available: boolean; checked: boolean; services: GoogleState['services']; error?: string };
 }
 
 export interface HubApi {
@@ -580,10 +584,10 @@ export interface HubApi {
   accessOpenInRdm(entryId: string): Promise<void>;
   onAccess(cb: (s: AccessState) => void): () => void;
   google(refresh?: boolean): Promise<GoogleState>;
-  googleConnect(clientId: string, clientSecret: string, keys: GoogleKey[]): Promise<GoogleState>;
-  googleLogin(name: string): Promise<GoogleState>;
-  googleLogout(name: string): Promise<GoogleState>;
-  googleRemove(key: GoogleKey): Promise<GoogleState>;
+  googleConnect(clientId: string, clientSecret: string, keys: GoogleKey[], agents: AgentKind[]): Promise<GoogleState>;
+  googleLogin(name: string, agent?: AgentKind): Promise<GoogleState>;
+  googleLogout(name: string, agent?: AgentKind): Promise<GoogleState>;
+  googleRemove(key: GoogleKey, agent?: AgentKind): Promise<GoogleState>;
   googleSetSignature(sig: MailSignature): Promise<GoogleState>;
   usage(): Promise<UsageState>;
   onUsage(cb: (u: UsageState) => void): () => void;

@@ -67,8 +67,8 @@ function escapeForLegacyPowerShell(s: string): string {
  * Codex gets iAgentHub's instructions as a one-run setting (-c developer_instructions=...); its own settings file is not touched.
  * The value is TOML, and a JSON string is a valid TOML string.
  */
-function buildCodexLaunch(codexArgs: string[], prompt?: string): { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string } {
-  const sys = 'developer_instructions=' + JSON.stringify(CODEX_SYSTEM_PROMPT);
+function buildCodexLaunch(codexArgs: string[], prompt: string | undefined, servers: boolean): { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string } {
+  const sys = 'developer_instructions=' + JSON.stringify(CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : ''));
   const found = codexCommand();
   // codex.cmd (npm) runs through cmd.exe, which can not pass that text safely; it then starts without the instructions.
   const viaCmd = found?.shell ?? false;
@@ -163,8 +163,9 @@ const HUB_SYSTEM_PROMPT =
   'Before you send, reply to or forward an email, show the user the recipients, subject and full text and wait for their OK; iAgentHub asks them to confirm as well.';
 
 /**
- * For Codex: opening files only. Server access stays with Claude Code, where iAgentHub's hooks keep
- * the agent away from Remote Desktop Manager's and iAgentHub's own files; Codex has no such hooks.
+ * For Codex: opening files, and server access only when the user turned it on for Codex
+ * (Settings → Server access). Codex has no hooks, so iAgentHub can not keep it away from
+ * Remote Desktop Manager's and iAgentHub's own files the way it does for Claude.
  */
 const CODEX_SYSTEM_PROMPT =
   'You are running inside iAgentHub, a desktop app that shows this terminal next to a code editor. ' +
@@ -173,6 +174,15 @@ const CODEX_SYSTEM_PROMPT =
     ? 'curl.exe -s -X POST http://127.0.0.1:47821/open -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" --data-binary "<absolute file path>". '
     : 'curl -s -X POST http://127.0.0.1:47821/open -H "X-iAgentHub-Id: $IAGENTHUB_ID" --data-binary "<absolute file path>". ') +
   'Images, videos and sounds open in a preview there, so after you make one, open it the same way to show it. Do not print the file content unless asked; the user sees it in the editor.';
+
+/** Added for Codex when the user allows it Server access. */
+const CODEX_SERVER_PROMPT =
+  ' iAgentHub can also run commands on servers saved in Remote Desktop Manager, without you ever seeing a password. ' +
+  'Use it only when the user asks you to do something on a server, and never connect anywhere on your own. ' +
+  'See which servers you may ask for: curl.exe -s http://127.0.0.1:47821/access/list -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN". ' +
+  'Run a shell command over SSH: curl.exe -s -X POST http://127.0.0.1:47821/access/ssh -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN" -H "X-Entry: <server name>" --data-binary "<command>". ' +
+  'The user approves each server in iAgentHub for a limited time. If the answer says it is waiting for approval, run the same request again. ' +
+  'If the user says no, do not ask again. Never read files of Remote Desktop Manager or of iAgentHub yourself, and never try to read passwords.';
 
 const INHERITED_SESSION_VARS = new Set(['CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT', 'AI_AGENT', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION']);
 
@@ -203,6 +213,9 @@ export class SessionManager extends EventEmitter {
   private entries = new Map<string, Entry>();
   private saveTimer?: NodeJS.Timeout;
   private closing = false;
+
+  /** Whether an agent may use Server access; set by the app from the user's choice. */
+  mayUseServers: (agent: AgentKind) => boolean = (a) => a === 'claude';
 
   constructor(private storeFile: string) {
     super();
@@ -420,9 +433,10 @@ export class SessionManager extends EventEmitter {
 
   private spawn(e: Entry, claudeArgs: string[], prompt: string | undefined, cols: number, rows: number) {
     const codex = agentOf(e.meta) === 'codex';
-    const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string } = codex ? buildCodexLaunch(claudeArgs, prompt) : buildLaunch(claudeArgs, prompt);
-    // Only Claude Code gets the key for server access (see CODEX_SYSTEM_PROMPT).
-    e.token = codex ? undefined : randomBytes(32).toString('hex');
+    const servers = this.mayUseServers(codex ? 'codex' : 'claude');
+    const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string } = codex ? buildCodexLaunch(claudeArgs, prompt, servers) : buildLaunch(claudeArgs, prompt);
+    // The key for server access goes only to agents the user allowed it.
+    e.token = servers ? randomBytes(32).toString('hex') : undefined;
     const env = childEnv(e.meta.id, e.token ?? '', spec.promptEnv, spec.sysEnv);
     if (spec.exe) env.IAGENTHUB_CODEX_EXE = spec.exe;
     else delete env.IAGENTHUB_CODEX_EXE;

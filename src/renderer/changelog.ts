@@ -1,6 +1,16 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.2.0',
+    date: '29 Nov 2026',
+    items: [
+      'Telegram: the answer to a message you send from Telegram comes back to the same chat, as a reply to it, even while you are at the computer',
+      'Telegram: a plain message goes to the instance you last wrote to, and /2 text is short for /send 2 text',
+      'Server access: choose whether Claude Code, Codex or both may use servers (Settings → Server access)',
+      'Google: connect Gmail, Calendar, Drive, Docs and Sheets to Codex too, or to both, and sign in from Settings → Google',
+    ],
+  },
+  {
     version: '1.1.0',
     date: '29 Nov 2026',
     items: [

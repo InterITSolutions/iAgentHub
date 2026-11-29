@@ -432,7 +432,7 @@ export function SettingsModal({
           {section === 'prompts' && <PromptsPanel />}
           {section === 'schedules' && <SchedulesPanel prefs={prefs} />}
           {section === 'updates' && <UpdatesPanel prefs={prefs} onPrefs={onPrefs} />}
-          {section === 'access' && <AccessPanel />}
+          {section === 'access' && <AccessPanel prefs={prefs} onPrefs={onPrefs} />}
           {section === 'google' && <GooglePanel />}
           {section === 'projects' && <ProjectsSection prefs={prefs} onPrefs={onPrefs} />}
           {section === 'status' && <StatusSection hooks={hooks} onHooks={onHooks} />}

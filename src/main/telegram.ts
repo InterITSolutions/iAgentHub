@@ -23,6 +23,8 @@ interface Saved {
   allowReplies?: boolean;
   /** Which instance each sent message was about (message id, instance id), newest last. */
   sent?: [number, string][];
+  /** The instance last written to from Telegram; plain messages go there. */
+  lastTarget?: string;
 }
 
 export interface TelegramHandlers {
@@ -71,6 +73,11 @@ export class TelegramManager extends EventEmitter {
   private recent = new Map<string, number>();
   /** Numbers from the last /list, for /send. */
   private listed: string[] = [];
+  /**
+   * Instances written to from Telegram that still owe an answer: their next answer, question or
+   * error goes back to the chat as a reply to that message, whatever the notification settings say.
+   */
+  private awaiting = new Map<string, { messageId: number; at: number }>();
 
   constructor(
     private file: string,
@@ -203,11 +210,13 @@ export class TelegramManager extends EventEmitter {
     return j.result;
   }
 
-  private async send(text: string, aboutId?: string): Promise<void> {
+  private async send(text: string, aboutId?: string, replyTo?: number): Promise<void> {
     const token = this.token();
     if (!token || !this.data.chatId) return;
     try {
-      const r = (await this.call(token, 'sendMessage', { chat_id: this.data.chatId, text: text.slice(0, 4000), disable_web_page_preview: true })) as { message_id?: number };
+      const body: Record<string, unknown> = { chat_id: this.data.chatId, text: text.slice(0, 4000), disable_web_page_preview: true };
+      if (replyTo) body.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true };
+      const r = (await this.call(token, 'sendMessage', body)) as { message_id?: number };
       if (aboutId && r.message_id) {
         this.sentFor.set(r.message_id, aboutId);
         if (this.sentFor.size > 500) this.sentFor.delete(this.sentFor.keys().next().value as number);
@@ -228,6 +237,18 @@ export class TelegramManager extends EventEmitter {
   /** A status change worth telling the phone about. */
   notify(s: HubSession, kind: Kind, title: string, body: string, appFocused: boolean) {
     const st = this.state();
+    // An answer to something sent from Telegram always goes back there, as a reply to it.
+    const asked = this.awaiting.get(s.id);
+    if (asked && kind !== 'scheduled' && st.linked && Date.now() - asked.at < 6 * 3600_000) {
+      this.awaiting.delete(s.id);
+      const folder = path.basename(s.worktreePath || s.cwd || '');
+      const agent = s.agent === 'codex' ? 'Codex' : 'Claude';
+      const hint = kind === 'waiting' ? '\n\nReply to this message to answer.' : '';
+      const text = body.length > 3500 ? body.slice(0, 3499) + '…' : body;
+      void this.send(`${title}\n${text}\n\n${agent} · ${folder}${hint}`, s.id, asked.messageId);
+      this.recent.set(`${s.id}:${kind}`, Date.now());
+      return;
+    }
     if (!st.enabled || !st.events[kind]) return;
     if (st.onlyAway && appFocused) return;
     const key = `${s.id}:${kind}`;
@@ -313,15 +334,29 @@ export class TelegramManager extends EventEmitter {
     if (this.data.allowReplies === false) return this.send('Answering from Telegram is turned off in iAgentHub → Settings → Telegram.');
     let target: string | undefined;
     let body = text;
-    const sendCmd = /^\/send\s+(\d+)\s+([\s\S]+)$/i.exec(text);
+    // "/send 2 text", or shorter "/2 text".
+    const sendCmd = /^\/(?:send\s+)?(\d+)\s+([\s\S]+)$/i.exec(text);
+    const alive = () => this.h.list().filter((x) => x.managed && x.alive);
     if (sendCmd) {
+      if (!this.listed.length) this.listed = alive().map((x) => x.id);
       target = this.listed[Number(sendCmd[1]) - 1];
       body = sendCmd[2].trim();
-      if (!target) return this.send('No such number. Send /list first.');
+      if (!target) return this.send('No such number. Send /list to see the numbers.');
     } else if (m.reply_to_message) target = this.sentFor.get(m.reply_to_message.message_id);
-    if (!target) return this.send('Reply to a notification, or use /send <number> <text> (numbers from /list).');
+    else if (text.startsWith('/')) return this.send('Unknown command. /list shows the instances, /send 2 text (or /2 text) types into one, and a plain message goes to the instance you last wrote to.');
+    else {
+      // A plain message: to the instance last written to from here, or the only one running.
+      const last = this.data.lastTarget && alive().find((x) => x.id === this.data.lastTarget);
+      const only = alive().length === 1 ? alive()[0] : undefined;
+      target = (last || only)?.id;
+    }
+    if (!target) return this.send('Which instance? Reply to a notification, or use /send <number> <text> (numbers from /list).');
     const s = this.h.list().find((x) => x.id === target);
     if (!s || !s.alive) return this.send('That instance is not running any more.');
+    if (this.data.lastTarget !== s.id) {
+      this.data.lastTarget = s.id;
+      this.save();
+    }
     if (!body) return;
     // A single key (a menu choice) is pressed as it is; text is pasted and sent.
     if (/^[0-9a-zA-Z]$/.test(body)) this.h.write(s.id, body);
@@ -329,7 +364,9 @@ export class TelegramManager extends EventEmitter {
       this.h.write(s.id, '\x1b[200~' + body + '\x1b[201~');
       setTimeout(() => this.h.write(s.id, '\r'), 150);
     }
-    await this.send(`Sent to ${this.h.name(s)}.`);
+    // Its answer comes back here as a reply to this message.
+    this.awaiting.set(s.id, { messageId: m.message_id, at: Date.now() });
+    await this.send(`Sent to ${this.h.name(s)}. The answer comes here.`);
     void token;
   }
 
@@ -337,6 +374,6 @@ export class TelegramManager extends EventEmitter {
     const alive = this.h.list().filter((s) => s.managed && s.alive);
     this.listed = alive.map((s) => s.id);
     if (!alive.length) return this.send('No instance is running.');
-    await this.send(alive.map((s, i) => `${i + 1}. ${this.h.name(s)} (${s.agent === 'codex' ? 'Codex' : 'Claude'}) · ${statusWord(s)}`).join('\n') + '\n\n/send <number> <text> types into one of them.');
+    await this.send(alive.map((s, i) => `${i + 1}. ${this.h.name(s)} (${s.agent === 'codex' ? 'Codex' : 'Claude'}) · ${statusWord(s)}`).join('\n') + '\n\n/send <number> <text> (or /<number> <text>) types into one of them. A plain message goes to the one you last wrote to.');
   }
 }

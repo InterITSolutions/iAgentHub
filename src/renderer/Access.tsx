@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AccessChoice, AccessEntry, AccessRequest, AccessState } from '../shared/types';
+import type { AccessChoice, AccessEntry, AccessRequest, AccessState, Prefs } from '../shared/types';
+import { AgentScope } from './Agents';
 import { errorText, hub } from './api';
 import { Modal } from './Modals';
 import { ConfirmButton } from './ui';
@@ -25,7 +26,7 @@ export function useAccess(): [AccessState | null, (s: AccessState) => void] {
 }
 
 /** Settings → Server access. */
-export function AccessPanel() {
+export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Prefs>) => void }) {
   const [st, setSt] = useAccess();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -117,9 +118,17 @@ export function AccessPanel() {
   return (
     <div className="setup access">
       <p className="set-desc">
-        Claude can run commands on servers saved in Remote Desktop Manager without seeing their passwords. You choose which servers Claude may ask for. Each time an instance needs one, iAgentHub
-        asks you, and you allow it for one command or for a limited time. iAgentHub takes the sign-in from Remote Desktop Manager and passes it to the connection; Claude only gets the output.
+        Claude Code, and Codex if you allow it, can run commands on servers saved in Remote Desktop Manager without seeing their passwords. You choose which servers they may ask for. Each time an instance needs one, iAgentHub
+        asks you, and you allow it for one command or for a limited time. iAgentHub takes the sign-in from Remote Desktop Manager and passes it to the connection; the agent only gets the output.
       </p>
+
+      <h3 className="setup-h">Who may use servers</h3>
+      <AgentScope
+        value={prefs.accessAgents ?? ['claude']}
+        onChange={(v) => onPrefs({ accessAgents: v })}
+        codexNote="Codex has no hooks in iAgentHub, so iAgentHub can not stop it from reading Remote Desktop Manager's or iAgentHub's own files by itself. It is told not to, and every server still needs your OK. Turn this on only if you trust that."
+      />
+      <p className="set-desc">Applies to instances started after the change.</p>
 
       <h3 className="setup-h">What this needs</h3>
       {!ready && <p className="set-desc">Reading Remote Desktop Manager…</p>}

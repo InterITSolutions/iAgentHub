@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { GoogleKey, GoogleState, MailSignature } from '../shared/types';
+import type { AgentKind, GoogleKey, GoogleState, MailSignature } from '../shared/types';
+import { addCodexServer, codexGoogleStatus, codexLoginServer, codexLogoutServer, codexRemoveServer } from './googleCodex';
 
 /** Google's own MCP servers. Claude Code connects to them; iAgentHub only adds them and starts the sign-in. */
 export const GOOGLE_SERVICES: { key: GoogleKey; label: string; url: string; what: string }[] = [
@@ -72,6 +73,7 @@ export class GoogleManager {
   /** When each server was signed in from here. Claude Code reports "Connected" even before a sign-in, so this is what tells. */
   private signed: Record<string, number> = {};
   private last: { services: GoogleState['services']; connectors: GoogleState['connectors']; error?: string } | null = null;
+  private lastCodex: GoogleState['codex'] | null = null;
 
   constructor(dir: string) {
     this.signatureFile = path.join(dir, 'mail-signature.json');
@@ -125,6 +127,22 @@ export class GoogleManager {
       signatureFile: this.signatureFile,
       redirectUris: REDIRECT_URIS,
       setupUrl: SETUP_URL,
+      codex: this.lastCodex ?? { available: true, checked: false, services: this.blank() },
+    };
+  }
+
+  private blank(): GoogleState['services'] {
+    return GOOGLE_SERVICES.map((s) => ({ key: s.key, label: s.label, what: s.what, name: serverName(s.key), status: 'unknown' as Status }));
+  }
+
+  /** Asks Codex which Google servers it has and whether each one is signed in. */
+  private async refreshCodex() {
+    const r = await codexGoogleStatus(GOOGLE_SERVICES.map((s) => serverName(s.key)));
+    this.lastCodex = {
+      available: r.available,
+      checked: true,
+      error: r.error,
+      services: this.blank().map((s) => ({ ...s, status: r.status.get(s.name) ?? (r.available ? 'unknown' : 'missing') })),
     };
   }
 
@@ -159,17 +177,29 @@ export class GoogleManager {
       .filter(([n]) => /^claude\.ai /i.test(n) && /google|gmail|calendar|drive/i.test(n))
       .map(([name, st]) => ({ name, status: parseStatus(st), detail: st }));
     this.last = { services, connectors, error };
+    await this.refreshCodex();
     return this.state();
   }
 
   /** Adds the chosen Google servers to Claude Code for every project, with the user's own Google client. */
-  async connect(clientId: string, clientSecret: string, keys: GoogleKey[], log: (l: string) => void): Promise<GoogleState> {
+  async connect(clientId: string, clientSecret: string, keys: GoogleKey[], log: (l: string) => void, agents: AgentKind[] = ['claude']): Promise<GoogleState> {
     const id = String(clientId ?? '').trim();
     const secret = String(clientSecret ?? '').trim();
     if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(id)) throw new Error('The Client ID should end in .apps.googleusercontent.com.');
     if (!secret) throw new Error('Paste the Client secret too.');
     const chosen = GOOGLE_SERVICES.filter((s) => keys.includes(s.key));
     if (!chosen.length) throw new Error('Choose at least one Google service.');
+    if (!agents.length) throw new Error('Choose Claude Code, Codex or both.');
+    if (agents.includes('codex')) {
+      for (const s of chosen) {
+        log(`Adding ${s.label} to Codex…`);
+        addCodexServer(serverName(s.key), s.url, id, secret, REDIRECT_URIS[1]);
+      }
+      if (!agents.includes('claude')) {
+        log('Added. Now sign in to each one.');
+        return this.refresh();
+      }
+    }
     for (const s of chosen) {
       const name = serverName(s.key);
       await claude(['mcp', 'remove', '-s', 'user', name]).catch(() => undefined);
@@ -187,7 +217,11 @@ export class GoogleManager {
   }
 
   /** Opens Google's sign-in in the browser and waits until it is done. */
-  async login(name: string, log: (l: string) => void): Promise<GoogleState> {
+  async login(name: string, log: (l: string) => void, agent: AgentKind = 'claude'): Promise<GoogleState> {
+    if (agent === 'codex') {
+      await codexLoginServer(name, log);
+      return this.refresh();
+    }
     log(`Signing in to ${name}. Your browser opens; choose your Google account and allow access.`);
     const r = await claude(['mcp', 'login', name], { timeout: 5 * 60_000, log });
     if (r.code !== 0) throw new Error(`The sign-in did not finish: ${r.out.trim().split('\n').slice(-3).join(' ') || 'code ' + r.code}`);
@@ -196,14 +230,22 @@ export class GoogleManager {
     return this.refresh();
   }
 
-  async logout(name: string): Promise<GoogleState> {
+  async logout(name: string, agent: AgentKind = 'claude'): Promise<GoogleState> {
+    if (agent === 'codex') {
+      await codexLogoutServer(name);
+      return this.refresh();
+    }
     await claude(['mcp', 'logout', name]);
     this.markSigned(name, false);
     return this.refresh();
   }
 
-  async remove(key: GoogleKey): Promise<GoogleState> {
+  async remove(key: GoogleKey, agent: AgentKind = 'claude'): Promise<GoogleState> {
     const name = serverName(key);
+    if (agent === 'codex') {
+      await codexRemoveServer(name);
+      return this.refresh();
+    }
     await claude(['mcp', 'logout', name]).catch(() => undefined);
     this.markSigned(name, false);
     const r = await claude(['mcp', 'remove', '-s', 'user', name]);

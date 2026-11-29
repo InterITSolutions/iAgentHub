@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { GoogleKey, GoogleState } from '../shared/types';
+import type { AgentKind, GoogleKey, GoogleState } from '../shared/types';
+import { AgentScope } from './Agents';
 import { errorText, hub } from './api';
 import { SignatureEditor } from './Signature';
 
@@ -13,7 +14,45 @@ function StatusBadge({ s }: { s: GoogleState['services'][number]['status'] }) {
   return <span className="badge">Not checked</span>;
 }
 
-/** Settings → Google: Gmail, Calendar and Drive for Claude Code, and the mail signature. */
+const CODEX_NOTE =
+  'Codex has no hooks in iAgentHub, so iAgentHub can not add your signature to the emails Codex writes, and can not make it ask you before an email goes out; that depends on Codex\'s own approval setting. Codex keeps the Client secret in its settings file (config.toml in its folder).';
+
+/** One row per Google service, with sign-in and removal for one agent. */
+function ServiceRows({ services, agent, busy, act }: { services: GoogleState['services']; agent: AgentKind; busy: string | null; act: (label: string, fn: () => Promise<GoogleState>) => Promise<void> }) {
+  const who = agent === 'codex' ? 'Codex' : 'Claude Code';
+  return (
+    <>
+      {services.map((s) => (
+        <div key={s.key} className={`tool-row ${s.status === 'connected' ? 'ok' : s.status === 'missing' ? '' : 'missing'}`}>
+          <span className="tool-dot" />
+          <div className="tool-text">
+            <div className="set-title">
+              {s.label} <StatusBadge s={s.status} />
+            </div>
+            <div className="set-desc">{s.what}</div>
+          </div>
+          {(s.status === 'needs-login' || s.status === 'failed') && (
+            <button className="btn small primary" disabled={!!busy} onClick={() => void act(`login:${agent}:${s.name}`, () => hub.googleLogin(s.name, agent))}>
+              {busy === `login:${agent}:${s.name}` ? 'Waiting for Google…' : 'Sign in'}
+            </button>
+          )}
+          {s.status === 'connected' && (
+            <button className="btn small ghost" disabled={!!busy} onClick={() => void act('logout', () => hub.googleLogout(s.name, agent))}>
+              Sign out
+            </button>
+          )}
+          {s.status !== 'missing' && s.status !== 'unknown' && (
+            <button className="btn small ghost" disabled={!!busy} onClick={() => void act('remove', () => hub.googleRemove(s.key, agent))} title={`Removes it from ${who}`}>
+              Remove
+            </button>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** Settings → Google: Gmail, Calendar and Drive for Claude Code and Codex, and the mail signature. */
 export function GooglePanel() {
   const [st, setSt] = useState<GoogleState | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -22,6 +61,7 @@ export function GooglePanel() {
   const [clientId, setClientId] = useState('');
   const [secret, setSecret] = useState('');
   const [keys, setKeys] = useState<GoogleKey[]>(['gmail', 'calendar', 'drive']);
+  const [agents, setAgents] = useState<AgentKind[]>(['claude']);
   const [copied, setCopied] = useState('');
   const logRef = useRef<HTMLPreElement>(null);
 
@@ -57,8 +97,8 @@ export function GooglePanel() {
   return (
     <div className="setup google">
       <p className="set-desc">
-        Connect Gmail, Calendar and Drive to Claude Code, so every instance can read and write your mail and events when you ask. You sign in at Google; Claude Code keeps only Google's
-        sign-in token, never your password. Sending an email always asks you first.
+        Connect Gmail, Calendar and Drive to Claude Code, Codex or both, so every instance can read and write your mail and events when you ask. You sign in at Google; the agent keeps
+        only Google's sign-in token, never your password. With Claude Code, sending an email always asks you first.
       </p>
 
       <div className="access-head">
@@ -69,33 +109,7 @@ export function GooglePanel() {
       </div>
       {st?.error && <div className="git-error">{st.error}</div>}
       {!st?.checked && <p className="set-desc">Asking Claude Code…</p>}
-      {st?.checked &&
-        st.services.map((s) => (
-          <div key={s.key} className={`tool-row ${s.status === 'connected' ? 'ok' : s.status === 'missing' ? '' : 'missing'}`}>
-            <span className="tool-dot" />
-            <div className="tool-text">
-              <div className="set-title">
-                {s.label} <StatusBadge s={s.status} />
-              </div>
-              <div className="set-desc">{s.what}</div>
-            </div>
-            {(s.status === 'needs-login' || s.status === 'failed') && (
-              <button className="btn small primary" disabled={!!busy} onClick={() => void act('login:' + s.name, () => hub.googleLogin(s.name))}>
-                {busy === 'login:' + s.name ? 'Waiting for Google…' : 'Sign in'}
-              </button>
-            )}
-            {s.status === 'connected' && (
-              <button className="btn small ghost" disabled={!!busy} onClick={() => void act('logout', () => hub.googleLogout(s.name))}>
-                Sign out
-              </button>
-            )}
-            {s.status !== 'missing' && (
-              <button className="btn small ghost" disabled={!!busy} onClick={() => void act('remove', () => hub.googleRemove(s.key))} title="Removes it from Claude Code">
-                Remove
-              </button>
-            )}
-          </div>
-        ))}
+      {st?.checked && <ServiceRows services={st.services} agent="claude" busy={busy} act={act} />}
       {st?.checked && st.connectors.length > 0 && (
         <>
           <p className="set-desc">From your Claude account:</p>
@@ -117,6 +131,12 @@ export function GooglePanel() {
           ))}
         </>
       )}
+
+      <h3 className="setup-h">Connected in Codex</h3>
+      {st && !st.codex.available && <p className="set-desc">Codex is not installed. Settings → Claude and Codex installs it.</p>}
+      {st?.codex.error && <div className="git-error">{st.codex.error}</div>}
+      {st && st.codex.available && !st.codex.checked && <p className="set-desc">Asking Codex…</p>}
+      {st?.codex.checked && st.codex.available && <ServiceRows services={st.codex.services} agent="codex" busy={busy} act={act} />}
 
       <h3 className="setup-h">Connect from here</h3>
       <p className="set-desc">Google asks for your own sign-in client the first time. It is free and takes about three minutes.</p>
@@ -157,20 +177,22 @@ export function GooglePanel() {
               </label>
             ))}
           </div>
+          <div className="set-title">For</div>
+          <AgentScope value={agents} onChange={setAgents} codexNote={CODEX_NOTE} />
           <button
             className="btn small primary"
-            disabled={!!busy || !clientId.trim() || !secret.trim() || !keys.length}
+            disabled={!!busy || !clientId.trim() || !secret.trim() || !keys.length || !agents.length}
             onClick={() =>
               void act('connect', async () => {
-                const r = await hub.googleConnect(clientId, secret, keys);
+                const r = await hub.googleConnect(clientId, secret, keys, agents);
                 setSecret('');
                 return r;
               })
             }
           >
-            {busy === 'connect' ? 'Adding…' : 'Add to Claude Code'}
+            {busy === 'connect' ? 'Adding…' : agents.length === 2 ? 'Add to Claude Code and Codex' : agents[0] === 'codex' ? 'Add to Codex' : 'Add to Claude Code'}
           </button>
-          <div className="set-desc">The secret goes straight to Claude Code; iAgentHub does not keep it.</div>
+          <div className="set-desc">The secret goes straight to the agent; iAgentHub does not keep it.</div>
         </li>
         <li>
           <div className="set-title">Press Sign in next to each service above</div>
