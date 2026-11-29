@@ -25,7 +25,7 @@ function level(u: number): string {
   return u >= 100 ? 'full' : u >= 80 ? 'high' : '';
 }
 
-function Row({ label, w }: { label: string; w?: UsageWindow }) {
+function Row({ label, w, who = 'Claude' }: { label: string; w?: UsageWindow; who?: string }) {
   if (!w)
     return (
       <div className="us-row">
@@ -44,7 +44,7 @@ function Row({ label, w }: { label: string; w?: UsageWindow }) {
         <i style={{ width: `${Math.max(2, used)}%` }} />
       </div>
       <div className="set-desc">
-        {w.used >= 100 ? `Limit reached. You can use Claude again at ${at(w.resetsAt)} (in ${until(w.resetsAt)}).` : `${100 - used}% left. Starts again at ${at(w.resetsAt)} (in ${until(w.resetsAt)}).`}
+        {w.used >= 100 ? `Limit reached. You can use ${who} again at ${at(w.resetsAt)} (in ${until(w.resetsAt)}).` : `${100 - used}% left. Starts again at ${at(w.resetsAt)} (in ${until(w.resetsAt)}).`}
       </div>
     </div>
   );
@@ -81,14 +81,25 @@ export function UsageMeter() {
 
   const five = u?.fiveHour;
   const week = u?.week;
+  const cx = u?.codex;
+  const hasClaude = !!(five || week);
+  const hasCodex = !!(cx?.fiveHour || cx?.week);
   const full = [five, week].filter((w): w is UsageWindow => !!w && w.used >= 100).sort((a, b) => b.resetsAt - a.resetsAt)[0];
-  const main = full ?? five ?? week;
+  const cxFull = [cx?.fiveHour, cx?.week].filter((w): w is UsageWindow => !!w && w.used >= 100).sort((a, b) => b.resetsAt - a.resetsAt)[0];
+  // Claude first; Codex when it is the only one reported.
+  const main = full ?? five ?? week ?? cxFull ?? cx?.fiveHour ?? cx?.week;
 
   let label: string;
   if (full) label = `Limit reached · back in ${until(full.resetsAt)}`;
   else if (five) label = `${Math.round(five.used)}% · resets in ${until(five.resetsAt)}`;
   else if (week) label = `Week ${Math.round(week.used)}%`;
+  else if (cxFull) label = `Codex limit reached · back in ${until(cxFull.resetsAt)}`;
+  else if (cx?.fiveHour) label = `Codex ${Math.round(cx.fiveHour.used)}% · resets in ${until(cx.fiveHour.resetsAt)}`;
+  else if (cx?.week) label = `Codex week ${Math.round(cx.week.used)}%`;
   else label = 'Usage';
+  // With both reported, the button also shows how much Codex has used.
+  const cxMain = cxFull ?? cx?.fiveHour ?? cx?.week;
+  const cxExtra = hasClaude && hasCodex && cxMain ? ` · Codex ${Math.round(cxMain.used)}%` : '';
 
   return (
     <div className="us" ref={ref}>
@@ -99,12 +110,21 @@ export function UsageMeter() {
           </span>
         )}
         {label}
+        {cxExtra && <span className={`us-codex ${cxMain ? level(cxMain.used) : ''}`}>{cxExtra}</span>}
       </button>
       {open && (
         <div className="us-pop" role="dialog" aria-label="Plan usage">
           <div className="us-title">Claude plan usage</div>
           <Row label="Current 5-hour window" w={five} />
           <Row label="This week" w={week} />
+          {hasCodex && cx && (
+            <>
+              <div className="us-title us-title-2">Codex plan usage{cx.plan ? ` (${cx.plan})` : ''}</div>
+              {cx.fiveHour && <Row label="Current 5-hour window" w={cx.fiveHour} who="Codex" />}
+              {cx.week && <Row label="This week" w={cx.week} who="Codex" />}
+              <p className="set-desc">Codex writes this into its conversation files after each answer (last {ago(cx.at)}), also when you use it in an editor.</p>
+            </>
+          )}
           <p className="set-desc">
             {u?.ownStatusLine
               ? 'You have your own status line in Claude Code settings, so iAgentHub does not add the one that reports usage.'

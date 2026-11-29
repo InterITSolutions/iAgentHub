@@ -4,7 +4,7 @@ import { errorText, hub } from './api';
 import { Modal } from './Modals';
 
 /** Tools the app needs, GitHub sign-in and the commit name. Used in Settings and on first start. */
-export function SetupPanel({ onOpenSection }: { onOpenSection?: (section: 'access' | 'google') => void }) {
+export function SetupPanel({ onOpenSection }: { onOpenSection?: (section: 'access' | 'google' | 'agents') => void }) {
   const [tools, setTools] = useState<ToolState[] | null>(null);
   const [gh, setGh] = useState<GithubState | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -61,7 +61,7 @@ export function SetupPanel({ onOpenSection }: { onOpenSection?: (section: 'acces
           <span className="tool-dot" />
           <div className="tool-text">
             <div className="set-title">
-              {t.label} {t.installed ? <span className="badge ok">Installed</span> : <span className="badge warn">Missing</span>}
+              {t.label} {t.installed ? <span className="badge ok">Installed</span> : t.optional ? <span className="badge">Optional</span> : <span className="badge warn">Missing</span>}
             </div>
             <div className="set-desc">{t.installed ? t.version : t.why}</div>
           </div>
@@ -72,7 +72,7 @@ export function SetupPanel({ onOpenSection }: { onOpenSection?: (section: 'acces
           )}
         </div>
       ))}
-      {tools && tools.some((t) => !t.installed) && (
+      {tools && tools.some((t) => !t.installed && !t.optional) && (
         <p className="set-desc">Install uses the official installer (winget on Windows, Homebrew on Mac; Claude Code from claude.ai). Windows may ask for permission.</p>
       )}
 
@@ -146,6 +146,16 @@ export function SetupPanel({ onOpenSection }: { onOpenSection?: (section: 'acces
           <div className="tool-row">
             <span className="tool-dot" />
             <div className="tool-text">
+              <div className="set-title">OpenAI Codex</div>
+              <div className="set-desc">Run Codex in an instance instead of Claude, with your ChatGPT account. Install and sign in from the app.</div>
+            </div>
+            <button className="btn small" onClick={() => onOpenSection('agents')}>
+              Set up
+            </button>
+          </div>
+          <div className="tool-row">
+            <span className="tool-dot" />
+            <div className="tool-text">
               <div className="set-title">Server access</div>
               <div className="set-desc">Let Claude run commands on servers saved in Remote Desktop Manager, after you approve each one. Windows only.</div>
             </div>
@@ -176,7 +186,7 @@ export function SetupPanel({ onOpenSection }: { onOpenSection?: (section: 'acces
 }
 
 /** Shown on first start when something is missing. */
-export function SetupModal({ onClose, onOpenSection }: { onClose: () => void; onOpenSection?: (section: 'access' | 'google') => void }) {
+export function SetupModal({ onClose, onOpenSection }: { onClose: () => void; onOpenSection?: (section: 'access' | 'google' | 'agents') => void }) {
   return (
     <Modal title="Set up iAgentHub" onClose={onClose} className="setup-modal">
       <p className="set-desc">iAgentHub checked what it needs. Install what is missing with one click. You can do this later in Settings → Setup.</p>

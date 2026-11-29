@@ -1,0 +1,130 @@
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { app, shell } from 'electron';
+import type { UpdateState } from '../shared/types';
+
+/** Where new versions are published. */
+const REPO = 'InterITSolutions/iAgentHub';
+const EVERY = 6 * 3600_000;
+
+function newer(a: string, b: string): boolean {
+  const pa = a.replace(/^v/, '').split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  const pb = b.replace(/^v/, '').split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < 3; i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0);
+  return false;
+}
+
+interface Release {
+  tag_name: string;
+  html_url: string;
+  body?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  assets: { name: string; browser_download_url: string; size: number }[];
+}
+
+/** Looks for a newer release on GitHub; on Windows it downloads the installer and starts it. */
+export class UpdateChecker extends EventEmitter {
+  private st: UpdateState;
+  private asset?: { name: string; url: string; size: number };
+  private timer?: NodeJS.Timeout;
+
+  constructor(private enabled: () => boolean) {
+    super();
+    this.st = { current: app.getVersion(), available: false, checkedAt: 0, canInstall: process.platform === 'win32' || process.platform === 'darwin' };
+    setTimeout(() => this.enabled() && void this.check().catch(() => {}), 15_000).unref();
+    this.timer = setInterval(() => this.enabled() && void this.check().catch(() => {}), EVERY);
+    this.timer.unref();
+  }
+
+  state(): UpdateState {
+    return { ...this.st };
+  }
+
+  private set(patch: Partial<UpdateState>) {
+    this.st = { ...this.st, ...patch };
+    this.emit('changed', this.state());
+  }
+
+  private pickAsset(r: Release) {
+    const a = r.assets;
+    let hit: Release['assets'][number] | undefined;
+    if (process.platform === 'win32') hit = a.find((x) => /Setup-.*\.exe$/i.test(x.name));
+    else if (process.platform === 'darwin') hit = a.find((x) => x.name.endsWith(`-${process.arch === 'arm64' ? 'arm64' : 'x64'}.dmg`));
+    return hit ? { name: hit.name, url: hit.browser_download_url, size: hit.size } : undefined;
+  }
+
+  async check(): Promise<UpdateState> {
+    try {
+      const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'iAgentHub' },
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (res.status === 404) {
+        this.set({ checkedAt: Date.now(), available: false, latest: undefined, error: undefined });
+        return this.state();
+      }
+      if (!res.ok) throw new Error(`GitHub answered ${res.status}.`);
+      const r = (await res.json()) as Release;
+      const latest = r.tag_name.replace(/^v/, '');
+      this.asset = this.pickAsset(r);
+      this.set({ checkedAt: Date.now(), latest, available: newer(latest, this.st.current), notes: r.body?.slice(0, 4000), url: r.html_url, error: undefined, canInstall: !!this.asset });
+    } catch (e) {
+      this.set({ checkedAt: Date.now(), error: `Could not check for a new version: ${(e as Error).message}` });
+    }
+    return this.state();
+  }
+
+  /** Downloads the installer for this system. Windows: starts it and closes the app. Mac: opens the disk image. */
+  async install(beforeQuit: () => void): Promise<UpdateState> {
+    if (!this.st.available) await this.check();
+    if (!this.st.available) throw new Error('This is already the newest version.');
+    if (!this.asset) {
+      if (this.st.url) await shell.openExternal(this.st.url);
+      return this.state();
+    }
+    const dir = path.join(os.tmpdir(), 'iagenthub-update');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, path.basename(this.asset.name));
+    this.set({ downloading: 0, error: undefined });
+    try {
+      const res = await fetch(this.asset.url, { headers: { 'User-Agent': 'iAgentHub' }, redirect: 'follow' });
+      if (!res.ok || !res.body) throw new Error(`Download failed (${res.status}).`);
+      const total = Number(res.headers.get('content-length')) || this.asset.size || 0;
+      const out = fs.createWriteStream(file);
+      let got = 0;
+      let lastPct = -1;
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        got += value.length;
+        if (!out.write(value)) await new Promise((r) => out.once('drain', r));
+        const pct = total ? Math.floor((got / total) * 100) : 0;
+        if (pct !== lastPct) {
+          lastPct = pct;
+          this.set({ downloading: pct });
+        }
+      }
+      await new Promise<void>((resolve, reject) => out.end((err?: Error | null) => (err ? reject(err) : resolve())));
+      if (total && got < total) throw new Error('The download stopped before it was complete. Try again.');
+    } catch (e) {
+      this.set({ downloading: undefined, error: (e as Error).message });
+      throw e;
+    }
+    this.set({ downloading: 100 });
+    if (process.platform === 'win32') {
+      // The installer replaces the app; it starts once this one has closed.
+      spawn(file, [], { detached: true, stdio: 'ignore' }).unref();
+      beforeQuit();
+      setTimeout(() => app.quit(), 500);
+    } else {
+      await shell.openPath(file);
+      this.set({ downloading: undefined });
+    }
+    return this.state();
+  }
+}

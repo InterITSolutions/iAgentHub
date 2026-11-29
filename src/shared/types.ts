@@ -1,9 +1,13 @@
 export type SessionStatus = 'starting' | 'working' | 'waiting' | 'idle' | 'ended' | 'error';
 
+export type AgentKind = 'claude' | 'codex';
+
 export interface HubSession {
   /** Hub's own id for this instance (stable across /clear and resume). */
   id: string;
-  /** Current Claude Code session id. */
+  /** Which agent runs in it. Missing means Claude Code (instances saved before Codex support). */
+  agent?: AgentKind;
+  /** Current conversation id (Claude Code session id, or Codex conversation id; empty until Codex starts one). */
   claudeSessionId: string;
   cwd: string;
   /** Name the user gave it in the hub. */
@@ -57,13 +61,21 @@ export interface FileContent {
   unsupported?: string;
 }
 
+export interface MediaFile {
+  path: string;
+  mtime: number;
+  size: number;
+}
+
 export interface ToolState {
-  key: 'claude' | 'git' | 'gh';
+  key: 'claude' | 'codex' | 'git' | 'gh';
   label: string;
   why: string;
   installed: boolean;
   version?: string;
   canInstall: boolean;
+  /** Not needed to use the app; missing it does not open the first-start setup. */
+  optional?: boolean;
 }
 
 export interface GithubState {
@@ -106,6 +118,10 @@ export interface Prefs {
   restoreMode?: 'ask' | 'auto' | 'off';
   /** The first-start setup window was shown and closed. */
   setupSeen?: boolean;
+  /** Agent picked first for a new instance. */
+  defaultAgent?: AgentKind;
+  /** Look for a new version on GitHub (on start and every few hours). */
+  checkUpdates?: boolean;
 }
 
 export type StorageItemState = 'linked' | 'local' | 'elsewhere' | 'missing';
@@ -199,6 +215,7 @@ export interface SearchHit {
   snippet: string;
   matches: number;
   mtime: number;
+  agent?: AgentKind;
 }
 
 export interface HistoryItem {
@@ -209,6 +226,7 @@ export interface HistoryItem {
   lastPrompt?: string;
   summary?: string;
   mtime: number;
+  agent?: AgentKind;
 }
 
 export interface HooksState {
@@ -221,6 +239,7 @@ export interface HooksState {
 }
 
 export interface CreateOptions {
+  agent?: AgentKind;
   cwd: string;
   name?: string;
   prompt?: string;
@@ -231,6 +250,7 @@ export interface CreateOptions {
 }
 
 export interface ResumeOptions {
+  agent?: AgentKind;
   claudeSessionId: string;
   cwd: string;
   name?: string;
@@ -344,10 +364,101 @@ export interface UsageWindow {
 export interface UsageState {
   fiveHour?: UsageWindow;
   week?: UsageWindow;
+  /** The same for a Codex (ChatGPT) plan, read from Codex's conversation files. */
+  codex?: { fiveHour?: UsageWindow; week?: UsageWindow; plan?: string; at: number };
   /** When Claude Code last reported it (0: never). */
   at: number;
   /** The user has a status line of their own, so the app does not add one. */
   ownStatusLine: boolean;
+}
+
+/** A message saved for reuse; one click puts it into the terminal. */
+export interface SavedPrompt {
+  id: string;
+  title: string;
+  text: string;
+  /** Press Enter after it, so it is sent right away. */
+  send: boolean;
+}
+
+export interface TelegramState {
+  /** A bot is set up (its token is stored, encrypted). */
+  configured: boolean;
+  enabled: boolean;
+  botName?: string;
+  /** The chat messages go to; set when you send the link code to the bot. */
+  chatName?: string;
+  linked: boolean;
+  /** Code to send to the bot to link your chat (while not linked). */
+  linkCode?: string;
+  events: { waiting: boolean; done: boolean; error: boolean; scheduled: boolean };
+  /** Only when iAgentHub is not the window in front. */
+  onlyAway: boolean;
+  /** Replies in Telegram are typed into the instance. */
+  allowReplies: boolean;
+  /** The token could be stored encrypted by the operating system. */
+  secure: boolean;
+  error?: string;
+  lastSent?: number;
+}
+
+export interface UpdateState {
+  current: string;
+  latest?: string;
+  available: boolean;
+  checkedAt: number;
+  notes?: string;
+  url?: string;
+  /** Percent while the installer downloads. */
+  downloading?: number;
+  error?: string;
+  /** This system can download and start the installer itself. */
+  canInstall: boolean;
+}
+
+export interface Schedule {
+  id: string;
+  name: string;
+  cwd: string;
+  agent: AgentKind;
+  task: string;
+  worktree: boolean;
+  enabled: boolean;
+  /** daily: every day; weekly: on the given days (0 = Sunday); once: on one date. Time is HH:MM, local. */
+  when: { kind: 'daily' | 'weekly' | 'once'; time: string; days?: number[]; date?: string };
+  lastRun?: number;
+  lastResult?: string;
+  nextRun?: number;
+}
+
+/** One instance's work on its own branch, for review and merge. */
+export interface BranchInfo {
+  hubId: string;
+  name: string;
+  agent: AgentKind;
+  alive: boolean;
+  folder: string;
+  /** Works in its own working copy (git worktree). */
+  ownCopy: boolean;
+  branch?: string;
+  base?: string;
+  repoRoot?: string;
+  ahead: number;
+  behind: number;
+  changedFiles: number;
+  uncommitted: number;
+  merged: boolean;
+  error?: string;
+}
+
+export interface CodexState {
+  installed: boolean;
+  version?: string;
+  canInstall: boolean;
+  /** Signed in to Codex (null: could not tell). */
+  loggedIn: boolean | null;
+  /** How it is signed in, as Codex says it, e.g. "Logged in using ChatGPT". */
+  how?: string;
 }
 
 export type GoogleKey = 'gmail' | 'calendar' | 'drive' | 'docs' | 'sheets';
@@ -387,6 +498,13 @@ export interface HubApi {
   openExternal(url: string): Promise<void>;
   clipboardRead(): Promise<string>;
   clipboardWrite(text: string): Promise<void>;
+  clipboardHasImage(): Promise<boolean>;
+  /** Full path of a file dropped on the window. */
+  pathForFile(file: File): string;
+  /** When the clipboard has no text: a pasted image saved to a temporary file, or the files copied in Explorer or Finder. */
+  clipboardFiles(): Promise<string[]>;
+  /** Saves a dropped file that has no path on disk (e.g. from a browser) and gives its new path. */
+  saveDropped(name: string, bytes: Uint8Array): Promise<string>;
   toggleDevTools(): void;
   prefs(): Promise<Prefs>;
   setPrefs(patch: Partial<Prefs>): Promise<Prefs>;
@@ -410,9 +528,39 @@ export interface HubApi {
   readFile(p: string): Promise<FileContent>;
   writeFile(p: string, content: string, expectedMtime?: number): Promise<FileContent>;
   fileMtime(p: string): Promise<number>;
+  /** Images, videos and sounds in a folder changed since a time, newest first. */
+  /** Change time and size of a file, or null when it is not there. */
+  fileStat(p: string): Promise<{ mtime: number; size: number } | null>;
+  /** Finds a file an agent named by a path that does not lead to it from `dir`. */
+  locateFile(dir: string, names: string[]): Promise<string | null>;
+  recentMedia(dir: string, since: number): Promise<MediaFile[]>;
+  showInFolder(p: string): Promise<void>;
+  /** Puts an image (a PNG data URL) on the clipboard. */
+  copyImage(dataUrl: string): Promise<void>;
   fileBase(id: string, p: string): Promise<string | null>;
   tools(): Promise<ToolState[]>;
   installTool(key: string): Promise<ToolState[]>;
+  codex(): Promise<CodexState>;
+  codexLogin(): Promise<CodexState>;
+  prompts(): Promise<SavedPrompt[]>;
+  setPrompts(list: SavedPrompt[]): Promise<SavedPrompt[]>;
+  telegram(): Promise<TelegramState>;
+  telegramSetToken(token: string): Promise<TelegramState>;
+  telegramSet(patch: Partial<Pick<TelegramState, 'enabled' | 'events' | 'onlyAway' | 'allowReplies'>>): Promise<TelegramState>;
+  telegramTest(): Promise<TelegramState>;
+  telegramForget(): Promise<TelegramState>;
+  onTelegram(cb: (t: TelegramState) => void): () => void;
+  updates(check?: boolean): Promise<UpdateState>;
+  updateInstall(): Promise<UpdateState>;
+  onUpdate(cb: (u: UpdateState) => void): () => void;
+  schedules(): Promise<Schedule[]>;
+  saveSchedule(s: Schedule): Promise<Schedule[]>;
+  deleteSchedule(id: string): Promise<Schedule[]>;
+  runSchedule(id: string): Promise<Schedule[]>;
+  onSchedules(cb: (s: Schedule[]) => void): () => void;
+  branches(ids: string[]): Promise<BranchInfo[]>;
+  mergeBranch(id: string): Promise<BranchInfo>;
+  removeCopy(id: string, force: boolean): Promise<void>;
   github(): Promise<GithubState>;
   githubLogin(): Promise<GithubState>;
   githubLogout(): Promise<GithubState>;

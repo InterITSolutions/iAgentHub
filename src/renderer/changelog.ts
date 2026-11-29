@@ -1,6 +1,29 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.1.0',
+    date: '29 Nov 2026',
+    items: [
+      'OpenAI Codex next to Claude Code: pick the agent for each new instance, or set the default in Settings → Claude and Codex',
+      'Codex is installed and signed in (with your ChatGPT account) from the app; its status, task, last answer, title, token use and changed files show like Claude’s',
+      'Past conversations list and search Codex conversations too, with a Claude or Codex tag and a filter, and continue them',
+      'Every instance shows a Claude or Codex tag in the list',
+      'Side by side for up to 8 terminals, Claude and Codex mixed: grid, columns or rows, a bar on each with its status, and a message sent to all of them at once',
+      'Team: start several instances on one project at once, each with its own task and its own working copy, opened side by side',
+      'Codex plan usage in the top bar next to Claude’s',
+      'Telegram: a message on your phone when an instance needs you, finishes (with its answer) or stops; reply to it, or use /list and /send, to answer from anywhere',
+      'Review and merge: see what each instance in the view changed on its branch, merge the finished ones, or ask one to review the others',
+      'One task, compare: Claude and Codex do the same task side by side, each in its own copy; keep the better one',
+      'Saved prompts: messages you send often, one click away above each terminal, or sent to all of them side by side',
+      'Scheduled tasks: start an instance with a task every day, on chosen days or once, at a set time',
+      'New versions: iAgentHub tells you when a newer release is out and installs it on Windows with one click',
+      'Give the agent an image: paste a screenshot with Ctrl+V, or drop images and files onto the window (also from a browser); the agent gets them as attachments and the image shows in the preview',
+      'Image and video preview: pictures, videos and sounds an agent makes open next to the terminal, with zoom, copy and play; new ones show as thumbnails in Files, and a click on a media path in the terminal opens it',
+      'The portable version keeps a working Start menu shortcut with the right icon',
+      'Ctrl+Shift+T starts a team; Ctrl+Shift+arrow keys move between terminals side by side',
+    ],
+  },
+  {
     version: '1.0.0',
     date: '28 Nov 2026',
     items: [

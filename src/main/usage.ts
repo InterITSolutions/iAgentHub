@@ -87,7 +87,25 @@ export class UsageTracker extends EventEmitter {
   state(): UsageState {
     const now = Date.now();
     const keep = (w?: UsageWindow) => (w && w.resetsAt > now ? w : undefined);
-    return { fiveHour: keep(this.data.fiveHour), week: keep(this.data.week), at: this.data.at, ownStatusLine: this.userHasStatusLine() };
+    const c = this.codex;
+    return {
+      fiveHour: keep(this.data.fiveHour),
+      week: keep(this.data.week),
+      at: this.data.at,
+      ownStatusLine: this.userHasStatusLine(),
+      codex: c ? { fiveHour: keep(c.fiveHour), week: keep(c.week), plan: c.plan, at: c.at } : undefined,
+    };
+  }
+
+  private codex?: { fiveHour?: UsageWindow; week?: UsageWindow; plan?: string; at: number };
+
+  /** Codex writes its plan limits into its conversation files; the newest report wins. */
+  reportCodex(limits: { fiveHour?: UsageWindow; week?: UsageWindow; plan?: string }, at = Date.now()) {
+    if (this.codex && this.codex.at > at) return;
+    const next = { fiveHour: limits.fiveHour ?? this.codex?.fiveHour, week: limits.week ?? this.codex?.week, plan: limits.plan ?? this.codex?.plan, at };
+    const changed = JSON.stringify([next.fiveHour, next.week, next.plan]) !== JSON.stringify([this.codex?.fiveHour, this.codex?.week, this.codex?.plan]);
+    this.codex = next;
+    if (changed) this.emit('changed', this.state());
   }
 
   /** Takes Claude Code's status report and returns the text for its status line. */

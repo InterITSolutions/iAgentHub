@@ -1,0 +1,342 @@
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { safeStorage } from 'electron';
+import type { HubSession, TelegramState } from '../shared/types';
+
+type Kind = 'waiting' | 'done' | 'error' | 'scheduled';
+
+interface Saved {
+  /** The bot token, encrypted by the operating system (base64), or plain when it can not encrypt. */
+  token?: string;
+  encrypted?: boolean;
+  botName?: string;
+  chatId?: number;
+  chatName?: string;
+  linkCode?: string;
+  /** When the link code was made; it works for LINK_TTL. */
+  linkCodeAt?: number;
+  enabled?: boolean;
+  events?: TelegramState['events'];
+  onlyAway?: boolean;
+  allowReplies?: boolean;
+  /** Which instance each sent message was about (message id, instance id), newest last. */
+  sent?: [number, string][];
+}
+
+export interface TelegramHandlers {
+  list(): HubSession[];
+  write(id: string, data: string): void;
+  name(s: HubSession): string;
+}
+
+const API = 'https://api.telegram.org';
+const TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
+/** A linked chat can type into the terminals, so the link code is long, random and short-lived. */
+const LINK_TTL = 30 * 60_000;
+const newLinkCode = () => randomBytes(16).toString('base64url');
+const DEFAULT_EVENTS: TelegramState['events'] = { waiting: true, done: true, error: true, scheduled: true };
+
+function statusWord(s: HubSession): string {
+  switch (s.status) {
+    case 'working':
+      return 'working';
+    case 'waiting':
+      return 'needs you';
+    case 'idle':
+      return 'ready';
+    case 'error':
+      return 'error';
+    case 'starting':
+      return 'starting';
+    default:
+      return 'closed';
+  }
+}
+
+/**
+ * Notifications on the phone through a Telegram bot the user makes with @BotFather.
+ * Replies to a notification are typed into that instance; only the linked chat is listened to.
+ */
+export class TelegramManager extends EventEmitter {
+  private data: Saved = {};
+  private offset = 0;
+  private polling = false;
+  private stopPoll?: AbortController;
+  private lastError?: string;
+  private lastSent?: number;
+  /** Which instance a sent message was about, so a reply to it reaches that instance. */
+  private sentFor = new Map<number, string>();
+  private recent = new Map<string, number>();
+  /** Numbers from the last /list, for /send. */
+  private listed: string[] = [];
+
+  constructor(
+    private file: string,
+    private h: TelegramHandlers,
+  ) {
+    super();
+    try {
+      this.data = JSON.parse(fs.readFileSync(file, 'utf8')) as Saved;
+    } catch {
+      this.data = {};
+    }
+    // Replies to messages sent before a restart still find their instance.
+    for (const [m, id] of this.data.sent ?? []) this.sentFor.set(m, id);
+    // Codes from older versions were short; make a new one.
+    if (!this.data.chatId && this.data.linkCode && this.data.linkCode.length < 20) this.rotateCode(false);
+    if (this.token()) void this.startPolling();
+  }
+
+  // ---------- settings ----------
+
+  state(): TelegramState {
+    if (this.data.token && !this.data.chatId && (!this.data.linkCode || Date.now() - (this.data.linkCodeAt ?? 0) > LINK_TTL)) this.rotateCode(false);
+    return {
+      configured: !!this.data.token,
+      enabled: this.data.enabled !== false && !!this.data.chatId,
+      botName: this.data.botName,
+      chatName: this.data.chatName,
+      linked: !!this.data.chatId,
+      linkCode: this.data.chatId ? undefined : this.data.linkCode,
+      events: { ...DEFAULT_EVENTS, ...(this.data.events ?? {}) },
+      onlyAway: this.data.onlyAway !== false,
+      allowReplies: this.data.allowReplies !== false,
+      secure: safeStorage.isEncryptionAvailable(),
+      error: this.lastError,
+      lastSent: this.lastSent,
+    };
+  }
+
+  /** A new link code; the old one stops working. */
+  private rotateCode(save = true) {
+    this.data.linkCode = newLinkCode();
+    this.data.linkCodeAt = Date.now();
+    if (save) this.save();
+  }
+
+  private save() {
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      fs.writeFileSync(this.file, JSON.stringify(this.data, null, 2), 'utf8');
+    } catch (e) {
+      console.error('[telegram] save failed', e);
+    }
+    this.emit('changed', this.state());
+  }
+
+  private token(): string | undefined {
+    const t = this.data.token;
+    if (!t) return undefined;
+    if (!this.data.encrypted) return t;
+    try {
+      return safeStorage.decryptString(Buffer.from(t, 'base64'));
+    } catch {
+      return undefined;
+    }
+  }
+
+  async setToken(raw: string): Promise<TelegramState> {
+    const token = String(raw ?? '').trim();
+    if (!TOKEN_RE.test(token)) throw new Error('That does not look like a bot token. It looks like 123456789:AAH… and comes from @BotFather.');
+    const me = (await this.call(token, 'getMe', {})) as { username?: string };
+    this.stopPolling();
+    const secure = safeStorage.isEncryptionAvailable();
+    this.data = {
+      ...this.data,
+      token: secure ? safeStorage.encryptString(token).toString('base64') : token,
+      encrypted: secure,
+      botName: me.username,
+      chatId: undefined,
+      chatName: undefined,
+      linkCode: newLinkCode(),
+      linkCodeAt: Date.now(),
+      enabled: true,
+    };
+    this.lastError = undefined;
+    this.save();
+    void this.startPolling();
+    return this.state();
+  }
+
+  set(patch: Partial<Pick<TelegramState, 'enabled' | 'events' | 'onlyAway' | 'allowReplies'>>): TelegramState {
+    if (typeof patch.enabled === 'boolean') this.data.enabled = patch.enabled;
+    if (typeof patch.onlyAway === 'boolean') this.data.onlyAway = patch.onlyAway;
+    if (typeof patch.allowReplies === 'boolean') this.data.allowReplies = patch.allowReplies;
+    if (patch.events) this.data.events = { ...DEFAULT_EVENTS, ...(this.data.events ?? {}), ...patch.events };
+    this.save();
+    return this.state();
+  }
+
+  async test(): Promise<TelegramState> {
+    if (!this.data.chatId) throw new Error('Link your chat first: send the code to the bot.');
+    await this.send('iAgentHub: this is a test. Notifications arrive here. Reply to one of them to type into that instance.');
+    return this.state();
+  }
+
+  forget(): TelegramState {
+    this.stopPolling();
+    this.data = {};
+    this.lastError = undefined;
+    this.sentFor.clear();
+    try {
+      fs.rmSync(this.file, { force: true });
+    } catch {
+      /* nothing saved */
+    }
+    this.emit('changed', this.state());
+    return this.state();
+  }
+
+  // ---------- sending ----------
+
+  private async call(token: string, method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    const res = await fetch(`${API}/bot${token}/${method}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: signal ?? AbortSignal.timeout(20_000),
+    });
+    const j = (await res.json().catch(() => ({}))) as { ok?: boolean; result?: unknown; description?: string };
+    if (!j.ok) throw new Error(j.description ? `Telegram: ${j.description}` : `Telegram answered ${res.status}.`);
+    return j.result;
+  }
+
+  private async send(text: string, aboutId?: string): Promise<void> {
+    const token = this.token();
+    if (!token || !this.data.chatId) return;
+    try {
+      const r = (await this.call(token, 'sendMessage', { chat_id: this.data.chatId, text: text.slice(0, 4000), disable_web_page_preview: true })) as { message_id?: number };
+      if (aboutId && r.message_id) {
+        this.sentFor.set(r.message_id, aboutId);
+        if (this.sentFor.size > 500) this.sentFor.delete(this.sentFor.keys().next().value as number);
+        this.data.sent = [...this.sentFor.entries()].slice(-300);
+        this.save();
+      }
+      this.lastSent = Date.now();
+      if (this.lastError) {
+        this.lastError = undefined;
+        this.emit('changed', this.state());
+      }
+    } catch (e) {
+      this.lastError = (e as Error).message;
+      this.emit('changed', this.state());
+    }
+  }
+
+  /** A status change worth telling the phone about. */
+  notify(s: HubSession, kind: Kind, title: string, body: string, appFocused: boolean) {
+    const st = this.state();
+    if (!st.enabled || !st.events[kind]) return;
+    if (st.onlyAway && appFocused) return;
+    const key = `${s.id}:${kind}`;
+    const now = Date.now();
+    if (now - (this.recent.get(key) ?? 0) < 15_000) return;
+    this.recent.set(key, now);
+    const agent = s.agent === 'codex' ? 'Codex' : 'Claude';
+    const folder = path.basename(s.worktreePath || s.cwd || '');
+    const hint = kind === 'waiting' && st.allowReplies ? '\n\nReply to this message to answer. A single key such as 1, 2 or y is pressed as it is.' : '';
+    void this.send(`${title}\n${body.length > 1500 ? body.slice(0, 1499) + '…' : body}\n\n${agent} · ${folder}${hint}`, s.id);
+  }
+
+  // ---------- receiving ----------
+
+  private stopPolling() {
+    this.polling = false;
+    this.stopPoll?.abort();
+    this.stopPoll = undefined;
+  }
+
+  private async startPolling() {
+    if (this.polling) return;
+    const token = this.token();
+    if (!token) return;
+    this.polling = true;
+    // Skip what was sent while the app was closed.
+    try {
+      const old = (await this.call(token, 'getUpdates', { offset: -1, timeout: 0 })) as { update_id: number }[];
+      if (old.length) this.offset = old[old.length - 1].update_id + 1;
+    } catch (e) {
+      this.lastError = (e as Error).message;
+    }
+    while (this.polling) {
+      this.stopPoll = new AbortController();
+      try {
+        const ups = (await this.call(token, 'getUpdates', { offset: this.offset, timeout: 25, allowed_updates: ['message'] }, AbortSignal.any([this.stopPoll.signal, AbortSignal.timeout(40_000)]))) as {
+          update_id: number;
+          message?: { message_id: number; text?: string; chat: { id: number; type: string; first_name?: string; username?: string }; reply_to_message?: { message_id: number } };
+        }[];
+        for (const u of ups) {
+          this.offset = u.update_id + 1;
+          if (u.message) await this.onMessage(token, u.message);
+        }
+      } catch (e) {
+        if (!this.polling) break;
+        const msg = (e as Error).message;
+        if (/Unauthorized|Not Found/i.test(msg)) {
+          this.lastError = 'The bot token no longer works. Set it up again.';
+          this.emit('changed', this.state());
+          this.polling = false;
+          break;
+        }
+        // Offline or Telegram busy: try again in a while.
+        await new Promise((r) => setTimeout(r, 15_000));
+      }
+    }
+  }
+
+  private async onMessage(token: string, m: { message_id: number; text?: string; chat: { id: number; type: string; first_name?: string; username?: string }; reply_to_message?: { message_id: number } }) {
+    const text = (m.text ?? '').trim();
+    // Linking: the first private chat that sends the code becomes the one we talk to.
+    if (!this.data.chatId) {
+      const code = this.data.linkCode;
+      const fresh = !!code && Date.now() - (this.data.linkCodeAt ?? 0) <= LINK_TTL;
+      if (m.chat.type === 'private' && fresh && (text === code || text === `/start ${code}`)) {
+        this.data.chatId = m.chat.id;
+        this.data.chatName = m.chat.username ? `@${m.chat.username}` : m.chat.first_name || 'your chat';
+        this.data.linkCode = undefined;
+        this.data.linkCodeAt = undefined;
+        this.save();
+        this.emit('linked', this.data.chatName);
+        await this.send('Linked to iAgentHub. You get a message here when an instance needs you, finishes or stops. Send /list to see them.');
+      }
+      // Anything else is ignored: with 128 random bits guessing gets nowhere, and nobody else's
+      // messages can change the code while the owner is linking.
+      return;
+    }
+    // Nobody else may talk to the instances.
+    if (m.chat.id !== this.data.chatId) return;
+    if (/^\/list\b/i.test(text) || /^\/start\b/i.test(text)) return this.sendList();
+    if (/^\/help\b/i.test(text))
+      return this.send('Reply to a notification to type into that instance.\n/list shows the instances with numbers.\n/send 2 your text types into instance 2.');
+    if (this.data.allowReplies === false) return this.send('Answering from Telegram is turned off in iAgentHub → Settings → Telegram.');
+    let target: string | undefined;
+    let body = text;
+    const sendCmd = /^\/send\s+(\d+)\s+([\s\S]+)$/i.exec(text);
+    if (sendCmd) {
+      target = this.listed[Number(sendCmd[1]) - 1];
+      body = sendCmd[2].trim();
+      if (!target) return this.send('No such number. Send /list first.');
+    } else if (m.reply_to_message) target = this.sentFor.get(m.reply_to_message.message_id);
+    if (!target) return this.send('Reply to a notification, or use /send <number> <text> (numbers from /list).');
+    const s = this.h.list().find((x) => x.id === target);
+    if (!s || !s.alive) return this.send('That instance is not running any more.');
+    if (!body) return;
+    // A single key (a menu choice) is pressed as it is; text is pasted and sent.
+    if (/^[0-9a-zA-Z]$/.test(body)) this.h.write(s.id, body);
+    else {
+      this.h.write(s.id, '\x1b[200~' + body + '\x1b[201~');
+      setTimeout(() => this.h.write(s.id, '\r'), 150);
+    }
+    await this.send(`Sent to ${this.h.name(s)}.`);
+    void token;
+  }
+
+  private async sendList() {
+    const alive = this.h.list().filter((s) => s.managed && s.alive);
+    this.listed = alive.map((s) => s.id);
+    if (!alive.length) return this.send('No instance is running.');
+    await this.send(alive.map((s, i) => `${i + 1}. ${this.h.name(s)} (${s.agent === 'codex' ? 'Codex' : 'Claude'}) · ${statusWord(s)}`).join('\n') + '\n\n/send <number> <text> types into one of them.');
+  }
+}

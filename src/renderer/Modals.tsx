@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { GitState, HistoryItem, HubSession, ProjectInfo, SearchHit } from '../shared/types';
+import type { AgentKind, GitState, HistoryItem, HubSession, ProjectInfo, SearchHit } from '../shared/types';
+import { AgentBadge, AgentPicker, AGENT_LABEL, useCodexState } from './Agents';
 import { errorText, hub, isMac } from './api';
 import { ConfirmButton } from './ui';
 import { dateLabel, displayName, firstLine, folderName } from './util';
@@ -47,8 +48,10 @@ export function NewSessionModal({
   sessions: HubSession[];
   initialCwd?: string;
   onClose: () => void;
-  onCreate: (o: { cwd: string; name?: string; prompt?: string; worktree?: boolean }) => Promise<void>;
+  onCreate: (o: { cwd: string; name?: string; prompt?: string; worktree?: boolean; agent: AgentKind }) => Promise<void>;
 }) {
+  const [agent, setAgent] = useState<AgentKind>('claude');
+  const [codex] = useCodexState();
   const [cwd, setCwd] = useState(initialCwd ?? '');
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
@@ -70,6 +73,7 @@ export function NewSessionModal({
       setCwd((c) => c || i.lastCwd || i.projectsRoot || i.home);
     });
     void hub.projects().then(setProjects);
+    void hub.prefs().then((p) => setAgent(p.defaultAgent ?? 'claude'));
     void loadHistory(true).then((items) => {
       const m = new Map<string, number>();
       for (const s of sessions) m.set(s.cwd.toLowerCase(), Math.max(m.get(s.cwd.toLowerCase()) ?? 0, s.updatedAt));
@@ -134,7 +138,8 @@ export function NewSessionModal({
     setBusy(true);
     setError('');
     try {
-      await onCreate({ cwd: cwd.trim(), name: name.trim() || undefined, prompt: prompt.trim() || undefined, worktree: worktree && !!git?.isRepo });
+      if (agent === 'codex' && codex && !codex.installed) throw new Error('Codex is not installed yet. Install it in Settings → Claude and Codex, then start the instance.');
+      await onCreate({ cwd: cwd.trim(), name: name.trim() || undefined, prompt: prompt.trim() || undefined, worktree: worktree && !!git?.isRepo, agent });
     } catch (e) {
       setError(errorText(e));
       setBusy(false);
@@ -150,6 +155,12 @@ export function NewSessionModal({
           void submit();
         }}
       >
+        <div className="field agent-field">
+          <span>Agent</span>
+          <AgentPicker value={agent} onChange={setAgent} codex={codex} />
+          {agent === 'codex' && codex?.installed && codex.loggedIn === false && <span className="warn-inline">Codex is not signed in; it asks you to sign in when it starts.</span>}
+        </div>
+
         <div className="field">
           <div className="field-head">
             <span>Project</span>
@@ -215,7 +226,7 @@ export function NewSessionModal({
               Separate working copy
               <small>
                 {git?.isRepo
-                  ? 'Claude works on its own branch in .claude/worktrees, so parallel instances don’t touch each other’s files.'
+                  ? `${AGENT_LABEL[agent]} works on its own branch in .claude/worktrees, so parallel instances don’t touch each other’s files.`
                   : git?.available === false
                     ? 'Needs Git, which is not installed on this computer.'
                     : 'Needs Git in this project.'}
@@ -247,7 +258,7 @@ export function NewSessionModal({
         </label>
         <label className="field">
           <span>Name in the list</span>
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Leave empty and Claude names it" />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder={`Leave empty and ${AGENT_LABEL[agent]} names it`} />
         </label>
         {error && <p className="form-error">{error}</p>}
         <div className="form-actions">
@@ -272,9 +283,10 @@ export function HistoryModal({
 }: {
   sessions: HubSession[];
   onClose: () => void;
-  onResume: (item: { sessionId: string; cwd: string }) => Promise<void>;
+  onResume: (item: { sessionId: string; cwd: string; agent?: AgentKind }) => Promise<void>;
   onSelect: (id: string) => void;
 }) {
+  const [agentFilter, setAgentFilter] = useState<'all' | AgentKind>('all');
   const [items, setItems] = useState<HistoryItem[] | null>(null);
   const [q, setQ] = useState('');
   const [error, setError] = useState('');
@@ -311,28 +323,29 @@ export function HistoryModal({
 
   const openIn = useMemo(() => {
     const m = new Map<string, HubSession>();
-    for (const s of sessions) if (s.managed && s.alive) m.set(s.claudeSessionId, s);
+    for (const s of sessions) if (s.managed && s.alive && s.claudeSessionId) m.set(s.claudeSessionId.toLowerCase(), s);
     return m;
   }, [sessions]);
 
   const filtered = useMemo(() => {
     if (!items) return [];
     const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!terms.length) return items;
-    return items.filter((i) => {
+    const mine = agentFilter === 'all' ? items : items.filter((i) => (i.agent ?? 'claude') === agentFilter);
+    if (!terms.length) return mine;
+    return mine.filter((i) => {
       const hay = `${i.title ?? ''} ${i.firstPrompt ?? ''} ${i.lastPrompt ?? ''} ${i.cwd}`.toLowerCase();
       return terms.every((t) => hay.includes(t));
     });
-  }, [items, q]);
+  }, [items, q, agentFilter]);
 
   const textHits = useMemo(() => {
     if (!hits) return [];
     const shownIds = new Set(filtered.map((f) => f.sessionId));
-    return hits.filter((h) => !shownIds.has(h.sessionId));
-  }, [hits, filtered]);
+    return hits.filter((h) => !shownIds.has(h.sessionId) && (agentFilter === 'all' || (h.agent ?? 'claude') === agentFilter));
+  }, [hits, filtered, agentFilter]);
 
-  const choose = async (i: { sessionId: string; cwd: string }) => {
-    const open = openIn.get(i.sessionId);
+  const choose = async (i: { sessionId: string; cwd: string; agent?: AgentKind }) => {
+    const open = openIn.get(i.sessionId.toLowerCase());
     if (open) {
       onSelect(open.id);
       return;
@@ -359,8 +372,14 @@ export function HistoryModal({
     }
   };
 
-  const del = (id: string) =>
-    openIn.has(id) ? null : (
+  // Codex conversations are only read here; deleting them is left to Codex.
+  const del = (id: string, agent?: AgentKind) =>
+    openIn.has(id.toLowerCase()) ? null : agent === 'codex' ? (
+      // Same width as the Delete button, so the rows line up.
+      <button className="btn small hi-delete" style={{ visibility: 'hidden' }} tabIndex={-1} aria-hidden="true">
+        Delete
+      </button>
+    ) : (
       <ConfirmButton
         label="Delete"
         confirmLabel="Move to Recycle Bin?"
@@ -372,14 +391,29 @@ export function HistoryModal({
     );
 
   const action = (id: string) => {
-    const open = openIn.get(id);
+    const open = openIn.get(id.toLowerCase());
     return <span className={`hi-action ${open ? 'open' : ''}`}>{busy === id ? 'Opening…' : open ? 'Already open' : 'Continue'}</span>;
   };
 
   return (
     <Modal title="Past conversations" onClose={onClose} wide>
       <div className="history">
-        <input className="search" autoFocus placeholder="Search titles, tasks, folders and everything you and Claude wrote" value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="history-top">
+          <input className="search" autoFocus placeholder="Search titles, tasks, folders and everything you and the agents wrote" value={q} onChange={(e) => setQ(e.target.value)} />
+          <div className="segmented small">
+            {(
+              [
+                ['all', 'All'],
+                ['claude', 'Claude'],
+                ['codex', 'Codex'],
+              ] as const
+            ).map(([v, l]) => (
+              <button key={v} className={agentFilter === v ? 'on' : ''} onClick={() => setAgentFilter(v)}>
+                {l}
+              </button>
+            ))}
+          </div>
+        </div>
         {error && <p className="form-error">{error}</p>}
         <div className="history-list">
           {items === null && <p className="muted pad">Loading conversations…</p>}
@@ -390,7 +424,10 @@ export function HistoryModal({
             return (
               <div key={i.sessionId} className="history-row">
               <button className="history-item" onClick={() => void choose(i)} disabled={busy !== null}>
-                <span className="hi-title">{title}</span>
+                <span className="hi-title">
+                  <AgentBadge agent={i.agent} />
+                  {title}
+                </span>
                 {detail && detail !== title && <span className="hi-detail">{detail}</span>}
                 <span className="hi-meta">
                   <span title={i.cwd}>{folderName(i.cwd)}</span>
@@ -398,7 +435,7 @@ export function HistoryModal({
                 </span>
                 {action(i.sessionId)}
               </button>
-              {del(i.sessionId)}
+              {del(i.sessionId, i.agent)}
               </div>
             );
           })}
@@ -412,7 +449,10 @@ export function HistoryModal({
               {textHits.map((h) => (
                 <div key={h.sessionId} className="history-row">
                 <button className="history-item" onClick={() => void choose(h)} disabled={busy !== null}>
-                  <span className="hi-title">{h.title || 'Untitled'}</span>
+                  <span className="hi-title">
+                    <AgentBadge agent={h.agent} />
+                    {h.title || 'Untitled'}
+                  </span>
                   <span className="hi-detail snippet">{h.snippet}</span>
                   <span className="hi-meta">
                     <span title={h.cwd}>{folderName(h.cwd)}</span>
@@ -423,7 +463,7 @@ export function HistoryModal({
                   </span>
                   {action(h.sessionId)}
                 </button>
-                {del(h.sessionId)}
+                {del(h.sessionId, h.agent)}
                 </div>
               ))}
             </>

@@ -1,18 +1,26 @@
 # iAgentHub
 
-A desktop app for Windows and Mac that runs several [Claude Code](https://docs.anthropic.com/en/docs/claude-code) instances side by side and shows what each one is doing.
+A desktop app for Windows and Mac that runs several [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and [OpenAI Codex](https://github.com/openai/codex) instances side by side and shows what each one is doing.
 
-> iAgentHub is an independent, unofficial project. It is not made, endorsed or supported by Anthropic. Claude and Claude Code are trademarks of Anthropic, PBC. You need your own Claude Code installation and account.
+> iAgentHub is an independent, unofficial project. It is not made, endorsed or supported by Anthropic or OpenAI. Claude and Claude Code are trademarks of Anthropic, PBC; Codex and ChatGPT are trademarks of OpenAI. You need your own Claude Code or Codex installation and account.
 
 ## What it does
 
 - **Many instances, one window.** Every instance gets its own terminal. The list shows its topic, project, Git branch, how full its context is, and its status: **Working**, **Needs you**, **Ready** or **Closed**. When one finishes or needs you while you look at another, a notification appears.
+- **Claude Code or Codex.** Pick the agent for each instance. Both show the same way: a Claude or Codex tag, status, task, last answer, token use and changed files. iAgentHub installs Codex and signs it in with your ChatGPT account.
+- **Side by side.** Up to 8 terminals at once, Claude and Codex mixed, as a grid, columns or rows. Each has a bar with its status, and one message can go to all of them.
+- **Team.** Start several instances on one project at once, each with its own task and, with Git, its own working copy. They open side by side. Or give one task to Claude and Codex and compare. **Review and merge** shows what each changed on its branch, merges the finished ones, and can ask one instance to review the others.
+- **Telegram.** A message on your phone when an instance needs you, finishes or stops, with its answer. Reply to it to answer the instance from anywhere.
+- **Saved prompts and scheduled tasks.** Messages you send often, one click away. Tasks that start an instance at a set time, for example every weekday at 08:00.
 - **Files and editor.** A panel next to the terminal lists the files Claude created or changed and what Git would commit. Click one to open it in the editor, see Claude's changes side by side, edit and save, or ask Claude about the selected code. Claude can also open a file there when you ask it to.
+- **Image and video preview.** Pictures, videos and sounds an agent makes open in the same place: zoom and move an image, copy it, or play a video. New ones show as thumbnails in Files, and a click on a media path in the terminal opens it.
+- **Images for the agent.** Paste a screenshot with Ctrl+V or drop images and files onto the window, also from a browser. The agent gets them as attachments, and the image shows in the preview.
 - **Git and GitHub.** See changes, commit, push and browse history. Connect your GitHub account and publish a project as private or public, with a check for passwords and keys first.
 - **Server access (Windows, optional).** Claude can run commands on servers saved in Remote Desktop Manager, over SSH or through the Proxmox API, without ever seeing their passwords. You choose which servers it may ask for, and approve each one for a single command, 30 minutes, 2 hours or 8 hours. Every command is listed.
 - **Google (optional).** Connect Gmail, Calendar, Drive, Docs and Sheets to Claude Code. Every email gets your signature, either your Gmail signature exactly as it is or one saved in the app. An email is never sent without your OK.
-- **Plan usage.** The top bar shows how much of your Claude plan's 5-hour and weekly limit is used and when each starts again. When a limit is reached it shows when you can continue, and a notification tells you when Claude is available again. (Pro and Max plans; Claude Code reports it after each answer.)
-- **Past conversations.** Search them by title and full text, continue them, or delete them (they go to the Recycle Bin).
+- **Plan usage.** The top bar shows how much of your Claude plan's 5-hour and weekly limit is used and when each starts again, and the same for Codex. When a limit is reached it shows when you can continue, and a notification tells you when Claude is available again. (Pro and Max plans; Claude Code reports it after each answer, Codex writes it into its conversation files.)
+- **Past conversations.** Claude and Codex conversations in one list. Search them by title and full text, continue them, or delete Claude ones (they go to the Recycle Bin).
+- **New versions.** iAgentHub tells you when a new release is out and, on Windows, installs it with one click.
 - **Everything in one data folder.** Settings shows where every piece of Claude data is stored and can move it into one folder that you back up.
 
 ## Install
@@ -24,7 +32,21 @@ Download the latest version from [Releases](../../releases):
 
 The app is not signed with a paid certificate. On Windows, SmartScreen may ask you to confirm ("More info" → "Run anyway"). On a Mac, run `xattr -cr "/Applications/iAgentHub.app"` once after copying it.
 
-On first start iAgentHub checks for Claude Code, Git and GitHub CLI and installs what is missing with one click (winget on Windows, Homebrew on Mac).
+On first start iAgentHub checks for Claude Code, Git and GitHub CLI and installs what is missing with one click (winget on Windows, Homebrew on Mac). Codex is optional: Settings → Claude and Codex installs it and signs it in.
+
+## Codex
+
+Settings → **Claude and Codex** installs the Codex CLI (winget on Windows, Homebrew on Mac, npm if neither is there) and signs it in with your ChatGPT account in the browser. Choose there whether new instances start with Claude or Codex; the New instance window lets you pick each time.
+
+Codex has no hooks, so iAgentHub follows its conversation files in `~/.codex/sessions` for the status, task, answer, title, token use, plan usage and the files it changed, and watches its terminal for the questions it asks there. iAgentHub only reads those files. It never reads or changes Codex's sign-in or its settings file; its own instructions (open files in the editor, use approved servers) are passed for that run only.
+
+## Telegram
+
+1. In Telegram, open @BotFather, send `/newbot` and give it a name.
+2. Paste the token it gives you in Settings → **Telegram**. It is stored encrypted by your operating system.
+3. Open the bot from the link shown there and press Start (or send it the code shown). Only that chat gets messages and can answer.
+
+Choose which events send a message and whether only while you are away from iAgentHub. Reply to a message to type into that instance; a single key such as `1` or `y` is pressed as it is. `/list` shows what runs and `/send 2 text` types into instance 2.
 
 ## Server access
 
@@ -61,6 +83,7 @@ iAgentHub has no account, no server and no tracking. It talks only to the progra
 | Data folder | `Documents/iAgentHub` by default; change it in Settings. |
 | Instance list and settings | `<data folder>/iagenthub` |
 | Conversations and memory | `~/.claude/projects`. Settings can move them into the data folder and leave a link behind. |
+| Codex conversations | `~/.codex/sessions`, kept by Codex; iAgentHub only reads them. |
 | Claude sign-in | `~/.claude/.credentials.json`. It is never moved or copied. |
 
 ## Live status
@@ -75,7 +98,10 @@ On first start the app adds `http` hooks to `~/.claude/settings.json` that repor
 | Past conversations | Ctrl+Shift+H | ⌘+Shift+H |
 | Git | Ctrl+Shift+G | ⌘+Shift+G |
 | Files and editor | Ctrl+Shift+E | ⌘+Shift+E |
-| Side by side | Ctrl+Shift+D | ⌘+Shift+D |
+| Side by side, or back to one | Ctrl+Shift+D | ⌘+Shift+D |
+| Next terminal side by side | Ctrl+Shift+arrow keys | ⌘+Shift+arrow keys |
+| Team | Ctrl+Shift+T | ⌘+Shift+T |
+| Paste an image into the agent | Ctrl+V | Ctrl+V |
 | Settings | Ctrl+, | ⌘+, |
 | Instance 1 to 9 | Ctrl+1 … Ctrl+9 | ⌘1 … ⌘9 |
 

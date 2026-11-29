@@ -1,9 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type CSSProperties } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { hub, isMac, subscribeTerminal } from './api';
+import { mediaLinksOnRow } from './termLinks';
 
 const THEME: ITheme = {
   background: '#0b0c0e',
@@ -38,18 +39,23 @@ function loadFonts() {
   return fontsReady;
 }
 
-export type Slot = 'full' | 'left' | 'right';
-
 interface Props {
   id: string;
   visible: boolean;
-  slot?: Slot;
+  /** The terminal that gets the keyboard (the selected instance). */
+  focused?: boolean;
+  /** Position inside the stage when several terminals are shown side by side. */
+  box?: CSSProperties;
   fontSize?: number;
   onSize: (cols: number, rows: number) => void;
   onFocus?: () => void;
+  /** A path to an image, video or sound was clicked in the terminal. */
+  onOpenPath?: (paths: string[]) => void;
+  /** Files were dropped or pasted into the terminal (their paths, already typed in). */
+  onAttach?: (paths: string[]) => void;
 }
 
-export function TerminalPane({ id, visible, slot = 'full', fontSize = 13, onSize, onFocus }: Props) {
+export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, onSize, onFocus, onOpenPath, onAttach }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<(() => void) | null>(null);
@@ -57,6 +63,10 @@ export function TerminalPane({ id, visible, slot = 'full', fontSize = 13, onSize
   onSizeRef.current = onSize;
   const onFocusRef = useRef(onFocus);
   onFocusRef.current = onFocus;
+  const onPathRef = useRef(onOpenPath);
+  onPathRef.current = onOpenPath;
+  const onAttachRef = useRef(onAttach);
+  onAttachRef.current = onAttach;
   const fontRef = useRef(fontSize);
   fontRef.current = fontSize;
 
@@ -80,6 +90,23 @@ export function TerminalPane({ id, visible, slot = 'full', fontSize = 13, onSize
       term.loadAddon(fit);
       term.loadAddon(new WebLinksAddon((_e, uri) => void hub.openExternal(uri)));
       term.loadAddon(new Unicode11Addon());
+      // Paths to images, videos and sounds become links that open the preview next to the terminal.
+      const linkSub = term.registerLinkProvider({
+        provideLinks(y, callback) {
+          const buf = term.buffer.active;
+          const row = (r: number) => {
+            const l = r >= 0 ? buf.getLine(r) : undefined;
+            return l ? { text: l.translateToString(false), wrapped: l.isWrapped } : undefined;
+          };
+          const links = mediaLinksOnRow(row, term.cols, y).map((l) => ({
+            range: { start: { x: l.startX, y }, end: { x: l.endX, y } },
+            text: l.paths[0],
+            decorations: { underline: true, pointerCursor: true },
+            activate: () => onPathRef.current?.(l.paths),
+          }));
+          callback(links.length ? links : undefined);
+        },
+      });
       term.unicode.activeVersion = '11';
       term.open(hostRef.current);
       termRef.current = term;
@@ -121,6 +148,21 @@ export function TerminalPane({ id, visible, slot = 'full', fontSize = 13, onSize
       term.textarea?.addEventListener('focus', () => onFocusRef.current?.());
       term.onBinary((d) => hub.write(id, d));
 
+      // Paths go in quoted when they have spaces; Claude and Codex attach the images among them.
+      const typePaths = (paths: string[]) => {
+        if (!paths.length) return;
+        term.paste(paths.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ') + ' ');
+        term.focus();
+        onAttachRef.current?.(paths);
+      };
+      // Text is pasted as it is. A copied image is saved to a file and its path typed in, which works
+      // the same for every agent; files copied in Explorer or Finder come in as their paths.
+      const pasteFromClipboard = () =>
+        void hub.clipboardRead().then(async (t) => {
+          if (t) term.paste(t);
+          else typePaths(await hub.clipboardFiles().catch(() => []));
+        });
+
       term.attachCustomKeyEventHandler((ev) => {
         if (ev.type !== 'keydown') return true;
         // Shift+Enter: new line in Claude's prompt instead of sending it.
@@ -141,7 +183,7 @@ export function TerminalPane({ id, visible, slot = 'full', fontSize = 13, onSize
         }
         if (ev.ctrlKey && !ev.altKey && k === 'v') {
           ev.preventDefault();
-          void hub.clipboardRead().then((t) => t && term.paste(t));
+          pasteFromClipboard();
           return false;
         }
         return true;
@@ -153,10 +195,30 @@ export function TerminalPane({ id, visible, slot = 'full', fontSize = 13, onSize
           void hub.clipboardWrite(term.getSelection());
           term.clearSelection();
         } else {
-          void hub.clipboardRead().then((t) => t && term.paste(t));
+          pasteFromClipboard();
         }
       };
       hostRef.current.addEventListener('contextmenu', onContext);
+      // Files dropped on the terminal are typed in as paths; the agent opens them (images too).
+      const onDragOver = (ev: DragEvent) => {
+        if (ev.dataTransfer?.types.includes('Files')) {
+          ev.preventDefault();
+          ev.dataTransfer.dropEffect = 'copy';
+        }
+      };
+      const onDrop = (ev: DragEvent) => {
+        const files = [...(ev.dataTransfer?.files ?? [])];
+        if (!files.length) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        // A file from a browser has no path on disk: save it first.
+        void Promise.all(files.map(async (f) => hub.pathForFile(f) || (await hub.saveDropped(f.name, new Uint8Array(await f.arrayBuffer())))))
+          .then((paths) => typePaths(paths.filter(Boolean)))
+          .catch((e) => console.error('[drop]', e));
+      };
+      // Capture, so nothing inside the terminal swallows the events first.
+      hostRef.current.addEventListener('dragover', onDragOver, true);
+      hostRef.current.addEventListener('drop', onDrop, true);
 
       const ro = new ResizeObserver(() => doFit());
       ro.observe(hostRef.current);
@@ -164,8 +226,11 @@ export function TerminalPane({ id, visible, slot = 'full', fontSize = 13, onSize
 
       cleanup = () => {
         unsub();
+        linkSub.dispose();
         ro.disconnect();
         hostRef.current?.removeEventListener('contextmenu', onContext);
+        hostRef.current?.removeEventListener('dragover', onDragOver, true);
+        hostRef.current?.removeEventListener('drop', onDrop, true);
         term.dispose();
         termRef.current = null;
         fitRef.current = null;
@@ -185,28 +250,29 @@ export function TerminalPane({ id, visible, slot = 'full', fontSize = 13, onSize
     fitRef.current?.();
   }, [fontSize]);
 
-  // Both panes refit when the layout switches between one and two terminals.
+  // Every pane refits when the layout changes.
+  const boxKey = box ? JSON.stringify(box) : '';
   useEffect(() => {
     if (!visible) return;
     const r = requestAnimationFrame(() => fitRef.current?.());
     return () => cancelAnimationFrame(r);
-  }, [slot, visible]);
+  }, [boxKey, visible]);
 
   useEffect(() => {
-    if (!visible || slot === 'right') return;
+    if (!visible || !focused) return;
     const r = requestAnimationFrame(() => {
       fitRef.current?.();
       termRef.current?.focus();
     });
     return () => cancelAnimationFrame(r);
-  }, [visible]);
+  }, [visible, focused]);
 
-  return <div className={`term-host slot-${slot} ${visible ? 'is-visible' : ''}`} ref={hostRef} />;
+  return <div className={`term-host ${box ? 'in-grid' : ''} ${focused ? 'is-focused' : ''} ${visible ? 'is-visible' : ''}`} style={box} ref={hostRef} onMouseDown={() => onFocusRef.current?.()} />;
 }
 
 export function focusTerminalSoon() {
   requestAnimationFrame(() => {
-    const ta = document.querySelector<HTMLTextAreaElement>('.term-host.is-visible:not(.slot-right) .xterm-helper-textarea');
+    const ta = document.querySelector<HTMLTextAreaElement>('.term-host.is-visible.is-focused .xterm-helper-textarea');
     ta?.focus();
   });
 }

@@ -1,11 +1,14 @@
 import * as pty from '@lydell/node-pty';
+import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { CreateOptions, HubSession, ResumeOptions, SessionStatus, Snapshot } from '../shared/types';
+import type { AgentKind, CreateOptions, HubSession, ResumeOptions, SessionStatus, Snapshot } from '../shared/types';
+import { CodexFollower, codexTitles, findCodexRollout, findNewRollout, parseCodexLine, readCodexInfo, type CodexEvent } from './codex';
 import { describeTool } from './describe';
 import type { HookPayload } from './hookServer';
+import { codexCommand } from './setup';
 import { findTranscript, readTranscriptInfo, UsageTracker } from './transcripts';
 
 const MAX_BUFFER = 768 * 1024;
@@ -31,7 +34,18 @@ interface Entry {
   originals?: Map<string, string | null>;
   /** Secret given only to this run's terminal; server access requests must carry it. Never saved. */
   token?: string;
+  // Codex: no hooks, so its conversation file is followed instead.
+  codexSince?: number;
+  codexFollower?: CodexFollower;
+  codexTimer?: NodeJS.Timeout;
+  codexBusy?: boolean;
+  /** Waiting on a question Codex shows in the terminal (approval, folder trust). */
+  codexAsk?: boolean;
+  /** Screen questions are not looked for until then: the screen still shows one that was just answered. */
+  codexMute?: number;
 }
+
+const agentOf = (m: HubSession): AgentKind => m.agent ?? 'claude';
 
 function findOnPath(exe: string): string | undefined {
   for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
@@ -47,6 +61,36 @@ function escapeForLegacyPowerShell(s: string): string {
   let r = s.replace(/(\\*)"/g, (_m, bs: string) => bs + bs + '\\"');
   if (/\s/.test(r)) r = r.replace(/(\\+)$/, '$1$1');
   return r;
+}
+
+/**
+ * Codex gets iAgentHub's instructions as a one-run setting (-c developer_instructions=...); its own settings file is not touched.
+ * The value is TOML, and a JSON string is a valid TOML string.
+ */
+function buildCodexLaunch(codexArgs: string[], prompt?: string): { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string } {
+  const sys = 'developer_instructions=' + JSON.stringify(CODEX_SYSTEM_PROMPT);
+  const found = codexCommand();
+  // codex.cmd (npm) runs through cmd.exe, which can not pass that text safely; it then starts without the instructions.
+  const viaCmd = found?.shell ?? false;
+  if (process.platform === 'win32') {
+    const pwsh = findOnPath('pwsh.exe');
+    // The program's full path: winget does not always put a "codex" command on the PATH.
+    let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; ' + (found && !viaCmd ? '& $env:IAGENTHUB_CODEX_EXE' : 'codex');
+    if (!viaCmd) cmd += ' -c $env:IAGENTHUB_SYSTEM';
+    if (codexArgs.length) cmd += ' ' + codexArgs.join(' ');
+    let promptEnv: string | undefined;
+    if (prompt) {
+      cmd += ' $env:IAGENTHUB_PROMPT';
+      promptEnv = pwsh ? prompt : escapeForLegacyPowerShell(prompt);
+    }
+    return { file: pwsh ?? 'powershell.exe', args: ['-NoLogo', '-NoExit', '-Command', cmd], promptEnv, sysEnv: pwsh ? sys : escapeForLegacyPowerShell(sys), exe: found?.file };
+  }
+  const sh = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
+  let cmd = (found ? '"$IAGENTHUB_CODEX_EXE"' : 'codex') + ' -c "$IAGENTHUB_SYSTEM"';
+  if (codexArgs.length) cmd += ' ' + codexArgs.join(' ');
+  if (prompt) cmd += ' "$IAGENTHUB_PROMPT"';
+  cmd += `; exec '${sh}' -l -i`;
+  return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: prompt, sysEnv: sys, exe: found?.file };
 }
 
 function buildLaunch(claudeArgs: string[], prompt?: string): { file: string; args: string[]; promptEnv?: string; sysEnv: string } {
@@ -104,7 +148,7 @@ const HUB_SYSTEM_PROMPT =
   'You are running inside iAgentHub, a desktop app that shows this terminal next to a code editor. ' +
   'When the user asks you to open or show a file, open it in the iAgentHub editor by running this command (absolute path): ' +
   'curl -s -X POST http://127.0.0.1:47821/open -H "X-iAgentHub-Id: $IAGENTHUB_ID" --data-binary "<absolute file path>" ' +
-  '(in PowerShell use $env:IAGENTHUB_ID and curl.exe). Do not print the file content unless asked; the user sees it in the editor. ' +
+  '(in PowerShell use $env:IAGENTHUB_ID and curl.exe). Images, videos and sounds open in a preview there, so after you make one, open it the same way to show it. Do not print the file content unless asked; the user sees it in the editor. ' +
   'iAgentHub can also run commands on servers saved in Remote Desktop Manager, without you ever seeing a password. ' +
   'Use it only when the user asks you to do something on a server, and never connect anywhere on your own. ' +
   'See which servers you may ask for: curl.exe -s http://127.0.0.1:47821/access/list -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN". ' +
@@ -117,6 +161,18 @@ const HUB_SYSTEM_PROMPT =
   'When you write an email for the user, do not add a signature or a name block at the end: iAgentHub adds the user’s own signature when the email is saved or sent. ' +
   'Put formatted text in htmlBody and the same text without formatting in body. ' +
   'Before you send, reply to or forward an email, show the user the recipients, subject and full text and wait for their OK; iAgentHub asks them to confirm as well.';
+
+/**
+ * For Codex: opening files only. Server access stays with Claude Code, where iAgentHub's hooks keep
+ * the agent away from Remote Desktop Manager's and iAgentHub's own files; Codex has no such hooks.
+ */
+const CODEX_SYSTEM_PROMPT =
+  'You are running inside iAgentHub, a desktop app that shows this terminal next to a code editor. ' +
+  'When the user asks you to open or show a file, open it in the iAgentHub editor by running this command (absolute path): ' +
+  (process.platform === 'win32'
+    ? 'curl.exe -s -X POST http://127.0.0.1:47821/open -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" --data-binary "<absolute file path>". '
+    : 'curl -s -X POST http://127.0.0.1:47821/open -H "X-iAgentHub-Id: $IAGENTHUB_ID" --data-binary "<absolute file path>". ') +
+  'Images, videos and sounds open in a preview there, so after you make one, open it the same way to show it. Do not print the file content unless asked; the user sees it in the editor.';
 
 const INHERITED_SESSION_VARS = new Set(['CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT', 'AI_AGENT', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION']);
 
@@ -135,7 +191,8 @@ function childEnv(hubId: string, token: string, promptEnv: string | undefined, s
   env.COLORTERM = 'truecolor';
   if (process.platform !== 'win32' && !env.LANG) env.LANG = 'en_US.UTF-8';
   env.IAGENTHUB_ID = hubId;
-  env.IAGENTHUB_TOKEN = token;
+  if (token) env.IAGENTHUB_TOKEN = token;
+  else delete env.IAGENTHUB_TOKEN;
   env.IAGENTHUB_SYSTEM = sysEnv;
   if (promptEnv) env.IAGENTHUB_PROMPT = promptEnv;
   else delete env.IAGENTHUB_PROMPT;
@@ -224,8 +281,11 @@ export class SessionManager extends EventEmitter {
     const id = randomUUID();
     const now = Date.now();
     const prompt = o.prompt?.trim() || undefined;
+    const agent: AgentKind = o.agent === 'codex' ? 'codex' : 'claude';
+    if (agent === 'codex') return this.createCodex(o, cwd, id, prompt);
     const meta: HubSession = {
       id,
+      agent,
       claudeSessionId: id,
       cwd,
       name: o.name?.trim() || undefined,
@@ -250,9 +310,44 @@ export class SessionManager extends EventEmitter {
     return id;
   }
 
+  private createCodex(o: CreateOptions, cwd: string, id: string, prompt: string | undefined): string {
+    const now = Date.now();
+    const meta: HubSession = {
+      id,
+      agent: 'codex',
+      // Codex picks its own conversation id when it starts; it is filled in from its conversation file.
+      claudeSessionId: '',
+      cwd,
+      name: o.name?.trim() || undefined,
+      firstPrompt: prompt,
+      lastPrompt: prompt,
+      status: 'starting',
+      statusSince: now,
+      createdAt: now,
+      updatedAt: now,
+      managed: true,
+      alive: false,
+      ranThisRun: true,
+    };
+    if (o.worktree) {
+      // Codex has no worktree option of its own, so the app makes one the same way Claude Code does.
+      const name = worktreeName(o.name || prompt || path.basename(cwd));
+      const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, windowsHide: true, encoding: 'utf8' }).trim();
+      const dir = path.join(root, '.claude', 'worktrees', name);
+      execFileSync('git', ['worktree', 'add', '-b', `worktree-${name}`, dir], { cwd: root, windowsHide: true, encoding: 'utf8' });
+      meta.worktree = name;
+      meta.worktreePath = dir;
+    }
+    const e = this.newEntry(meta);
+    this.entries.set(id, e);
+    this.spawn(e, [], prompt, o.cols, o.rows);
+    return id;
+  }
+
   resume(o: ResumeOptions): string {
     if (!UUID_RE.test(o.claudeSessionId)) throw new Error('Invalid session id.');
-    const existing = [...this.entries.values()].find((e) => e.meta.managed && e.meta.claudeSessionId === o.claudeSessionId);
+    const agent: AgentKind = o.agent === 'codex' ? 'codex' : 'claude';
+    const existing = [...this.entries.values()].find((e) => e.meta.managed && e.meta.claudeSessionId.toLowerCase() === o.claudeSessionId.toLowerCase());
     if (existing) {
       if (!existing.proc) this.restart(existing.meta.id, o.cols, o.rows);
       return existing.meta.id;
@@ -262,6 +357,7 @@ export class SessionManager extends EventEmitter {
     const now = Date.now();
     const meta: HubSession = {
       id,
+      agent,
       claudeSessionId: o.claudeSessionId,
       cwd,
       name: o.name?.trim() || undefined,
@@ -272,11 +368,11 @@ export class SessionManager extends EventEmitter {
       managed: true,
       alive: false,
       ranThisRun: true,
-      transcriptPath: findTranscript(o.claudeSessionId),
+      transcriptPath: agent === 'codex' ? findCodexRollout(o.claudeSessionId) : findTranscript(o.claudeSessionId),
     };
     const e = this.newEntry(meta);
     this.entries.set(id, e);
-    this.spawn(e, this.resumeArgs(meta.claudeSessionId), undefined, o.cols, o.rows);
+    this.spawn(e, this.resumeArgs(meta), undefined, o.cols, o.rows);
     void this.refresh(e, true);
     return id;
   }
@@ -288,11 +384,18 @@ export class SessionManager extends EventEmitter {
     e.buffer = '';
     this.emit('reset', id);
     e.meta.ranThisRun = true;
-    this.spawn(e, this.resumeArgs(e.meta.claudeSessionId), undefined, cols, rows);
+    this.spawn(e, this.resumeArgs(e.meta), undefined, cols, rows);
   }
 
   /** A conversation with no messages has no transcript yet; it cannot be resumed, so it starts fresh with the same id. */
-  private resumeArgs(sessionId: string): string[] {
+  private resumeArgs(m: HubSession): string[] {
+    const sessionId = m.claudeSessionId;
+    if (agentOf(m) === 'codex') {
+      // A Codex instance that never got a conversation starts a new one.
+      if (!sessionId) return [];
+      if (!UUID_RE.test(sessionId)) throw new Error('Invalid conversation id.');
+      return findCodexRollout(sessionId) ? ['resume', sessionId] : [];
+    }
     if (!UUID_RE.test(sessionId)) throw new Error('Invalid conversation id.');
     return findTranscript(sessionId) ? ['--resume', sessionId] : ['--session-id', sessionId];
   }
@@ -316,7 +419,13 @@ export class SessionManager extends EventEmitter {
   }
 
   private spawn(e: Entry, claudeArgs: string[], prompt: string | undefined, cols: number, rows: number) {
-    const spec = buildLaunch(claudeArgs, prompt);
+    const codex = agentOf(e.meta) === 'codex';
+    const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string } = codex ? buildCodexLaunch(claudeArgs, prompt) : buildLaunch(claudeArgs, prompt);
+    // Only Claude Code gets the key for server access (see CODEX_SYSTEM_PROMPT).
+    e.token = codex ? undefined : randomBytes(32).toString('hex');
+    const env = childEnv(e.meta.id, e.token ?? '', spec.promptEnv, spec.sysEnv);
+    if (spec.exe) env.IAGENTHUB_CODEX_EXE = spec.exe;
+    else delete env.IAGENTHUB_CODEX_EXE;
     let proc: pty.IPty;
     try {
       proc = pty.spawn(spec.file, spec.args, {
@@ -324,7 +433,7 @@ export class SessionManager extends EventEmitter {
         cols: Math.max(20, Math.floor(cols) || 120),
         rows: Math.max(5, Math.floor(rows) || 34),
         cwd: this.runDir(e.meta),
-        env: childEnv(e.meta.id, (e.token = randomBytes(32).toString('hex')), spec.promptEnv, spec.sysEnv),
+        env,
       });
     } catch (err) {
       this.setStatus(e, 'error', { alive: false, waitingReason: `Terminal did not start: ${(err as Error).message}` });
@@ -342,6 +451,8 @@ export class SessionManager extends EventEmitter {
       this.flush(e);
       e.proc = undefined;
       clearTimeout(e.startTimer);
+      clearInterval(e.codexTimer);
+      e.codexTimer = undefined;
       this.setStatus(e, 'ended', { alive: false, activity: undefined, waitingReason: undefined });
     });
 
@@ -349,17 +460,126 @@ export class SessionManager extends EventEmitter {
     e.startTimer = setTimeout(() => {
       if (e.proc === proc && e.meta.status === 'starting') this.setStatus(e, 'idle');
     }, 6000);
+    if (codex) this.followCodex(e, claudeArgs[0] === 'resume');
+  }
+
+  // ---------- Codex ----------
+
+  /** Follows the Codex conversation file of this instance: status, title, task, answer, files and token use. */
+  private followCodex(e: Entry, resumed: boolean) {
+    clearInterval(e.codexTimer);
+    e.codexSince = Date.now();
+    e.codexFollower = undefined;
+    e.codexAsk = false;
+    // Continuing a conversation: only what is written from now on counts for the status.
+    if (resumed && e.meta.claudeSessionId) {
+      const file = findCodexRollout(e.meta.claudeSessionId);
+      if (file) {
+        e.meta.transcriptPath = file;
+        e.codexFollower = new CodexFollower(file);
+        void e.codexFollower.read();
+      }
+    }
+    e.codexTimer = setInterval(() => void this.pollCodex(e), 1000);
+  }
+
+  private async pollCodex(e: Entry) {
+    if (e.codexBusy || !e.proc) return;
+    e.codexBusy = true;
+    try {
+      if (!e.codexFollower) {
+        const taken = new Set([...this.entries.values()].filter((x) => x !== e && agentOf(x.meta) === 'codex' && x.meta.claudeSessionId).map((x) => x.meta.claudeSessionId.toLowerCase()));
+        const found = await findNewRollout(this.runDir(e.meta), e.codexSince ?? Date.now(), taken);
+        if (!found) return;
+        e.meta.claudeSessionId = found.id;
+        e.meta.transcriptPath = found.file;
+        e.codexFollower = new CodexFollower(found.file);
+        this.changed();
+      }
+      const lines = await e.codexFollower.read();
+      for (const l of lines) {
+        const ev = parseCodexLine(l, this.runDir(e.meta));
+        if (ev) this.onCodexEvent(e, ev);
+      }
+      const title = codexTitles().get(e.meta.claudeSessionId.toLowerCase());
+      if (title && title !== e.meta.aiTitle) {
+        e.meta.aiTitle = title;
+        this.changed();
+      }
+    } finally {
+      e.codexBusy = false;
+    }
+  }
+
+  private onCodexEvent(e: Entry, ev: CodexEvent) {
+    const m = e.meta;
+    clearTimeout(e.startTimer);
+    switch (ev.kind) {
+      case 'prompt':
+        e.codexAsk = false;
+        e.codexMute = Date.now() + 3000;
+        this.setStatus(e, 'working', { lastPrompt: ev.text, firstPrompt: m.firstPrompt ?? ev.text, activity: 'Thinking…', waitingReason: undefined });
+        break;
+      case 'started':
+        e.codexAsk = false;
+        e.codexMute = Date.now() + 3000;
+        this.setStatus(e, 'working', { activity: 'Thinking…', waitingReason: undefined });
+        break;
+      case 'tool':
+        // The call is written before Codex asks about it on screen; that question stays until it is answered.
+        if (!e.codexAsk) this.setStatus(e, 'working', { activity: ev.text, waitingReason: undefined });
+        else m.activity = ev.text;
+        for (const f of ev.files ?? []) {
+          const list = m.changedFiles ?? [];
+          const old = list.find((x) => samePath(x.path, f.path));
+          m.changedFiles = [{ path: f.path, kind: old?.kind ?? f.kind, at: Date.now() }, ...list.filter((x) => !samePath(x.path, f.path))].slice(0, 300);
+          this.emit('fileChanged', m.id, f.path);
+        }
+        break;
+      case 'answer':
+        m.lastAssistant = ev.text;
+        this.changed();
+        break;
+      case 'done':
+      case 'aborted':
+        e.codexAsk = false;
+        e.codexMute = Date.now() + 3000;
+        this.setStatus(e, 'idle', { activity: undefined, waitingReason: undefined, lastAssistant: ev.text || m.lastAssistant });
+        break;
+      case 'approval':
+        this.setStatus(e, 'waiting', { waitingReason: ev.text });
+        break;
+      case 'error':
+        this.setStatus(e, 'error', { activity: undefined, waitingReason: `Error: ${ev.text}` });
+        break;
+      case 'tokens':
+        if (ev.model) m.usage = { ...(m.usage ?? { context: 0, contextMax: 272_000, totalIn: 0, totalOut: 0 }), model: ev.model };
+        if (ev.usage) m.usage = { ...ev.usage, model: m.usage?.model };
+        if (ev.limits) this.emit('codexLimits', ev.limits);
+        this.changed();
+        break;
+    }
+  }
+
+  /** Questions Codex asks right in the terminal; its conversation file only shows them once answered. */
+  private codexScreen(e: Entry, d: string) {
+    if (e.codexMute && Date.now() < e.codexMute) return;
+    const text = stripAnsi(d).replace(/\s+/g, ' ');
+    let reason = '';
+    if (/do you trust the (files|contents)|trust this (folder|directory)|allow codex to work in this folder/i.test(text)) reason = 'Asks whether you trust this folder';
+    else if (/would you like to (run|make|apply)|allow command\?|yes, proceed|don.t ask again for/i.test(text)) reason = /make|apply|edit/i.test(text) ? 'Asks to change files' : 'Asks to run a command';
+    else if (/sign in with chatgpt|log ?in with chatgpt|provide your own api key/i.test(text)) reason = 'Asks you to sign in to Codex';
+    if (!reason || (e.meta.status === 'waiting' && e.meta.waitingReason === reason)) return;
+    clearTimeout(e.startTimer);
+    e.codexAsk = true;
+    this.setStatus(e, 'waiting', { waitingReason: reason });
   }
 
   // ---------- terminal I/O ----------
 
   private pushData(e: Entry, d: string) {
-    // Before the first hook, the folder-trust question is the one thing Claude can wait on; hooks don't report it.
-    if (!e.sawHook && !e.trustWaiting && (e.meta.status === 'starting' || e.meta.status === 'idle') && /trust\s*this\s*folder/i.test(stripAnsi(e.buffer.slice(-6000) + d))) {
-      clearTimeout(e.startTimer);
-      e.trustWaiting = true;
-      this.setStatus(e, 'waiting', { waitingReason: 'Asks whether you trust this folder' });
-    }
+    if (agentOf(e.meta) === 'codex') this.codexScreen(e, d);
+    else this.claudeScreen(e, d);
     e.buffer += d;
     if (e.buffer.length > MAX_BUFFER) {
       let cut = e.buffer.length - MAX_BUFFER;
@@ -371,6 +591,15 @@ export class SessionManager extends EventEmitter {
     e.pending += d;
     e.offset += d.length;
     if (!e.flushTimer) e.flushTimer = setTimeout(() => this.flush(e), 8);
+  }
+
+  private claudeScreen(e: Entry, d: string) {
+    // Before the first hook, the folder-trust question is the one thing Claude can wait on; hooks don't report it.
+    if (!e.sawHook && !e.trustWaiting && (e.meta.status === 'starting' || e.meta.status === 'idle') && /trust\s*this\s*folder/i.test(stripAnsi(e.buffer.slice(-6000) + d))) {
+      clearTimeout(e.startTimer);
+      e.trustWaiting = true;
+      this.setStatus(e, 'waiting', { waitingReason: 'Asks whether you trust this folder' });
+    }
   }
 
   private flush(e: Entry) {
@@ -392,6 +621,13 @@ export class SessionManager extends EventEmitter {
     const e = this.entries.get(id);
     if (!e?.proc) return;
     e.proc.write(data);
+    // Answering a question Codex showed on screen: it carries on, the next file entry tells what it does.
+    if (e.codexAsk && (data.includes('\r') || /^[yYnNaA12]$/.test(data) || data === '\x1b')) {
+      e.codexAsk = false;
+      e.codexMute = Date.now() + 3000;
+      const backToIdle = data === '\x1b' || /^[nN]$/.test(data) || /trust|sign in/i.test(e.meta.waitingReason ?? '');
+      if (e.meta.status === 'waiting') this.setStatus(e, backToIdle ? 'idle' : 'working', { waitingReason: undefined, activity: backToIdle ? undefined : e.meta.activity });
+    }
     if (e.trustWaiting && data.includes('\r')) {
       e.trustWaiting = false;
       if (e.meta.status === 'waiting') this.setStatus(e, 'idle', { waitingReason: undefined });
@@ -422,6 +658,7 @@ export class SessionManager extends EventEmitter {
     if (!e) return;
     this.kill(id);
     e.proc = undefined;
+    clearInterval(e.codexTimer);
     this.entries.delete(id);
     this.changed();
   }
@@ -543,6 +780,8 @@ export class SessionManager extends EventEmitter {
     // Only a real conversation id is kept; it ends up on a command line when the instance is resumed.
     const sid = typeof p.session_id === 'string' && UUID_RE.test(p.session_id) ? p.session_id : '';
     let e = hubId ? this.entries.get(hubId) : undefined;
+    // Claude Code started by hand inside a Codex terminal is a session of its own.
+    if (e && agentOf(e.meta) === 'codex') e = undefined;
     let isNew = false;
     if (!e && sid) e = [...this.entries.values()].find((x) => x.meta.claudeSessionId === sid || x.meta.id === `ext-${sid}`);
     if (!e) {
@@ -651,6 +890,20 @@ export class SessionManager extends EventEmitter {
       return;
     }
     e.lastRefresh = now;
+    if (agentOf(e.meta) === 'codex') {
+      const cf = e.meta.transcriptPath ?? (e.meta.claudeSessionId ? findCodexRollout(e.meta.claudeSessionId) : undefined);
+      if (!cf) return;
+      e.meta.transcriptPath = cf;
+      const ci = await readCodexInfo(cf);
+      if (!ci || !this.entries.has(e.meta.id)) return;
+      const m = e.meta;
+      if (ci.title) m.aiTitle = ci.title;
+      if (!m.firstPrompt && ci.firstPrompt) m.firstPrompt = ci.firstPrompt;
+      if (ci.lastPrompt) m.lastPrompt = ci.lastPrompt;
+      if (ci.lastAssistant && (m.status !== 'working' || !m.lastAssistant)) m.lastAssistant = ci.lastAssistant;
+      this.changed();
+      return;
+    }
     const file = e.meta.transcriptPath ?? findTranscript(e.meta.claudeSessionId);
     if (!file) return;
     e.meta.transcriptPath = file;

@@ -8,6 +8,8 @@ import '@xterm/xterm/css/xterm.css';
 import './styles.css';
 import './features.css';
 import './files.css';
+import './agents.css';
+import './media.css';
 import { App } from './App';
 
 createRoot(document.getElementById('root')!).render(<App />);

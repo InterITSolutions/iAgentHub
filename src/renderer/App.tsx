@@ -1,15 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { HooksState, HubSession, Prefs } from '../shared/types';
+import type { HooksState, HubSession, Prefs, SavedPrompt } from '../shared/types';
 import { errorText, hub, isMac } from './api';
 import { GitModal } from './GitPanel';
 import { AccessPrompt, useAccess } from './Access';
 import { UsageMeter } from './Usage';
-import { EditorPane, FilesPanel } from './Files';
+import { EditorPane, FilesPanel, joinPath } from './Files';
+import { MediaPane, mediaKind } from './Media';
 import { SetupModal } from './Setup';
 import { HistoryModal, NewSessionModal } from './Modals';
 import { SettingsModal } from './Settings';
+import { PromptMenu, UpdateBanner } from './Extras';
+import { ReviewModal } from './Review';
 import { focusTerminalSoon, TerminalPane } from './TerminalPane';
 import { ConfirmButton } from './ui';
+import { AgentBadge } from './Agents';
+import { CellHead, GridBar, gridBoxes, MAX_PANES, TeamModal, ViewMenu, type GridMode } from './Grid';
 import { displayName, firstLine, folderName, modelName, projectOf, statusLabel, statusLine, timeAgo } from './util';
 
 const MOD = isMac ? '⌘' : 'Ctrl';
@@ -35,6 +40,7 @@ function SessionRow({ s, selected, side, index, onClick }: { s: HubSession; sele
       <span className="signal" aria-hidden="true" />
       <span className="row-body">
         <span className="row-top">
+          <AgentBadge agent={s.agent} compact />
           <span className="row-title">{displayName(s)}</span>
           <span className="row-time">{timeAgo(s.statusSince)}</span>
         </span>
@@ -122,40 +128,13 @@ function ContextMeter({ s }: { s: HubSession }) {
   );
 }
 
-function SplitMenu({ options, onPick, onClose }: { options: HubSession[]; onPick: (id: string) => void; onClose: () => void }) {
-  useEffect(() => {
-    const off = (e: MouseEvent) => {
-      if (!(e.target as HTMLElement).closest('.split-menu')) onClose();
-    };
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('mousedown', off, true);
-    window.addEventListener('keydown', key, true);
-    return () => {
-      window.removeEventListener('mousedown', off, true);
-      window.removeEventListener('keydown', key, true);
-    };
-  }, [onClose]);
-  return (
-    <div className="split-menu" role="menu">
-      <div className="split-menu-title">Show next to it</div>
-      {options.length === 0 && (
-        <div className="split-menu-empty">Start a second instance first (New instance), then pick it here.</div>
-      )}
-      {options.map((o) => (
-        <button key={o.id} role="menuitem" className={`split-opt s-${o.status}`} onClick={() => onPick(o.id)}>
-          <i />
-          <span className="truncate">{displayName(o)}</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function SessionHeader({
   s,
   splitOptions,
   splitOn,
+  splitFull,
   onSplit,
+  onSplitAll,
   onUnsplit,
   onGit,
   onFiles,
@@ -164,13 +143,19 @@ function SessionHeader({
   onError,
   access,
   onAccess,
+  onPrompt,
+  onManagePrompts,
 }: {
   access?: { count: number; until: number };
   onAccess: () => void;
+  onPrompt?: (p: SavedPrompt) => void;
+  onManagePrompts: () => void;
   s: HubSession;
   splitOptions: HubSession[];
   splitOn: boolean;
+  splitFull: boolean;
   onSplit: (id: string) => void;
+  onSplitAll: () => void;
   onUnsplit: () => void;
   onGit: () => void;
   onFiles: () => void;
@@ -187,7 +172,10 @@ function SessionHeader({
     <div className={`head s-${s.status}`}>
       <div className="head-top">
         <div className="head-id">
-          <TitleEditor s={s} />
+          <div className="title-row">
+            <AgentBadge agent={s.agent} />
+            <TitleEditor s={s} />
+          </div>
           <div className="head-meta">
             <span className="path" title={folder}>
               {folder}
@@ -213,6 +201,7 @@ function SessionHeader({
               <span className="pill-time">{access.until === 0 ? '1 command' : `${Math.max(1, Math.round((access.until - Date.now()) / 60_000))} min`}</span>
             </button>
           )}
+          {onPrompt && <PromptMenu onPick={onPrompt} onManage={onManagePrompts} />}
           {folder && (
             <>
               <button className={`btn small ghost ${filesOn ? 'on' : ''}`} onClick={onFiles} title={`Files Claude changed, Git changes and the editor (${MOD}+Shift+E)`}>
@@ -230,22 +219,32 @@ function SessionHeader({
             <span className="split-wrap">
               <button
                 className={`btn small ghost ${splitOn ? 'on' : ''}`}
-                onClick={() => (splitOn ? onUnsplit() : setMenu((m) => !m))}
-                title={splitOn ? 'Back to one terminal' : `Two terminals side by side (${MOD}+Shift+D)`}
+                onClick={() => setMenu((m) => !m)}
+                title={splitOn ? 'Add another terminal to this view' : `Several terminals side by side (${MOD}+Shift+D)`}
               >
-                {splitOn ? 'One terminal' : 'Side by side'}
+                {splitOn ? 'Add to view' : 'Side by side'}
               </button>
-              {menu && !splitOn && (
-                <SplitMenu
+              {menu && (
+                <ViewMenu
                   options={splitOptions}
+                  full={splitFull}
                   onClose={() => setMenu(false)}
-                  onPick={(id) => {
+                  onAdd={(id) => {
                     setMenu(false);
                     onSplit(id);
+                  }}
+                  onAddAll={() => {
+                    setMenu(false);
+                    onSplitAll();
                   }}
                 />
               )}
             </span>
+          )}
+          {splitOn && (
+            <button className="btn small ghost" onClick={onUnsplit} title={`Back to one terminal (${MOD}+Shift+D)`}>
+              One terminal
+            </button>
           )}
           {s.managed && s.alive && (
             <ConfirmButton label="Close" confirmLabel={s.status === 'working' ? 'It’s working! Close anyway?' : 'Close it?'} danger onConfirm={() => void wrap(hub.kill(s.id))} />
@@ -289,24 +288,6 @@ function SessionHeader({
           </div>
         )}
       </dl>
-    </div>
-  );
-}
-
-function SideHeader({ s, onSwap, onClose }: { s: HubSession; onSwap: () => void; onClose: () => void }) {
-  return (
-    <div className={`side-head s-${s.status}`}>
-      <span className="signal-dot" />
-      <span className="side-title truncate" title={displayName(s)}>
-        {displayName(s)}
-      </span>
-      <span className="side-status truncate">{statusLine(s)}</span>
-      <button className="icon-btn subtle" onClick={onSwap} title="Make this the main one" aria-label="Swap">
-        <svg width="14" height="14" viewBox="0 0 14 14"><path d="M2 5h9l-2.5-2.5M12 9H3l2.5 2.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
-      </button>
-      <button className="icon-btn subtle" onClick={onClose} title="Close this side" aria-label="Close side">
-        <svg width="12" height="12" viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
-      </button>
     </div>
   );
 }
@@ -382,12 +363,22 @@ function InfoPanel({ s, onResume }: { s: HubSession; onResume: () => void }) {
   );
 }
 
-type ModalKind = 'new' | 'history' | 'settings' | 'git' | 'setup' | null;
+type ModalKind = 'new' | 'team' | 'review' | 'history' | 'settings' | 'git' | 'setup' | null;
 
 export function App() {
   const [sessions, setSessions] = useState<HubSession[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [splitId, setSplitId] = useState<string | null>(null);
+  /** Terminals shown side by side (two or more), in order. */
+  const [view, setView] = useState<string[]>([]);
+  const [viewAllTick, setViewAllTick] = useState(0);
+  const [gridMode, setGridMode] = useState<GridMode>(() => {
+    try {
+      const m = localStorage.getItem('gridMode');
+      return m === 'columns' || m === 'rows' ? m : 'grid';
+    } catch {
+      return 'grid';
+    }
+  });
   const [modal, setModal] = useState<ModalKind>(null);
   const [newCwd, setNewCwd] = useState<string | undefined>();
   const [hooks, setHooks] = useState<HooksState | null>(null);
@@ -422,12 +413,18 @@ export function App() {
         setOpenFiles((o) => ({ ...o, [id]: path }));
       }),
       hub.onMenu((cmd) => {
-        if (cmd === 'access' || cmd === 'google') {
+        // Development aid (IAGENTHUB_TEST_MODAL=view-all): every running terminal side by side.
+        if (cmd === 'view-all' || cmd === 'view-review') {
+          setViewAllTick((t) => t + 1);
+          if (cmd === 'view-review') setTimeout(() => setModal('review'), 600);
+          return;
+        }
+        if (['access', 'google', 'agents', 'telegram', 'prompts', 'schedules', 'updates'].includes(cmd)) {
           setSettingsSection(cmd);
           setModal('settings');
           return;
         }
-        setModal(cmd === 'history' ? 'history' : cmd === 'settings' ? 'settings' : cmd === 'git' ? 'git' : cmd === 'setup' ? 'setup' : 'new');
+        setModal(cmd === 'history' ? 'history' : cmd === 'settings' ? 'settings' : cmd === 'git' ? 'git' : cmd === 'setup' ? 'setup' : cmd === 'team' ? 'team' : 'new');
       }),
     ];
     const t = setInterval(() => setTick((x) => x + 1), 20_000);
@@ -443,7 +440,7 @@ export function App() {
     if (!prefs || setupChecked.current || prefs.setupSeen) return;
     setupChecked.current = true;
     void Promise.all([hub.tools(), hub.github()]).then(([t, g]) => {
-      if (t.some((x) => !x.installed) || !g.loggedIn) setModal((m) => m ?? 'setup');
+      if (t.some((x) => !x.installed && !x.optional) || !g.loggedIn) setModal((m) => m ?? 'setup');
       else void hub.setPrefs({ setupSeen: true });
     });
   }, [prefs]);
@@ -482,8 +479,54 @@ export function App() {
   const workingCount = sessions.filter((s) => s.status === 'working').length;
   const terminals = sessions.filter((s) => s.managed && s.ranThisRun);
   const isTerm = (s: HubSession | null | undefined) => !!s && s.managed && s.ranThisRun;
-  const side = splitId && splitId !== selectedId && isTerm(selected) ? (terminals.find((t) => t.id === splitId) ?? null) : null;
-  const splitOptions = terminals.filter((t) => t.id !== selectedId && t.alive);
+  // The grid shows while the selected instance is one of its terminals.
+  const panes = useMemo(() => view.map((id) => terminals.find((t) => t.id === id)).filter((t): t is HubSession => !!t), [view, terminals]);
+  const gridOn = panes.length >= 2 && panes.some((p) => p.id === selectedId);
+  const boxes = useMemo(() => gridBoxes(panes.length, gridMode), [panes.length, gridMode]);
+  const splitOptions = terminals.filter((t) => t.alive && t.id !== selectedId && !(gridOn && panes.some((p) => p.id === t.id)));
+  const addToView = (id: string) =>
+    setView((v) => {
+      const base = gridOn ? v.filter((x) => panes.some((p) => p.id === x)) : selectedId ? [selectedId] : [];
+      return base.includes(id) || base.length >= MAX_PANES ? base : [...base, id];
+    });
+  const showAll = () => {
+    const ids = [selectedId, ...terminals.filter((t) => t.alive && t.id !== selectedId).map((t) => t.id)].filter((x): x is string => !!x);
+    setView(ids.slice(0, MAX_PANES));
+  };
+  useEffect(() => {
+    if (viewAllTick) showAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewAllTick]);
+  const removeFromView = (id: string) => {
+    const left = panes.filter((p) => p.id !== id).map((p) => p.id);
+    setView(left.length >= 2 ? left : []);
+    if (id === selectedId && left[0]) setSelectedId(left[0]);
+  };
+  const changeGridMode = (m: GridMode) => {
+    setGridMode(m);
+    try {
+      localStorage.setItem('gridMode', m);
+    } catch {
+      /* only remembered for this run */
+    }
+  };
+  /** A saved prompt or a request into one instance: pasted, and sent when it should be. */
+  const typeInto = (id: string, text: string, send: boolean) => {
+    hub.write(id, '\x1b[200~' + text + '\x1b[201~');
+    if (send) setTimeout(() => hub.write(id, '\r'), 150);
+    focusTerminalSoon();
+  };
+  const managePrompts = () => {
+    setSettingsSection('prompts');
+    setModal('settings');
+  };
+  const sendToAll = (text: string) => {
+    for (const p of panes) {
+      if (!p.alive) continue;
+      hub.write(p.id, '\x1b[200~' + text + '\x1b[201~');
+      setTimeout(() => hub.write(p.id, '\r'), 150);
+    }
+  };
 
   useEffect(() => {
     if (!selected && ordered.length) setSelectedId(ordered[0].id);
@@ -493,12 +536,13 @@ export function App() {
 
   const select = useCallback(
     (id: string) => {
-      // Picking the side terminal from the list swaps the two.
-      if (id === splitId && selectedId) setSplitId(selectedId);
+      // While the grid is shown, a terminal picked from the list takes the place of the selected one.
+      const s = sessions.find((x) => x.id === id);
+      if (gridOn && s && s.managed && s.ranThisRun && !view.includes(id)) setView((v) => v.map((x) => (x === selectedId ? id : x)));
       setSelectedId(id);
       focusTerminalSoon();
     },
-    [splitId, selectedId],
+    [gridOn, view, selectedId, sessions],
   );
 
   const jumpToAttention = () => {
@@ -511,7 +555,7 @@ export function App() {
     try {
       if (s.managed) await hub.restart(s.id, sizeRef.current.cols, sizeRef.current.rows);
       else {
-        const id = await hub.resume({ claudeSessionId: s.claudeSessionId, cwd: s.cwd, ...sizeRef.current });
+        const id = await hub.resume({ agent: s.agent, claudeSessionId: s.claudeSessionId, cwd: s.cwd, ...sizeRef.current });
         await hub.remove(s.id);
         select(id);
       }
@@ -541,12 +585,19 @@ export function App() {
       const k = e.key.toLowerCase();
       let handled = true;
       if (e.shiftKey && k === 'n') openNew();
+      else if (e.shiftKey && k === 't') setModal('team');
       else if (e.shiftKey && k === 'h') setModal('history');
       else if (e.shiftKey && k === 'g' && selected) setModal('git');
       else if (e.shiftKey && k === 'e' && selected) setFilesOn((f) => !f);
       else if (e.shiftKey && k === 'd' && isTerm(selected)) {
-        if (side) setSplitId(null);
-        else if (splitOptions[0]) setSplitId(splitOptions[0].id);
+        if (gridOn) setView([]);
+        else if (splitOptions[0]) addToView(splitOptions[0].id);
+      } else if (e.shiftKey && /^arrow(left|right|up|down)$/.test(k) && gridOn) {
+        // Ctrl+Shift+arrow: the next terminal in the grid.
+        const i = panes.findIndex((p) => p.id === selectedId);
+        const next = panes[(i + (k === 'arrowleft' || k === 'arrowup' ? -1 : 1) + panes.length) % panes.length];
+        setSelectedId(next.id);
+        focusTerminalSoon();
       } else if (!e.shiftKey && k === ',') setModal('settings');
       else if (e.shiftKey && k === 'i' && !isMac) hub.toggleDevTools();
       else if (!e.shiftKey && /^[1-9]$/.test(e.key) && active[Number(e.key) - 1]) select(active[Number(e.key) - 1].id);
@@ -561,13 +612,66 @@ export function App() {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [active, ordered, selectedId, select, selected, side, splitOptions]);
+  }, [active, ordered, selectedId, select, selected, gridOn, panes, splitOptions]);
+
+  // Files dropped anywhere else in the window (header, panels) go to the selected terminal.
+  useEffect(() => {
+    const target = selected?.alive && selected.managed ? selected.id : null;
+    const onOver = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes('Files')) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = target ? 'copy' : 'none';
+    };
+    const onDrop = (e: DragEvent) => {
+      const files = [...(e.dataTransfer?.files ?? [])];
+      if (e.defaultPrevented || !files.length) return;
+      e.preventDefault();
+      if (!target) return;
+      void Promise.all(files.map(async (f) => hub.pathForFile(f) || (await hub.saveDropped(f.name, new Uint8Array(await f.arrayBuffer())))))
+        .then((paths) => {
+          const text = paths.filter(Boolean).map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ');
+          if (text) hub.write(target, '\x1b[200~' + text + ' \x1b[201~');
+          showAttached(target, paths);
+          focusTerminalSoon();
+        })
+        .catch((err) => setToast(errorText(err)));
+    };
+    window.addEventListener('dragover', onOver);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragover', onOver);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [selected?.id, selected?.alive, selected?.managed]);
 
   const showInfo = selected && (!selected.managed || !selected.ranThisRun);
   const fontSize = prefs?.fontSize ?? 13;
   const gitFolder = selected ? selected.worktreePath || selected.cwd : '';
   const openPath = selected ? (openFiles[selected.id] ?? null) : null;
   const openFile = (p: string) => selected && setOpenFiles((o) => ({ ...o, [selected.id]: p }));
+  // A media path clicked in a terminal: relative paths are inside that instance's folder.
+  // An image or video dropped or pasted into a terminal also shows in the preview on the right.
+  const showAttached = (id: string, paths: string[]) => {
+    const media = paths.find((p) => mediaKind(p));
+    if (!media) return;
+    setFilesOn(true);
+    setOpenFiles((o) => ({ ...o, [id]: media }));
+  };
+  const openFromTerminal = async (s: HubSession, paths: string[]) => {
+    const dir = s.worktreePath || s.cwd;
+    const full = (p: string) => (/^([a-z]:[\\/]|[\\/]|~)/i.test(p) ? p : joinPath(dir, p.replace(/^\.[\\/]/, '')));
+    let abs = '';
+    for (const p of paths) if (!abs && (await hub.fileStat(full(p)))) abs = full(p);
+    // Not where the path says: the agent may have meant another folder of the project.
+    if (!abs) abs = (await hub.locateFile(dir, paths).catch(() => null)) ?? '';
+    if (!abs) {
+      setToast(`Could not find ${paths[0]} in ${dir}`);
+      return;
+    }
+    setSelectedId(s.id);
+    setFilesOn(true);
+    setOpenFiles((o) => ({ ...o, [s.id]: abs }));
+  };
   const closeFile = () =>
     selected &&
     setOpenFiles((o) => {
@@ -619,12 +723,21 @@ export function App() {
             />
           </svg>
         </button>
+        <button className="tb-btn" onClick={() => setModal('team')} title={`Several instances at once, side by side (${MOD}+Shift+T)`}>
+          Team
+        </button>
         <button className="tb-btn primary" onClick={() => openNew()} title={`${MOD}+Shift+N`}>
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
           New instance
         </button>
       </header>
 
+      <UpdateBanner
+        onDetails={() => {
+          setSettingsSection('updates');
+          setModal('settings');
+        }}
+      />
       <div className="body">
         <aside className="sidebar">
           <div className="groups">
@@ -640,7 +753,7 @@ export function App() {
                     </div>
                   )}
                   {g.items.map((s) => (
-                    <SessionRow key={s.id} s={s} index={active.indexOf(s)} selected={s.id === selectedId} side={s.id === side?.id} onClick={() => select(s.id)} />
+                    <SessionRow key={s.id} s={s} index={active.indexOf(s)} selected={s.id === selectedId} side={gridOn && s.id !== selectedId && view.includes(s.id)} onClick={() => select(s.id)} />
                   ))}
                 </div>
               ))}
@@ -665,13 +778,18 @@ export function App() {
             <SessionHeader
               s={selected}
               splitOptions={splitOptions}
-              splitOn={!!side}
+              splitOn={gridOn}
+              splitFull={gridOn && panes.length >= MAX_PANES}
               onSplit={(id) => {
-                setSplitId(id);
+                addToView(id);
+                focusTerminalSoon();
+              }}
+              onSplitAll={() => {
+                showAll();
                 focusTerminalSoon();
               }}
               onUnsplit={() => {
-                setSplitId(null);
+                setView([]);
                 focusTerminalSoon();
               }}
               onGit={() => setModal('git')}
@@ -687,6 +805,8 @@ export function App() {
                 setSettingsSection('access');
                 setModal('settings');
               }}
+              onPrompt={selected.managed && selected.alive ? (p) => typeInto(selected.id, p.text, p.send) : undefined}
+              onManagePrompts={managePrompts}
             />
           )}
           {restoreItems.length > 0 && (
@@ -716,36 +836,67 @@ export function App() {
               </button>
             </div>
           )}
+          {gridOn && (
+            <GridBar
+              panes={panes}
+              mode={gridMode}
+              onMode={changeGridMode}
+              onSendAll={sendToAll}
+              onSingle={() => setView([])}
+              onReview={() => setModal('review')}
+              promptMenu={
+                <PromptMenu
+                  label="Prompt to all"
+                  onManage={managePrompts}
+                  onPick={(p) => {
+                    for (const x of panes) if (x.alive) typeInto(x.id, p.text, p.send);
+                  }}
+                />
+              }
+            />
+          )}
           <div className="work">
-          <div className={`stage ${side ? 'split' : ''}`}>
-            {terminals.map((s) => (
-              <TerminalPane
-                key={s.id}
-                id={s.id}
-                visible={s.id === selectedId || s.id === side?.id}
-                slot={side ? (s.id === side.id ? 'right' : 'left') : 'full'}
-                fontSize={fontSize}
-                onSize={(cols, rows) => {
-                  if (s.id === selectedId) sizeRef.current = { cols, rows };
-                }}
-              />
-            ))}
-            {side && (
-              <SideHeader
-                s={side}
-                onSwap={() => {
-                  const cur = selectedId;
-                  setSelectedId(side.id);
-                  setSplitId(cur);
-                  focusTerminalSoon();
-                }}
-                onClose={() => setSplitId(null)}
-              />
-            )}
-            {side && <div className="split-divider" aria-hidden="true" />}
+          <div className={`stage ${gridOn ? 'grid' : ''}`}>
+            {terminals.map((s) => {
+              const i = gridOn ? panes.findIndex((p) => p.id === s.id) : -1;
+              return (
+                <TerminalPane
+                  key={s.id}
+                  id={s.id}
+                  visible={i >= 0 || s.id === selectedId}
+                  focused={s.id === selectedId}
+                  box={i >= 0 ? boxes[i].term : undefined}
+                  fontSize={fontSize}
+                  onFocus={() => gridOn && i >= 0 && s.id !== selectedId && setSelectedId(s.id)}
+                  onOpenPath={(p) => void openFromTerminal(s, p)}
+                  onAttach={(p) => showAttached(s.id, p)}
+                  onSize={(cols, rows) => {
+                    if (s.id === selectedId) sizeRef.current = { cols, rows };
+                  }}
+                />
+              );
+            })}
+            {gridOn &&
+              panes.map((p, i) => (
+                <CellHead
+                  key={p.id}
+                  s={p}
+                  style={boxes[i].head}
+                  focused={p.id === selectedId}
+                  onFocus={() => p.id !== selectedId && setSelectedId(p.id)}
+                  onMaximize={() => {
+                    setView([]);
+                    setSelectedId(p.id);
+                    focusTerminalSoon();
+                  }}
+                  onRemove={() => removeFromView(p.id)}
+                  onContinue={() => void resumeSelected(p)}
+                />
+              ))}
+            {gridOn && panes.map((p, i) => <div key={`f-${p.id}`} className={`cell-frame ${p.id === selectedId ? 'focused' : ''} s-${p.status}`} style={boxes[i].cell} aria-hidden="true" />)}
             {showInfo && <InfoPanel s={selected} onResume={() => void resumeSelected(selected)} />}
-            {selected && selected.managed && selected.ranThisRun && !selected.alive && (
-              <div className={`ended-bar ${side ? 'half' : ''}`}>
+            {selected && selected.managed && selected.ranThisRun && !selected.alive && !gridOn && (
+              <div className="ended-bar">
                 <span>This instance is closed. The conversation is saved.</span>
                 <button className="btn small primary" onClick={() => void resumeSelected(selected)}>
                   Continue
@@ -754,7 +905,10 @@ export function App() {
             )}
             {!selected && <EmptyState onNew={() => openNew()} onHistory={() => setModal('history')} />}
           </div>
-          {selected && openPath && (
+          {selected && openPath && mediaKind(openPath) && (
+            <MediaPane key={selected.id + openPath} path={openPath} agent={selected.agent === 'codex' ? 'Codex' : 'Claude'} onAsk={askClaude} onClose={closeFile} />
+          )}
+          {selected && openPath && !mediaKind(openPath) && (
             <EditorPane key={selected.id + openPath} sessionId={selected.id} path={openPath} fontSize={fontSize} onAsk={askClaude} onClose={closeFile} />
           )}
           {selected && filesOn && gitFolder && (
@@ -785,6 +939,44 @@ export function App() {
           }}
         />
       )}
+      {modal === 'review' && panes.length > 0 && (
+        <ReviewModal
+          panes={panes}
+          onClose={() => {
+            setModal(null);
+            focusTerminalSoon();
+          }}
+          onAsk={(id, text) => typeInto(id, text, true)}
+        />
+      )}
+      {modal === 'team' && (
+        <TeamModal
+          initialCwd={selected?.cwd}
+          onClose={() => {
+            setModal(null);
+            focusTerminalSoon();
+          }}
+          onStart={async (o) => {
+            const ids: string[] = [];
+            for (const [i, m] of o.members.entries()) {
+              ids.push(
+                await hub.create({
+                  cwd: o.cwd,
+                  agent: m.agent,
+                  prompt: m.task,
+                  name: o.name ? `${o.name} ${i + 1}` : undefined,
+                  worktree: o.worktree,
+                  ...sizeRef.current,
+                }),
+              );
+            }
+            setModal(null);
+            setSelectedId(ids[0]);
+            setView(ids.length >= 2 ? ids.slice(0, MAX_PANES) : []);
+            focusTerminalSoon();
+          }}
+        />
+      )}
       {modal === 'history' && (
         <HistoryModal
           sessions={sessions}
@@ -797,7 +989,7 @@ export function App() {
             select(id);
           }}
           onResume={async (item) => {
-            const id = await hub.resume({ claudeSessionId: item.sessionId, cwd: item.cwd, ...sizeRef.current });
+            const id = await hub.resume({ agent: item.agent, claudeSessionId: item.sessionId, cwd: item.cwd, ...sizeRef.current });
             const ext = sessions.find((s) => !s.managed && s.claudeSessionId === item.sessionId);
             if (ext) await hub.remove(ext.id);
             setModal(null);

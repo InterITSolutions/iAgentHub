@@ -1,0 +1,57 @@
+/* Image, video and sound preview next to the terminal. */
+
+.media-pane { outline: none; container-type: inline-size; }
+.media-zoom { display: inline-flex; align-items: center; gap: 2px; margin-right: 6px; padding-right: 8px; border-right: 1px solid var(--line); }
+.media-pct { min-width: 42px; text-align: right; font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+
+.media-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  /* A quiet checkerboard, so transparent parts of an image are visible. */
+  background-color: #0d0e11;
+  background-image:
+    linear-gradient(45deg, #15161a 25%, transparent 25%),
+    linear-gradient(-45deg, #15161a 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #15161a 75%),
+    linear-gradient(-45deg, transparent 75%, #15161a 75%);
+  background-size: 18px 18px;
+  background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+}
+.media-stage.k-video, .media-stage.k-audio { background: #08090b; }
+.media-stage.zoomable { cursor: grab; }
+.media-stage.dragging { cursor: grabbing; }
+.media-stage img { position: absolute; max-width: none; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06), 0 10px 40px rgba(0, 0, 0, 0.45); }
+.media-stage img.pixelated { image-rendering: pixelated; }
+.media-stage video { max-width: calc(100% - 24px); max-height: calc(100% - 24px); border-radius: var(--radius-s); background: #000; outline: none; }
+.media-audio { display: flex; flex-direction: column; align-items: center; gap: 18px; color: var(--text-3); }
+.media-audio audio { width: min(420px, 80vw); }
+
+.media-msg { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 360px; padding: 18px; text-align: center; color: var(--text-2); font-size: 12.5px; line-height: 1.5; background: rgba(11, 12, 14, 0.85); border-radius: var(--radius-m); }
+.media-note { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 6px 12px; border-radius: 14px; background: var(--ink-3); border: 1px solid var(--ink-4); color: var(--text); font-size: 12px; pointer-events: none; }
+
+.media-foot { flex: none; display: flex; align-items: center; gap: 12px; height: 26px; padding: 0 12px; border-top: 1px solid var(--line); background: var(--ink-1); font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.media-foot > .truncate { flex: 1; min-width: 0; }
+.media-hint { flex: none; color: var(--text-3); }
+@container (max-width: 720px) { .media-hint { display: none; } }
+@container (max-width: 520px) { .media-pct { display: none; } .media-zoom { padding-right: 4px; } }
+
+/* Thumbnails in the files panel. */
+.media-strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 2px 12px 6px 14px; }
+.media-tile { position: relative; aspect-ratio: 1; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--ink-0); color: var(--text-3); cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.media-tile img, .media-tile video { width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.media-tile:hover { border-color: var(--ink-4); }
+.media-tile:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.media-tile.on { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+.media-tile-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 5px 3px; font-size: 10px; line-height: 1.2; color: var(--text); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: linear-gradient(transparent, rgba(0, 0, 0, 0.75)); opacity: 0; transition: opacity 0.12s; }
+.media-tile:hover .media-tile-name, .media-tile:focus-visible .media-tile-name { opacity: 1; }
+.media-play { position: absolute; top: 5px; left: 5px; width: 18px; height: 18px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.6); color: #fff; }
+
+.file-thumb { flex: none; width: 22px; height: 22px; border-radius: 4px; object-fit: cover; background: var(--ink-0); border: 1px solid var(--line); }
+.file-thumb.glyph { display: inline-flex; align-items: center; justify-content: center; font-size: 11px; color: var(--text-3); }
+@media (prefers-reduced-motion: reduce) { .media-tile-name { transition: none; } }

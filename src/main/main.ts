@@ -1,26 +1,35 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, shell } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, shell } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { CreateOptions, DataChunk, HooksState, HubSession, Prefs, ResumeOptions } from '../shared/types';
 import { git, gitCommit, gitDiff, gitInit, gitPush, gitState } from './git';
 import type { AccessChoice, FileContent, GoogleKey, MailSignature } from '../shared/types';
 
 function readFileFor(p: string): FileContent {
+  if (isNetworkPath(p)) throw new Error('Files on other computers (\\\\server\\share) open only outside iAgentHub.');
   const f = path.resolve(p);
   const st = fs.statSync(f);
   if (!st.isFile()) throw new Error(`Not a file: ${f}`);
   const base: FileContent = { path: f, content: '', mtime: st.mtimeMs, size: st.size };
   if (st.size > 5 * 1024 * 1024) return { ...base, unsupported: 'This file is larger than 5 MB, so it opens only outside iAgentHub.' };
   const buf = fs.readFileSync(f);
-  if (buf.subarray(0, 8000).includes(0)) return { ...base, unsupported: 'This is not a text file (an image, archive or program), so it can not be edited here.' };
+  if (buf.subarray(0, 8000).includes(0)) return { ...base, unsupported: 'This is not a text file (an archive or a program), so it can not be shown here.' };
   return { ...base, content: buf.toString('utf8') };
 }
 import { startHookServer, type AccessCall } from './hookServer';
 import { AccessManager, guardToolUse } from './access';
 import { GoogleManager, mailWithSignature } from './google';
 import { UsageTracker } from './usage';
-import { github, githubLogin, githubLogout, githubPublish, githubUseIdentity, installTool, refreshPath, remoteInfo, secretScan, setVisibility, tools } from './setup';
+import { codexLogin, codexState, github, githubLogin, githubLogout, githubPublish, githubUseIdentity, installTool, refreshPath, remoteInfo, secretScan, setVisibility, tools } from './setup';
+import { latestCodexLimits } from './codex';
+import { PromptStore } from './prompts';
+import { TelegramManager } from './telegram';
+import { UpdateChecker } from './updates';
+import { ScheduleManager } from './schedules';
+import { branchInfo, mergeBranch, removeCopy } from './team';
+import type { SavedPrompt, Schedule, TelegramState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
 import { defaultDataDir, defaultProjectsRoot } from './paths';
 import { PrefsStore } from './prefs';
@@ -29,6 +38,7 @@ import { SessionManager } from './sessions';
 import { StorageManager } from './storage';
 import { clearHistoryCache, findTranscript, listHistory, searchTranscripts } from './transcripts';
 import { CLAUDE_DIR } from './paths';
+import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, registerMediaScheme, saveForAgent } from './media';
 
 const isMac = process.platform === 'darwin';
 const debug = !!process.env.IAGENTHUB_DEBUG;
@@ -38,6 +48,10 @@ let manager: SessionManager;
 let access: AccessManager;
 let google: GoogleManager;
 let usage: UsageTracker;
+let prompts: PromptStore;
+let telegram: TelegramManager;
+let updates: UpdateChecker;
+let schedules: ScheduleManager;
 let prefs: PrefsStore;
 let storage: StorageManager;
 let locationFile = '';
@@ -75,6 +89,7 @@ function fullPrefs(): Prefs {
     notifications: true,
     fontSize: 13,
     restoreMode: 'ask',
+    defaultAgent: 'claude',
     ...prefs.data,
     projectsRoot: prefs.data.projectsRoot || defaultProjectsRoot(),
   };
@@ -86,6 +101,7 @@ function hooksState(): HooksState {
 
 // Development aid: IAGENTHUB_USER_DATA and IAGENTHUB_DATA_DIR run a separate test copy next to the real one.
 if (process.env.IAGENTHUB_USER_DATA) app.setPath('userData', process.env.IAGENTHUB_USER_DATA);
+registerMediaScheme();
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -99,8 +115,47 @@ if (!app.requestSingleInstanceLock()) {
   });
 }
 
+/**
+ * The portable exe unpacks itself into a new Temp folder every run, so a Start menu or taskbar pin
+ * made for it points at a folder that is gone next time and shows a blank icon. Keep a Start menu
+ * shortcut that points at the portable exe itself, with its icon and the app id, so pins keep working.
+ * A shortcut made by the installer (pointing outside Temp at an exe that exists) is left alone.
+ */
+/** Windows groups windows and picks the taskbar icon by this id; a copy run from source gets its own. */
+const APP_ID = app.isPackaged ? 'app.iagenthub' : 'app.iagenthub.dev';
+
+function keepPortableShortcut() {
+  const exe = process.env.PORTABLE_EXECUTABLE_FILE;
+  if (process.platform !== 'win32' || !exe || process.env.IAGENTHUB_USER_DATA) return;
+  const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'iAgentHub.lnk');
+  const want = { target: exe, cwd: path.dirname(exe), icon: exe, iconIndex: 0, appUserModelId: APP_ID, description: 'iAgentHub' };
+  try {
+    if (fs.existsSync(lnk)) {
+      let cur: Electron.ShortcutDetails = { target: '' };
+      try {
+        cur = shell.readShortcutLink(lnk);
+      } catch {
+        /* unreadable: write it again */
+      }
+      const target = cur.target || '';
+      if (target.toLowerCase() === exe.toLowerCase() && cur.appUserModelId === want.appUserModelId) return;
+      const unpacked = /[\\/]temp[\\/]/i.test(target) || target.toLowerCase() === process.execPath.toLowerCase();
+      if (fs.existsSync(target) && !unpacked && target.toLowerCase() !== exe.toLowerCase()) return;
+    }
+    shell.writeShortcutLink(lnk, fs.existsSync(lnk) ? 'replace' : 'create', want);
+  } catch (e) {
+    console.error('[shortcut]', e);
+  }
+}
+
 async function init() {
-  app.setAppUserModelId('app.iagenthub');
+  app.setAppUserModelId(APP_ID);
+  keepPortableShortcut();
+  // Electron may write its own shortcut to the unpacked copy (for notifications); put ours back.
+  for (const ms of [8000, 60000]) setTimeout(keepPortableShortcut, ms);
+  setInterval(keepPortableShortcut, 15 * 60000);
+  handleMediaScheme();
+  void cleanPasted();
   const userData = app.getPath('userData');
   fs.mkdirSync(userData, { recursive: true });
   // The app folder only remembers where the data folder is; everything else lives in the data folder.
@@ -134,6 +189,37 @@ async function init() {
   manager = new SessionManager(path.join(hubDir, 'sessions.json'));
 
   refreshPath();
+  prompts = new PromptStore(path.join(hubDir, 'prompts.json'));
+  telegram = new TelegramManager(path.join(hubDir, 'telegram.json'), {
+    list: () => manager.list(),
+    write: (id, data) => manager.write(id, data),
+    name: (s) => displayName(s),
+  });
+  telegram.on('changed', (t: TelegramState) => send('hub:telegram', t));
+  // Linking lets that chat type into the terminals, so say so where the user sees it.
+  telegram.on('linked', (who: string) => {
+    if (Notification.isSupported()) new Notification({ title: 'Telegram linked', body: `${who} can now get messages and answer instances. If this was not you, press Forget in Settings → Telegram.` }).show();
+  });
+  updates = new UpdateChecker(() => prefs.data.checkUpdates !== false);
+  updates.on('changed', (u) => send('hub:update', u));
+  schedules = new ScheduleManager(path.join(hubDir, 'schedules.json'), (s: Schedule) =>
+    manager.create({ cwd: s.cwd, agent: s.agent, prompt: s.task, name: s.name, worktree: s.worktree, cols: 140, rows: 38 }),
+  );
+  schedules.on('changed', (l: Schedule[]) => send('hub:schedules', l));
+  schedules.on('started', (s: Schedule, id: string) => {
+    const inst = manager.list().find((x) => x.id === id);
+    if (inst) telegram.notify(inst, 'scheduled', `Scheduled task started: ${s.name}`, s.task, !!win?.isFocused());
+    if (prefs.data.notifications === false || !Notification.isSupported()) return;
+    const n = new Notification({ title: 'Scheduled task started', body: s.name });
+    liveNotifications.add(n);
+    n.on('click', () => {
+      focusWindow();
+      send('hub:select', id);
+      liveNotifications.delete(n);
+    });
+    n.on('close', () => liveNotifications.delete(n));
+    n.show();
+  });
   access = new AccessManager(hubDir, userData);
   google = new GoogleManager(hubDir);
   usage = new UsageTracker(hubDir, userData);
@@ -156,7 +242,7 @@ async function init() {
   access.on('request', (r: { instance: string; entryName: string; hubId: string }) => {
     if (!win?.isFocused()) win?.flashFrame(true);
     if (Notification.isSupported()) {
-      const n = new Notification({ title: 'Claude asks to use a server', body: `${r.instance} wants to use ${r.entryName}. Open iAgentHub to answer.` });
+      const n = new Notification({ title: `${manager.list().find((x) => x.id === r.hubId)?.agent === 'codex' ? 'Codex' : 'Claude'} asks to use a server`, body: `${r.instance} wants to use ${r.entryName}. Open iAgentHub to answer.` });
       liveNotifications.add(n);
       n.on('click', () => {
         focusWindow();
@@ -173,7 +259,8 @@ async function init() {
     },
     onOpen: (file, hubId) => {
       const id = hubId && manager.has(hubId) ? hubId : selectedId;
-      if (!id) return;
+      // A path to another computer is not opened: looking at it would offer the user's sign-in there.
+      if (!id || isNetworkPath(file)) return;
       const base = manager.folderOf(id) ?? os.homedir();
       win?.webContents.send('hub:openFile', { id, path: path.resolve(base, file) });
       focusWindow();
@@ -222,6 +309,11 @@ async function init() {
   });
   manager.on('reset', (id: string) => send('hub:reset', id));
   manager.on('status', (s: HubSession, prev: string) => onStatus(s, prev));
+  manager.on('codexLimits', (l) => usage.reportCodex(l));
+  // Codex plan limits, also from Codex used in the editor or another terminal.
+  const codexLimits = () => void latestCodexLimits().then((r) => r && usage.reportCodex(r.limits, r.at)).catch(() => {});
+  codexLimits();
+  setInterval(codexLimits, 90_000).unref();
 
   buildMenu();
   registerIpc();
@@ -234,7 +326,10 @@ async function init() {
   const testCreate = process.env.IAGENTHUB_TEST_CREATE;
   if (testCreate) {
     try {
-      const id = manager.create({ cols: 140, rows: 38, ...(JSON.parse(testCreate) as { cwd: string; prompt?: string; name?: string }) });
+      // One instance, or a list of them: '[{"cwd":"C:/x","agent":"codex"},{"cwd":"C:/x"}]'.
+      const parsed = JSON.parse(testCreate) as Omit<CreateOptions, 'cols' | 'rows'> | Omit<CreateOptions, 'cols' | 'rows'>[];
+      const ids = (Array.isArray(parsed) ? parsed : [parsed]).map((o) => manager.create({ cols: 140, rows: 38, ...o }));
+      const id = ids[0];
       // IAGENTHUB_TEST_KEYS='[[12000,"\u001b[B"],[12500,"\r"]]' types keys into it at those times.
       const keys = JSON.parse(process.env.IAGENTHUB_TEST_KEYS ?? '[]') as [number, string][];
       for (const [t, k] of keys) setTimeout(() => manager.write(id, k), t);
@@ -325,7 +420,7 @@ function createWindow() {
         if (!s) return;
         const p = { session_id: s.claudeSessionId, cwd: s.cwd, tool_name: 'Edit', tool_input: { file_path: testOpen } };
         manager.handleHook({ ...p, hook_event_name: 'PreToolUse' }, s.id);
-        fs.appendFileSync(testOpen, '\n// edited by the test\n');
+        if (!mediaType(testOpen)) fs.appendFileSync(testOpen, '\n// edited by the test\n');
         manager.handleHook({ ...p, hook_event_name: 'PostToolUse' }, s.id);
         send('hub:openFile', { id: s.id, path: testOpen });
       }, 4000),
@@ -351,7 +446,8 @@ function createWindow() {
 async function handleAccess(c: AccessCall): Promise<{ status: number; text: string }> {
   const s = manager.list().find((x) => x.id === c.hubId && x.managed && x.alive);
   const token = String(c.headers['x-iagenthub-token'] ?? '').trim();
-  if (!s || !manager.tokenMatches(s.id, token)) return { status: 403, text: 'Only Claude instances started in iAgentHub can use servers. Send the headers X-iAgentHub-Id with $env:IAGENTHUB_ID and X-iAgentHub-Token with $env:IAGENTHUB_TOKEN.' };
+  if (s?.agent === 'codex') return { status: 403, text: 'Server access is only for Claude Code instances. iAgentHub can not yet keep Codex away from the files that protect it.' };
+  if (!s || !manager.tokenMatches(s.id, token)) return { status: 403, text: 'Only instances started in iAgentHub can use servers. Send the headers X-iAgentHub-Id with $env:IAGENTHUB_ID and X-iAgentHub-Token with $env:IAGENTHUB_TOKEN.' };
   const h = (k: string) => {
     const v = c.headers[k];
     return String((Array.isArray(v) ? v[0] : v) ?? '').trim();
@@ -369,19 +465,25 @@ function onStatus(s: HubSession, prev: string) {
   const waiting = manager.list().filter((x) => x.status === 'waiting').length;
   if (isMac) app.dock?.setBadge(waiting ? String(waiting) : '');
 
-  if (win?.isFocused() && selectedId === s.id) return;
   let title: string;
   let body: string;
+  let kind: 'waiting' | 'done' | 'error';
   if (s.status === 'waiting' && prev !== 'waiting') {
     title = `${displayName(s)} needs you`;
     body = s.waitingReason || 'It is waiting for your answer.';
+    kind = 'waiting';
   } else if (s.status === 'idle' && prev === 'working') {
     title = `${displayName(s)} is done`;
     body = s.lastAssistant?.replace(/\s+/g, ' ').trim() || 'Ready for the next task.';
+    kind = 'done';
   } else if (s.status === 'error' && prev !== 'error') {
     title = `${displayName(s)} stopped`;
     body = s.waitingReason || 'An error occurred.';
+    kind = 'error';
   } else return;
+  // The phone gets the full answer; its own setting decides whether it is sent while the app is in front.
+  if (s.managed) telegram.notify(s, kind, title, kind === 'done' ? s.lastAssistant?.trim() || body : body, !!win?.isFocused());
+  if (win?.isFocused() && selectedId === s.id) return;
 
   if (!win?.isFocused()) win?.flashFrame(true);
   if (prefs.data.notifications === false || !Notification.isSupported()) return;
@@ -433,9 +535,10 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates'];
     const clean: Partial<Prefs> = {};
     for (const k of allowed) if (k in patch) (clean as Record<string, unknown>)[k] = patch[k];
+    if ('defaultAgent' in clean) clean.defaultAgent = clean.defaultAgent === 'codex' ? 'codex' : 'claude';
     if (typeof clean.fontSize === 'number') clean.fontSize = Math.min(20, Math.max(10, Math.round(clean.fontSize)));
     prefs.set(clean);
     const p = fullPrefs();
@@ -470,6 +573,7 @@ function registerIpc() {
   ipcMain.handle('hub:gitDiff', (_e, cwd: string, file: string, code: string) => gitDiff(String(cwd), String(file), String(code)));
   ipcMain.handle('hub:readFile', (_e, p: string) => readFileFor(String(p)));
   ipcMain.handle('hub:fileMtime', (_e, p: string) => {
+    if (isNetworkPath(p)) return 0;
     try {
       return fs.statSync(String(p)).mtimeMs;
     } catch {
@@ -506,6 +610,34 @@ function registerIpc() {
   const log = (l: string) => win?.webContents.send('hub:setupLog', l);
   ipcMain.handle('hub:tools', () => tools());
   ipcMain.handle('hub:installTool', (_e, k: string) => installTool(String(k), log));
+  ipcMain.handle('hub:codex', () => codexState());
+  ipcMain.handle('hub:prompts', () => prompts.all());
+  ipcMain.handle('hub:setPrompts', (_e, list: SavedPrompt[]) => prompts.set(Array.isArray(list) ? list : []));
+  ipcMain.handle('hub:telegram', () => telegram.state());
+  ipcMain.handle('hub:telegramSetToken', (_e, t: string) => telegram.setToken(String(t ?? '')));
+  ipcMain.handle('hub:telegramSet', (_e, patch: Partial<TelegramState>) => telegram.set(patch ?? {}));
+  ipcMain.handle('hub:telegramTest', () => telegram.test());
+  ipcMain.handle('hub:telegramForget', () => telegram.forget());
+  ipcMain.handle('hub:updates', (_e, check?: boolean) => (check ? updates.check() : updates.state()));
+  ipcMain.handle('hub:updateInstall', () =>
+    updates.install(() => {
+      quitting = true;
+      manager.killAll();
+    }),
+  );
+  ipcMain.handle('hub:schedules', () => schedules.all());
+  ipcMain.handle('hub:saveSchedule', (_e, s: Schedule) => schedules.saveOne(s));
+  ipcMain.handle('hub:deleteSchedule', (_e, id: string) => schedules.remove(String(id)));
+  ipcMain.handle('hub:runSchedule', (_e, id: string) => schedules.runNow(String(id)));
+  const inst = (id: string) => {
+    const s = manager.list().find((x) => x.id === String(id) && x.managed);
+    if (!s) throw new Error('This instance is not in the list any more.');
+    return s;
+  };
+  ipcMain.handle('hub:branches', (_e, ids: string[]) => Promise.all((Array.isArray(ids) ? ids : []).map((id) => branchInfo(inst(id)))));
+  ipcMain.handle('hub:mergeBranch', (_e, id: string) => mergeBranch(inst(id)));
+  ipcMain.handle('hub:removeCopy', (_e, id: string, force: boolean) => removeCopy(inst(id), !!force));
+  ipcMain.handle('hub:codexLogin', () => codexLogin(log));
   ipcMain.handle('hub:github', () => github());
   ipcMain.handle('hub:githubLogin', () => githubLogin(log));
   ipcMain.handle('hub:githubLogout', () => githubLogout());
@@ -609,6 +741,63 @@ function registerIpc() {
     if (/^https?:\/\//i.test(url)) await shell.openExternal(url);
   });
   ipcMain.handle('hub:clipRead', () => clipboard.readText());
+  ipcMain.handle('hub:fileStat', async (_e, p: string) => {
+    if (isNetworkPath(p)) return null;
+    try {
+      const st = await fs.promises.stat(path.resolve(String(p)));
+      return st.isFile() ? { mtime: st.mtimeMs, size: st.size } : null;
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.handle('hub:locateFile', (_e, dir: string, names: string[]) => locateFile(String(dir ?? ''), Array.isArray(names) ? names.map(String).slice(0, 4) : []));
+  ipcMain.handle('hub:recentMedia', (_e, dir: string, since: number) => recentMedia(String(dir ?? ''), Number(since) || 0));
+  ipcMain.handle('hub:showInFolder', (_e, p: string) => {
+    if (!isNetworkPath(p)) shell.showItemInFolder(path.resolve(String(p)));
+  });
+  ipcMain.handle('hub:copyImage', async (_e, dataUrl: string) => {
+    const m = /^data:image\/png;base64,(.+)$/.exec(String(dataUrl ?? ''));
+    if (!m) throw new Error('This image could not be copied.');
+    const png = Buffer.from(m[1], 'base64');
+    await clipboard.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })]);
+  });
   ipcMain.handle('hub:clipWrite', (_e, t: string) => clipboard.writeText(String(t ?? '')));
+  ipcMain.handle('hub:clipHasImage', async () => {
+    try {
+      return (await clipboard.read()).some((i) => i.types.some((t) => t.startsWith('image/')));
+    } catch {
+      return false;
+    }
+  });
+  // What a paste gives the agent when the clipboard holds no text: an image (saved to a file) or copied files.
+  ipcMain.handle('hub:clipFiles', async () => {
+    try {
+      const items = await clipboard.read();
+      for (const it of items) {
+        const t = it.types.find((x) => x === 'image/png') ?? it.types.find((x) => x.startsWith('image/'));
+        if (!t) continue;
+        const blob = (await it.getType(t)) as Blob;
+        const ext = t === 'image/jpeg' ? 'jpg' : t.split('/')[1].replace(/[^a-z0-9]/g, '') || 'png';
+        return [await saveForAgent(new Uint8Array(await blob.arrayBuffer()), `pasted-image.${ext}`)];
+      }
+      for (const it of items) {
+        if (!it.types.includes('text/uri-list')) continue;
+        const list = String(await ((await it.getType('text/uri-list')) as Blob).text());
+        const paths = list
+          .split(/\r?\n/)
+          .filter((u) => u.startsWith('file:'))
+          .map((u) => fileURLToPath(u.trim()));
+        if (paths.length) return paths;
+      }
+    } catch (e) {
+      console.error('[clipboard]', e);
+    }
+    return [];
+  });
+  // A file dropped without a path on disk (for example an image dragged from a browser).
+  ipcMain.handle('hub:saveDropped', (_e, name: string, bytes: Uint8Array) => {
+    if (!(bytes instanceof Uint8Array) || bytes.length > 200 * 1024 * 1024) throw new Error('This file can not be passed on.');
+    return saveForAgent(bytes, String(name ?? 'file'));
+  });
   ipcMain.on('hub:devtools', () => win?.webContents.toggleDevTools());
 }

@@ -1,0 +1,176 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AgentKind, CodexState, Prefs, ToolState } from '../shared/types';
+import { errorText, hub } from './api';
+
+export const AGENT_LABEL: Record<AgentKind, string> = { claude: 'Claude', codex: 'Codex' };
+
+/** Small tag that tells which agent runs in an instance or wrote a conversation. */
+export function AgentBadge({ agent, compact }: { agent?: AgentKind; compact?: boolean }) {
+  const a = agent ?? 'claude';
+  return (
+    <span className={`agent-badge ag-${a} ${compact ? 'compact' : ''}`} title={a === 'codex' ? 'OpenAI Codex' : 'Claude Code'}>
+      {compact ? (a === 'codex' ? 'Cx' : 'Cl') : AGENT_LABEL[a]}
+    </span>
+  );
+}
+
+/** Claude or Codex, as two buttons. */
+export function AgentPicker({ value, onChange, codex }: { value: AgentKind; onChange: (a: AgentKind) => void; codex?: CodexState | null }) {
+  return (
+    <div className="segmented agent-picker" role="radiogroup" aria-label="Agent">
+      {(['claude', 'codex'] as const).map((a) => (
+        <button
+          key={a}
+          type="button"
+          role="radio"
+          aria-checked={value === a}
+          className={value === a ? 'on' : ''}
+          onClick={() => onChange(a)}
+          title={a === 'codex' && codex && !codex.installed ? 'Codex is not installed yet: Settings → Claude and Codex' : undefined}
+        >
+          <i className={`ag-dot ag-${a}`} />
+          {AGENT_LABEL[a]}
+          {a === 'codex' && codex && !codex.installed && <small> not installed</small>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function useCodexState(): [CodexState | null, () => Promise<void>] {
+  const [st, setSt] = useState<CodexState | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setSt(await hub.codex());
+    } catch {
+      setSt({ installed: false, canInstall: true, loggedIn: null });
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  return [st, load];
+}
+
+/** Settings → Claude and Codex: which agent new instances use, and Codex install and sign-in. */
+export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Prefs>) => void }) {
+  const [codex, reload] = useCodexState();
+  const [claude, setClaude] = useState<ToolState | null>(null);
+  const [busy, setBusy] = useState<'install' | 'login' | null>(null);
+  const [error, setError] = useState('');
+  const [log, setLog] = useState<string[]>([]);
+  const logRef = useRef<HTMLPreElement>(null);
+
+  useEffect(() => {
+    void hub.tools().then((t) => setClaude(t.find((x) => x.key === 'claude') ?? null));
+    return hub.onSetupLog((l) => !l.startsWith('CODE:') && setLog((x) => [...x.slice(-200), l]));
+  }, []);
+  useEffect(() => {
+    logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
+  }, [log]);
+
+  const act = async (what: 'install' | 'login') => {
+    setBusy(what);
+    setError('');
+    setLog([]);
+    try {
+      if (what === 'install') await hub.installTool('codex');
+      else await hub.codexLogin();
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setBusy(null);
+    await reload();
+  };
+
+  const agent = prefs.defaultAgent ?? 'claude';
+
+  return (
+    <div className="setup">
+      <p className="set-intro">
+        Every instance runs one agent: Claude Code or OpenAI Codex. Both show up in the same list, side by side, in Past conversations and in the plan usage at the top.
+      </p>
+      <div className="set-row">
+        <div className="set-text">
+          <div className="set-title">New instances start with</div>
+          <div className="set-desc">You can still pick the other one each time you start an instance.</div>
+        </div>
+        <div className="set-ctl">
+          <AgentPicker value={agent} onChange={(a) => onPrefs({ defaultAgent: a })} codex={codex} />
+        </div>
+      </div>
+
+      <h3 className="setup-h">Claude Code</h3>
+      <div className={`tool-row ${claude?.installed ? 'ok' : 'missing'}`}>
+        <span className="tool-dot" />
+        <div className="tool-text">
+          <div className="set-title">
+            Claude Code {claude && (claude.installed ? <span className="badge ok">Installed</span> : <span className="badge warn">Missing</span>)}
+          </div>
+          <div className="set-desc">{claude?.installed ? `${claude.version}. Signs in with your Claude account the first time it starts.` : 'Install it in Setup and GitHub.'}</div>
+        </div>
+      </div>
+
+      <h3 className="setup-h">OpenAI Codex</h3>
+      {!codex && <p className="set-desc">Checking…</p>}
+      {codex && !codex.installed && (
+        <div className="tool-row missing">
+          <span className="tool-dot" />
+          <div className="tool-text">
+            <div className="set-title">
+              Codex CLI <span className="badge warn">Not installed</span>
+            </div>
+            <div className="set-desc">OpenAI's coding agent for the terminal. Installed with winget on Windows and Homebrew on Mac (npm if neither is there).</div>
+          </div>
+          <button className="btn small primary" disabled={!!busy} onClick={() => void act('install')}>
+            {busy === 'install' ? 'Installing…' : 'Install'}
+          </button>
+        </div>
+      )}
+      {codex?.installed && (
+        <>
+          <div className="tool-row ok">
+            <span className="tool-dot" />
+            <div className="tool-text">
+              <div className="set-title">
+                Codex CLI <span className="badge ok">Installed</span>
+              </div>
+              <div className="set-desc">Version {codex.version}</div>
+            </div>
+          </div>
+          <div className={`tool-row ${codex.loggedIn ? 'ok' : 'missing'}`}>
+            <span className="tool-dot" />
+            <div className="tool-text">
+              <div className="set-title">
+                {codex.loggedIn ? 'Signed in' : 'Not signed in'} {codex.loggedIn ? <span className="badge ok">Ready</span> : <span className="badge warn">Sign in</span>}
+              </div>
+              <div className="set-desc">
+                {codex.loggedIn
+                  ? codex.how || 'Codex is signed in.'
+                  : 'Sign in with your ChatGPT account. The OpenAI page opens in your browser; Codex keeps the sign-in itself, iAgentHub never sees it.'}
+              </div>
+            </div>
+            {!codex.loggedIn && (
+              <button className="btn small primary" disabled={!!busy} onClick={() => void act('login')}>
+                {busy === 'login' ? 'Waiting for the browser…' : 'Sign in with ChatGPT'}
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      <h4 className="set-sub">How Codex works here</h4>
+      <ul className="set-list">
+        <li>Status, task, last answer, title and token use come from Codex's own conversation files. iAgentHub reads them; it never changes Codex's settings or sign-in.</li>
+        <li>Files Codex changes show up under Files, and it can open files and images in the editor, just like Claude. Server access stays with Claude Code, where iAgentHub can enforce its safety rules.</li>
+        <li>A separate working copy is made with Git for Codex, the same way Claude Code makes one.</li>
+        <li>Email with your signature works only with Claude Code, through the Google connection.</li>
+      </ul>
+      {error && <div className="git-error">{error}</div>}
+      {log.length > 0 && (
+        <pre className="setup-log" ref={logRef}>
+          {log.join('\n')}
+        </pre>
+      )}
+    </div>
+  );
+}

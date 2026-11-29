@@ -1,0 +1,636 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { AgentKind, Prefs, SavedPrompt, Schedule, TelegramState, UpdateState } from '../shared/types';
+import { AgentBadge, AgentPicker, useCodexState } from './Agents';
+import { errorText, hub } from './api';
+import { ConfirmButton, Toggle } from './ui';
+import { dateLabel, folderName } from './util';
+
+function Row({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="set-row">
+      <div className="set-text">
+        <div className="set-title">{title}</div>
+        {desc && <div className="set-desc">{desc}</div>}
+      </div>
+      {children && <div className="set-ctl">{children}</div>}
+    </div>
+  );
+}
+
+// ---------- Telegram ----------
+
+export function TelegramPanel() {
+  const [st, setSt] = useState<TelegramState | null>(null);
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+
+  useEffect(() => {
+    void hub.telegram().then(setSt);
+    return hub.onTelegram(setSt);
+  }, []);
+
+  const act = async (what: string, fn: () => Promise<TelegramState>) => {
+    setBusy(what);
+    setError('');
+    setNote('');
+    try {
+      setSt(await fn());
+      if (what === 'test') setNote('Sent. Look at Telegram on your phone.');
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setBusy('');
+  };
+
+  if (!st) return <p className="set-desc">Loading…</p>;
+  const link = st.botName && st.linkCode ? `https://t.me/${st.botName}?start=${st.linkCode}` : '';
+
+  return (
+    <div className="setup">
+      <p className="set-intro">
+        A message on your phone when an instance needs you, finishes or stops, with its answer. Reply to the message to answer the instance from wherever you are.
+      </p>
+
+      {!st.configured && (
+        <>
+          <h3 className="setup-h">Set it up once</h3>
+          <ol className="steps">
+            <li>
+              In Telegram, open{' '}
+              <button className="link" onClick={() => void hub.openExternal('https://t.me/BotFather')}>
+                @BotFather
+              </button>{' '}
+              and send <code>/newbot</code>. Give it any name, for example “My iAgentHub”.
+            </li>
+            <li>BotFather answers with a token like <code>123456789:AAH…</code>. Paste it here.</li>
+          </ol>
+          <form
+            className="token-row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void act('token', () => hub.telegramSetToken(token)).then(() => setToken(''));
+            }}
+          >
+            <input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Bot token from @BotFather" spellCheck={false} autoComplete="off" />
+            <button className="btn primary" type="submit" disabled={!token.trim() || !!busy}>
+              {busy === 'token' ? 'Checking…' : 'Connect bot'}
+            </button>
+          </form>
+          <p className="set-desc">
+            {st.secure ? 'The token is stored encrypted by your operating system and never leaves this computer except to talk to Telegram.' : 'This system can not encrypt the token, so it is stored as it is in the data folder.'}
+          </p>
+        </>
+      )}
+
+      {st.configured && !st.linked && (
+        <>
+          <h3 className="setup-h">Link your chat</h3>
+          <div className="tool-row missing">
+            <span className="tool-dot" />
+            <div className="tool-text">
+              <div className="set-title">
+                Bot @{st.botName} is ready <span className="badge warn">Not linked</span>
+              </div>
+              <div className="set-desc">
+                Press Open in Telegram, then Start in the bot. Or send the bot this code: <code className="link-code">{st.linkCode}</code>. The code works for 30 minutes, and only the chat that sends it gets messages and can answer.
+              </div>
+            </div>
+            {link && (
+              <button className="btn small primary" onClick={() => void hub.openExternal(link)}>
+                Open in Telegram
+              </button>
+            )}
+          </div>
+          <p className="set-desc">This page updates by itself when the bot gets the code.</p>
+        </>
+      )}
+
+      {st.configured && st.linked && (
+        <>
+          <div className="tool-row ok">
+            <span className="tool-dot" />
+            <div className="tool-text">
+              <div className="set-title">
+                Linked to {st.chatName} through @{st.botName} <span className="badge ok">Connected</span>
+              </div>
+              <div className="set-desc">{st.lastSent ? `Last message ${dateLabel(st.lastSent)}.` : 'No message sent yet.'}</div>
+            </div>
+            <button className="btn small" disabled={!!busy} onClick={() => void act('test', () => hub.telegramTest())}>
+              {busy === 'test' ? 'Sending…' : 'Send a test'}
+            </button>
+          </div>
+          <Row title="Send notifications" desc="Turn off to pause them without removing the bot.">
+            <Toggle checked={st.enabled} onChange={(v) => void act('set', () => hub.telegramSet({ enabled: v }))} label="Send notifications" />
+          </Row>
+          <h4 className="set-sub">Send a message when</h4>
+          <Row title="An instance needs you" desc="A question, a permission, an approval.">
+            <Toggle checked={st.events.waiting} onChange={(v) => void act('set', () => hub.telegramSet({ events: { ...st.events, waiting: v } }))} label="Needs you" />
+          </Row>
+          <Row title="An instance is done" desc="With its full answer.">
+            <Toggle checked={st.events.done} onChange={(v) => void act('set', () => hub.telegramSet({ events: { ...st.events, done: v } }))} label="Done" />
+          </Row>
+          <Row title="An instance stops with an error">
+            <Toggle checked={st.events.error} onChange={(v) => void act('set', () => hub.telegramSet({ events: { ...st.events, error: v } }))} label="Error" />
+          </Row>
+          <Row title="A scheduled task starts">
+            <Toggle checked={st.events.scheduled} onChange={(v) => void act('set', () => hub.telegramSet({ events: { ...st.events, scheduled: v } }))} label="Scheduled task" />
+          </Row>
+          <Row title="Only while I am away" desc="Nothing is sent while iAgentHub is the window in front of you.">
+            <Toggle checked={st.onlyAway} onChange={(v) => void act('set', () => hub.telegramSet({ onlyAway: v }))} label="Only while away" />
+          </Row>
+          <Row
+            title="Answer from Telegram"
+            desc="A reply to a message is typed into that instance. /list shows what runs, /send 2 text types into instance 2. Only your linked chat is listened to."
+          >
+            <Toggle checked={st.allowReplies} onChange={(v) => void act('set', () => hub.telegramSet({ allowReplies: v }))} label="Answer from Telegram" />
+          </Row>
+        </>
+      )}
+
+      {st.configured && (
+        <Row title="Remove the bot" desc="Forgets the token and the chat. The bot itself stays in Telegram; delete it there with /deletebot if you want.">
+          <ConfirmButton label="Remove" confirmLabel="Remove the bot?" danger onConfirm={() => void act('forget', () => hub.telegramForget())} />
+        </Row>
+      )}
+      {note && <p className="ok-text">{note}</p>}
+      {(error || st.error) && <div className="git-error">{error || st.error}</div>}
+    </div>
+  );
+}
+
+// ---------- saved prompts ----------
+
+export function PromptsPanel() {
+  const [list, setList] = useState<SavedPrompt[] | null>(null);
+  const [edit, setEdit] = useState<SavedPrompt | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    void hub.prompts().then(setList);
+  }, []);
+
+  const save = async (next: SavedPrompt[]) => {
+    setError('');
+    try {
+      setList(await hub.setPrompts(next));
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  if (!list) return <p className="set-desc">Loading…</p>;
+  const move = (i: number, d: number) => {
+    const n = [...list];
+    const [x] = n.splice(i, 1);
+    n.splice(Math.max(0, Math.min(n.length, i + d)), 0, x);
+    void save(n);
+  };
+
+  return (
+    <div className="setup">
+      <p className="set-intro">Messages you send often. The Prompts button above each terminal puts one in with a click; side by side, it can go to all of them.</p>
+      <div className="prompt-list">
+        {list.map((p, i) =>
+          edit?.id === p.id ? (
+            <PromptEditor
+              key={p.id}
+              p={edit}
+              onChange={setEdit}
+              onCancel={() => setEdit(null)}
+              onSave={() => {
+                void save(list.map((x) => (x.id === p.id ? edit : x)));
+                setEdit(null);
+              }}
+            />
+          ) : (
+            <div key={p.id} className="prompt-item">
+              <div className="prompt-text">
+                <div className="set-title">
+                  {p.title} {p.send ? <span className="badge">Sends</span> : <span className="badge">Inserts</span>}
+                </div>
+                <div className="set-desc truncate-2">{p.text}</div>
+              </div>
+              <div className="prompt-actions">
+                <button className="icon-btn subtle" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up" title="Move up">
+                  <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 7.5 6 4.5l3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                </button>
+                <button className="icon-btn subtle" disabled={i === list.length - 1} onClick={() => move(i, 1)} aria-label="Move down" title="Move down">
+                  <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 4.5 6 7.5l3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                </button>
+                <button className="btn small ghost" onClick={() => setEdit({ ...p })}>
+                  Edit
+                </button>
+                <ConfirmButton label="Delete" confirmLabel="Delete?" danger className="small" onConfirm={() => void save(list.filter((x) => x.id !== p.id))} />
+              </div>
+            </div>
+          ),
+        )}
+        {edit && !list.some((x) => x.id === edit.id) && (
+          <PromptEditor
+            p={edit}
+            onChange={setEdit}
+            onCancel={() => setEdit(null)}
+            onSave={() => {
+              void save([...list, edit]);
+              setEdit(null);
+            }}
+          />
+        )}
+      </div>
+      {!edit && (
+        <button className="btn small" onClick={() => setEdit({ id: `new-${Date.now()}`, title: '', text: '', send: true })}>
+          Add a prompt
+        </button>
+      )}
+      {error && <div className="git-error">{error}</div>}
+    </div>
+  );
+}
+
+function PromptEditor({ p, onChange, onSave, onCancel }: { p: SavedPrompt; onChange: (p: SavedPrompt) => void; onSave: () => void; onCancel: () => void }) {
+  return (
+    <form
+      className="prompt-edit form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (p.title.trim() && p.text.trim()) onSave();
+      }}
+    >
+      <label className="field">
+        <span>Name on the button</span>
+        <input autoFocus value={p.title} onChange={(e) => onChange({ ...p, title: e.target.value })} placeholder="E.g. Run the tests" />
+      </label>
+      <label className="field">
+        <span>Message</span>
+        <textarea rows={3} value={p.text} onChange={(e) => onChange({ ...p, text: e.target.value })} placeholder="What the agent should do" />
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={p.send} onChange={(e) => onChange({ ...p, send: e.target.checked })} />
+        <span>
+          Send it right away
+          <small>Off: it is put into the prompt and you finish it and press Enter.</small>
+        </span>
+      </label>
+      <div className="form-actions">
+        <button type="button" className="btn ghost" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="submit" className="btn primary" disabled={!p.title.trim() || !p.text.trim()}>
+          Save
+        </button>
+      </div>
+    </form>
+  );
+}
+
+let promptCache: SavedPrompt[] | null = null;
+
+/** The Prompts button: picks a saved message and puts it into one terminal, or into all of them. */
+export function PromptMenu({ onPick, label = 'Prompts', onManage }: { onPick: (p: SavedPrompt) => void; label?: string; onManage: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [list, setList] = useState<SavedPrompt[] | null>(promptCache);
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    void hub.prompts().then((l) => {
+      promptCache = l;
+      setList(l);
+    });
+    const off = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('mousedown', off, true);
+    window.addEventListener('keydown', key, true);
+    return () => {
+      window.removeEventListener('mousedown', off, true);
+      window.removeEventListener('keydown', key, true);
+    };
+  }, [open]);
+  return (
+    <span className="split-wrap" ref={ref}>
+      <button className={`btn small ghost ${open ? 'on' : ''}`} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        {label}
+      </button>
+      {open && (
+        <div className="split-menu prompt-menu" role="menu">
+          {list === null && <div className="split-menu-empty">Loading…</div>}
+          {list?.length === 0 && <div className="split-menu-empty">No saved prompts yet.</div>}
+          {list?.map((p) => (
+            <button
+              key={p.id}
+              role="menuitem"
+              className="split-opt"
+              title={p.text}
+              onClick={() => {
+                setOpen(false);
+                onPick(p);
+              }}
+            >
+              <span className="truncate">{p.title}</span>
+              {!p.send && <small className="pm-hint">inserts</small>}
+            </button>
+          ))}
+          <button
+            role="menuitem"
+            className="split-opt all"
+            onClick={() => {
+              setOpen(false);
+              onManage();
+            }}
+          >
+            Edit prompts…
+          </button>
+        </div>
+      )}
+    </span>
+  );
+}
+
+// ---------- scheduled tasks ----------
+
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function whenText(s: Schedule): string {
+  const w = s.when;
+  if (w.kind === 'daily') return `Every day at ${w.time}`;
+  if (w.kind === 'once') return `Once, ${w.date} at ${w.time}`;
+  const d = [...(w.days ?? [])].sort();
+  const label = d.join(',') === '1,2,3,4,5' ? 'Weekdays' : d.join(',') === '0,6' ? 'Weekends' : d.map((x) => DAYS[x]).join(', ');
+  return `${label} at ${w.time}`;
+}
+
+function blank(agent: AgentKind, cwd: string): Schedule {
+  const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+  return { id: '', name: '', cwd, agent, task: '', worktree: false, enabled: true, when: { kind: 'weekly', time: '08:00', days: [1, 2, 3, 4, 5], date: tomorrow } };
+}
+
+export function SchedulesPanel({ prefs }: { prefs: Prefs }) {
+  const [list, setList] = useState<Schedule[] | null>(null);
+  const [edit, setEdit] = useState<Schedule | null>(null);
+  const [error, setError] = useState('');
+  const [codex] = useCodexState();
+
+  useEffect(() => {
+    void hub.schedules().then(setList);
+    return hub.onSchedules(setList);
+  }, []);
+
+  const act = async (fn: () => Promise<Schedule[]>) => {
+    setError('');
+    try {
+      setList(await fn());
+      return true;
+    } catch (e) {
+      setError(errorText(e));
+      return false;
+    }
+  };
+
+  if (!list) return <p className="set-desc">Loading…</p>;
+  return (
+    <div className="setup">
+      <p className="set-intro">
+        Start an instance with a task at a set time, for example every weekday at 08:00: “Review yesterday’s commits and list problems”. It runs while iAgentHub is open; a time missed by
+        more than an hour waits for the next one.
+      </p>
+      {list.length === 0 && !edit && <p className="set-desc">No scheduled tasks yet.</p>}
+      <div className="prompt-list">
+        {list.map((s) =>
+          edit?.id === s.id ? null : (
+            <div key={s.id} className={`prompt-item ${s.enabled ? '' : 'off'}`}>
+              <div className="prompt-text">
+                <div className="set-title">
+                  <AgentBadge agent={s.agent} /> {s.name}
+                </div>
+                <div className="set-desc">
+                  {whenText(s)} · {folderName(s.cwd)}
+                  {s.worktree ? ' · own working copy' : ''}
+                </div>
+                <div className="set-desc">
+                  {s.enabled && s.nextRun ? `Next: ${dateLabel(s.nextRun)}` : s.enabled ? 'No next time' : 'Paused'}
+                  {s.lastRun && s.lastResult ? ` · Last: ${dateLabel(s.lastRun)}, ${s.lastResult}` : ''}
+                </div>
+              </div>
+              <div className="prompt-actions">
+                <Toggle checked={s.enabled} onChange={(v) => void act(() => hub.saveSchedule({ ...s, enabled: v }))} label="Enabled" />
+                <button className="btn small ghost" onClick={() => void act(() => hub.runSchedule(s.id))} title="Start it now">
+                  Run now
+                </button>
+                <button className="btn small ghost" onClick={() => setEdit({ ...s, when: { ...s.when, days: s.when.days ?? [1, 2, 3, 4, 5], date: s.when.date ?? new Date().toISOString().slice(0, 10) } })}>
+                  Edit
+                </button>
+                <ConfirmButton label="Delete" confirmLabel="Delete?" danger className="small" onConfirm={() => void act(() => hub.deleteSchedule(s.id))} />
+              </div>
+            </div>
+          ),
+        )}
+      </div>
+      {edit && (
+        <ScheduleEditor
+          s={edit}
+          codex={codex}
+          onChange={setEdit}
+          onCancel={() => {
+            setEdit(null);
+            setError('');
+          }}
+          onSave={async () => {
+            if (await act(() => hub.saveSchedule(edit))) setEdit(null);
+          }}
+        />
+      )}
+      {!edit && (
+        <button className="btn small" onClick={() => setEdit(blank(prefs.defaultAgent ?? 'claude', prefs.lastCwd || prefs.projectsRoot || ''))}>
+          Add a scheduled task
+        </button>
+      )}
+      {error && <div className="git-error">{error}</div>}
+    </div>
+  );
+}
+
+function ScheduleEditor({ s, codex, onChange, onSave, onCancel }: { s: Schedule; codex: ReturnType<typeof useCodexState>[0]; onChange: (s: Schedule) => void; onSave: () => void; onCancel: () => void }) {
+  const w = s.when;
+  const setWhen = (patch: Partial<Schedule['when']>) => onChange({ ...s, when: { ...w, ...patch } });
+  return (
+    <form
+      className="prompt-edit form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSave();
+      }}
+    >
+      <div className="field agent-field">
+        <span>Agent</span>
+        <AgentPicker value={s.agent} onChange={(a) => onChange({ ...s, agent: a })} codex={codex} />
+      </div>
+      <label className="field">
+        <span>Task</span>
+        <textarea autoFocus rows={3} value={s.task} onChange={(e) => onChange({ ...s, task: e.target.value })} placeholder="E.g. Review yesterday’s commits in this project and list problems you find." />
+      </label>
+      <label className="field">
+        <span>Project folder</span>
+        <div className="folder-row">
+          <input value={s.cwd} onChange={(e) => onChange({ ...s, cwd: e.target.value })} spellCheck={false} />
+          <button
+            type="button"
+            className="btn"
+            onClick={async () => {
+              const p = await hub.pickFolder(s.cwd || undefined);
+              if (p) onChange({ ...s, cwd: p });
+            }}
+          >
+            Browse…
+          </button>
+        </div>
+      </label>
+      <div className="field">
+        <span>When</span>
+        <div className="when-row">
+          <div className="segmented small">
+            {(
+              [
+                ['daily', 'Every day'],
+                ['weekly', 'On days'],
+                ['once', 'Once'],
+              ] as const
+            ).map(([v, l]) => (
+              <button type="button" key={v} className={w.kind === v ? 'on' : ''} onClick={() => setWhen({ kind: v })}>
+                {l}
+              </button>
+            ))}
+          </div>
+          {w.kind === 'once' && <input type="date" className="mini-input" value={w.date ?? ''} onChange={(e) => setWhen({ date: e.target.value })} />}
+          <input type="time" className="mini-input" value={w.time} onChange={(e) => setWhen({ time: e.target.value })} />
+        </div>
+        {w.kind === 'weekly' && (
+          <div className="chips">
+            {[1, 2, 3, 4, 5, 6, 0].map((d) => {
+              const on = (w.days ?? []).includes(d);
+              return (
+                <button type="button" key={d} className={`chip ${on ? 'on' : ''}`} onClick={() => setWhen({ days: on ? (w.days ?? []).filter((x) => x !== d) : [...(w.days ?? []), d] })}>
+                  {DAYS[d]}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+      <label className="check">
+        <input type="checkbox" checked={s.worktree} onChange={(e) => onChange({ ...s, worktree: e.target.checked })} />
+        <span>
+          Own working copy
+          <small>Works on a new branch (needs Git), so it does not touch what you are working on.</small>
+        </span>
+      </label>
+      <label className="field">
+        <span>Name in the list</span>
+        <input value={s.name} onChange={(e) => onChange({ ...s, name: e.target.value })} placeholder="Leave empty to use the first words of the task" />
+      </label>
+      <div className="form-actions">
+        <button type="button" className="btn ghost" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="submit" className="btn primary" disabled={!s.task.trim() || !s.cwd.trim()}>
+          Save
+        </button>
+      </div>
+    </form>
+  );
+}
+
+// ---------- updates ----------
+
+export function useUpdates(): UpdateState | null {
+  const [u, setU] = useState<UpdateState | null>(null);
+  useEffect(() => {
+    void hub.updates().then(setU);
+    return hub.onUpdate(setU);
+  }, []);
+  return u;
+}
+
+export function UpdatesPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Prefs>) => void }) {
+  const u = useUpdates();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const check = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await hub.updates(true);
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="setup">
+      <Row title="Look for new versions" desc="On start and every six hours, iAgentHub asks GitHub whether there is a newer release. Nothing is installed without you.">
+        <Toggle checked={prefs.checkUpdates !== false} onChange={(v) => onPrefs({ checkUpdates: v })} label="Look for new versions" />
+      </Row>
+      <Row
+        title={u?.available ? `Version ${u.latest} is available` : 'You have the newest version'}
+        desc={
+          u
+            ? `This is version ${u.current}.${u.checkedAt ? ` Checked ${dateLabel(u.checkedAt)}.` : ' Not checked yet.'}${u.latest && !u.available ? ` Newest on GitHub: ${u.latest}.` : ''}`
+            : 'Loading…'
+        }
+      >
+        <button className="btn small ghost" disabled={busy} onClick={() => void check()}>
+          {busy ? 'Checking…' : 'Check now'}
+        </button>
+        {u?.available && <UpdateButton u={u} />}
+      </Row>
+      {u?.available && u.notes && (
+        <>
+          <h4 className="set-sub">What’s new in {u.latest}</h4>
+          <pre className="release-notes">{u.notes}</pre>
+        </>
+      )}
+      {(error || u?.error) && <div className="git-error">{error || u?.error}</div>}
+    </div>
+  );
+}
+
+function UpdateButton({ u }: { u: UpdateState }) {
+  const [err, setErr] = useState('');
+  if (u.downloading !== undefined)
+    return (
+      <span className="update-progress">
+        <span className="us-bar">
+          <i style={{ width: `${u.downloading}%` }} />
+        </span>
+        {u.downloading < 100 ? `${u.downloading}%` : 'Starting the installer…'}
+      </span>
+    );
+  return (
+    <>
+      <button className="btn small primary" title={err || undefined} onClick={() => void hub.updateInstall().catch((e) => setErr(errorText(e)))}>
+        {u.canInstall ? (navigator.platform.startsWith('Win') ? 'Install and restart' : 'Download') : 'Open the release'}
+      </button>
+    </>
+  );
+}
+
+/** A slim bar under the title bar when a new version is out. */
+export function UpdateBanner({ onDetails }: { onDetails: () => void }) {
+  const u = useUpdates();
+  const [hidden, setHidden] = useState('');
+  if (!u?.available || hidden === u.latest) return null;
+  return (
+    <div className="update-bar" role="status">
+      <span>
+        iAgentHub {u.latest} is available. You have {u.current}.
+      </span>
+      <button className="btn small ghost" onClick={onDetails}>
+        What’s new
+      </button>
+      <UpdateButton u={u} />
+      <button className="icon-btn subtle" onClick={() => setHidden(u.latest ?? '')} aria-label="Not now" title="Not now">
+        <svg width="12" height="12" viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+      </button>
+    </div>
+  );
+}

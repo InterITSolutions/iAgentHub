@@ -3,6 +3,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import type { HistoryItem, SearchHit, UsageInfo } from '../shared/types';
 import { PROJECTS_DIR } from './paths';
+import { listCodexHistory, searchCodex } from './codex';
 
 export { PROJECTS_DIR };
 
@@ -213,11 +214,14 @@ export async function listHistory(limit = 80): Promise<HistoryItem[]> {
   );
   for (const f of picked) {
     const r = results.get(f.file);
-    if (r) out.push(r);
+    if (r) out.push({ ...r, agent: 'claude' });
     if (out.length >= limit) break;
   }
-  historyCache = { at: Date.now(), items: out };
-  return out;
+  // Codex conversations join the same list, newest first.
+  const codex = await listCodexHistory(limit).catch(() => [] as HistoryItem[]);
+  const all = [...out, ...codex].sort((a, b) => b.mtime - a.mtime).slice(0, limit + Math.min(codex.length, 40));
+  historyCache = { at: Date.now(), items: all };
+  return all;
 }
 
 // ---------- token use ----------
@@ -366,6 +370,7 @@ export async function searchTranscripts(query: string, limit = 40): Promise<Sear
         if (!matches) continue;
         const info = await readTranscriptInfo(f.file, { tail: 256 * 1024 });
         hits.push({
+          agent: 'claude',
           sessionId: path.basename(f.file, '.jsonl'),
           cwd: cwd || info?.cwd || '',
           title: info?.customTitle || info?.aiTitle || (info?.firstPrompt ? info.firstPrompt.split('\n')[0].slice(0, 90) : undefined),
@@ -377,5 +382,7 @@ export async function searchTranscripts(query: string, limit = 40): Promise<Sear
     }),
   );
   if (gen !== searchGen) return [];
-  return hits.sort((a, b) => b.mtime - a.mtime).slice(0, limit);
+  const codex = await searchCodex(terms, limit, () => gen === searchGen, snippetAround).catch(() => [] as SearchHit[]);
+  if (gen !== searchGen) return [];
+  return [...hits, ...codex].sort((a, b) => b.mtime - a.mtime).slice(0, limit);
 }

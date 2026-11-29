@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { shell } from 'electron';
-import type { GithubState, RemoteInfo, SecretFinding, ToolState } from '../shared/types';
+import type { CodexState, GithubState, RemoteInfo, SecretFinding, ToolState } from '../shared/types';
 import { git, gitState, resetGitCache } from './git';
 
 const isWin = process.platform === 'win32';
@@ -17,7 +17,16 @@ function knownDirs(): string[] {
   if (isWin) {
     const pf = process.env.ProgramFiles ?? 'C:\\Program Files';
     const local = process.env.LOCALAPPDATA ?? path.join(home, 'AppData', 'Local');
-    return [path.join(home, '.local', 'bin'), path.join(pf, 'Git', 'cmd'), path.join(pf, 'GitHub CLI'), path.join(local, 'Microsoft', 'WindowsApps')];
+    const roaming = process.env.APPDATA ?? path.join(home, 'AppData', 'Roaming');
+    return [
+      path.join(home, '.local', 'bin'),
+      path.join(pf, 'Git', 'cmd'),
+      path.join(pf, 'GitHub CLI'),
+      path.join(local, 'Microsoft', 'WindowsApps'),
+      // winget puts command-line tools such as Codex here, npm its global tools in the second one.
+      path.join(local, 'Microsoft', 'WinGet', 'Links'),
+      path.join(roaming, 'npm'),
+    ];
   }
   return [path.join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
 }
@@ -63,12 +72,111 @@ async function hasBrew(): Promise<boolean> {
   return !isWin && !!(await version('brew'));
 }
 
+/** Codex CLI: codex.exe from winget, or codex.cmd from npm (which only runs through the shell). */
+export function codexCommand(): { file: string; shell: boolean } | null {
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    for (const name of isWin ? ['codex.exe', 'codex.cmd'] : ['codex']) {
+      const f = path.join(dir, name);
+      try {
+        // lstat: winget's links are not followed by existsSync.
+        fs.lstatSync(f);
+        return { file: f, shell: isWin && name.endsWith('.cmd') };
+      } catch {
+        /* not here */
+      }
+    }
+  }
+  // winget keeps Codex in its package folder and does not always add a "codex" command; its manifest names the program.
+  if (isWin) {
+    const pkgs = path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Microsoft', 'WinGet', 'Packages');
+    try {
+      for (const d of fs.readdirSync(pkgs)) {
+        if (!/^OpenAI\.Codex_/i.test(d)) continue;
+        const dir = path.join(pkgs, d);
+        let entry = 'codex.exe';
+        try {
+          entry = (JSON.parse(fs.readFileSync(path.join(dir, 'codex-package.json'), 'utf8')) as { entrypoint?: string }).entrypoint || entry;
+        } catch {
+          /* older layout */
+        }
+        const f = path.join(dir, path.basename(entry));
+        if (fs.existsSync(f)) return { file: f, shell: false };
+      }
+    } catch {
+      /* winget never used */
+    }
+  }
+  return null;
+}
+
+function runCodex(args: string[], timeout = 20_000): Promise<{ code: number; out: string }> {
+  const c = codexCommand();
+  if (!c) return Promise.resolve({ code: -1, out: '' });
+  return new Promise((resolve) => {
+    execFile(c.file, args, { windowsHide: true, timeout, shell: c.shell, env: { ...process.env, NO_COLOR: '1' } }, (err, stdout, stderr) => {
+      const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code) : 1) : 0;
+      resolve({ code, out: `${stdout}\n${stderr}`.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim() });
+    });
+  });
+}
+
+/** Whether Codex is installed and signed in. Codex answers this itself; the app does not read its sign-in file. */
+export async function codexState(): Promise<CodexState> {
+  refreshPath();
+  const v = await runCodex(['--version'], 15_000);
+  const canInstall = true;
+  if (v.code !== 0) return { installed: false, canInstall, loggedIn: null };
+  const version = v.out.split('\n')[0].replace(/^codex(-cli)?\s*/i, '').trim();
+  const st = await runCodex(['login', 'status']);
+  const line = st.out.split('\n').map((l) => l.trim()).filter(Boolean).pop();
+  if (st.code === 0) return { installed: true, version, canInstall, loggedIn: true, how: line };
+  return { installed: true, version, canInstall, loggedIn: /not logged in|no credentials|log in/i.test(st.out) || st.code > 0 ? false : null, how: line };
+}
+
+/** Codex sign-in through the browser (ChatGPT account). Codex keeps the sign-in itself. */
+export function codexLogin(log: (l: string) => void): Promise<CodexState> {
+  const c = codexCommand();
+  if (!c) return Promise.reject(new Error('Install Codex first.'));
+  return new Promise((resolve, reject) => {
+    log('> codex login');
+    const p = spawn(c.file, ['login'], { windowsHide: true, shell: c.shell, env: { ...process.env, NO_COLOR: '1' } });
+    let opened = false;
+    let all = '';
+    const onData = (b: Buffer) => {
+      const s = b.toString('utf8').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+      all += s;
+      for (const l of s.split(/\r?\n/)) if (l.trim()) log(l.trim());
+      // Codex opens the browser itself; if it cannot, open the address it prints.
+      const url = /(https:\/\/auth\.openai\.com\/\S+)/.exec(all)?.[1];
+      if (url && !opened) {
+        opened = true;
+        setTimeout(() => {
+          if (p.exitCode === null) void shell.openExternal(url);
+        }, 2500);
+      }
+    };
+    p.stdout.on('data', onData);
+    p.stderr.on('data', onData);
+    p.on('error', reject);
+    const timer = setTimeout(() => p.kill(), 10 * 60_000);
+    p.on('close', async (code) => {
+      clearTimeout(timer);
+      const st = await codexState();
+      if (code !== 0 && !st.loggedIn) return reject(new Error('Codex sign-in did not finish. Try again.'));
+      resolve(st);
+    });
+  });
+}
+
 export async function tools(): Promise<ToolState[]> {
   refreshPath();
-  const [claude, gitV, gh, winget, brew] = await Promise.all([version('claude'), version('git'), version('gh'), hasWinget(), hasBrew()]);
+  const [claude, gitV, gh, winget, brew, codex] = await Promise.all([version('claude'), version('git'), version('gh'), hasWinget(), hasBrew(), runCodex(['--version'], 15_000)]);
   const pkg = winget || brew;
+  const codexV = codex.code === 0 ? codex.out.split('\n')[0].trim() : undefined;
   return [
     { key: 'claude', label: 'Claude Code', why: 'Runs every instance. Without it nothing works.', installed: !!claude, version: claude, canInstall: true },
+    { key: 'codex', label: 'Codex CLI', why: 'Optional: run OpenAI Codex in an instance instead of Claude. Sign in with your ChatGPT account.', installed: !!codexV, version: codexV, canInstall: true, optional: true },
     { key: 'git', label: 'Git', why: 'Saves versions of your projects (commits) and shows what changed.', installed: !!gitV, version: gitV, canInstall: pkg },
     { key: 'gh', label: 'GitHub CLI', why: 'Connects your GitHub account, so projects can be published privately or publicly and pushed.', installed: !!gh, version: gh, canInstall: pkg },
   ];
@@ -98,6 +206,13 @@ export async function installTool(key: string, log: (l: string) => void): Promis
   if (key === 'claude') {
     if (isWin) await stream('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://claude.ai/install.ps1 | iex'], log);
     else await stream('/bin/bash', ['-c', 'curl -fsSL https://claude.ai/install.sh | bash'], log);
+  } else if (key === 'codex') {
+    if (isWin && (await hasWinget()))
+      await stream('winget', ['install', '--id', 'OpenAI.Codex', '-e', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements'], log);
+    else if (!isWin && (await hasBrew())) await stream('brew', ['install', 'codex'], log);
+    else if (await version(isWin ? 'npm.cmd' : 'npm')) await stream(isWin ? 'npm.cmd' : 'npm', ['install', '-g', '@openai/codex'], log);
+    else throw new Error(isWin ? 'winget is missing. Install "App Installer" from the Microsoft Store, then try again.' : 'Homebrew is missing. Install it from brew.sh, then try again.');
+    refreshPath();
   } else if (winIds[key]) {
     if (isWin) {
       if (!(await hasWinget())) throw new Error('winget is missing. Install "App Installer" from the Microsoft Store, then try again.');

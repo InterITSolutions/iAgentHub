@@ -50,7 +50,7 @@ const LABELS: Record<SessionStatus, string> = {
 };
 
 export function statusLabel(s: HubSession): string {
-  if (s.status === 'ended' && s.managed && s.alive) return 'Claude exited';
+  if (s.status === 'ended' && s.managed && s.alive) return `${s.agent === 'codex' ? 'Codex' : 'Claude'} exited`;
   return LABELS[s.status];
 }
 
@@ -68,7 +68,7 @@ export function statusLine(s: HubSession): string {
     case 'error':
       return s.waitingReason || 'Stopped because of an error';
     case 'ended':
-      return s.managed && s.alive ? 'Claude exited, the terminal is still open' : 'Closed';
+      return s.managed && s.alive ? `${s.agent === 'codex' ? 'Codex' : 'Claude'} exited, the terminal is still open` : 'Closed';
   }
 }
 

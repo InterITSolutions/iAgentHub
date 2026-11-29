@@ -5,20 +5,27 @@ import { CHANGELOG } from './changelog';
 import { Modal } from './Modals';
 import { AccessPanel } from './Access';
 import { GooglePanel } from './Google';
+import { AgentsPanel } from './Agents';
+import { PromptsPanel, SchedulesPanel, TelegramPanel, UpdatesPanel } from './Extras';
 import { SetupPanel } from './Setup';
 import { ConfirmButton, Toggle } from './ui';
 import { dateLabel, formatBytes } from './util';
 
-type Section = 'storage' | 'setup' | 'access' | 'google' | 'projects' | 'status' | 'terminal' | 'about';
+type Section = 'storage' | 'agents' | 'telegram' | 'prompts' | 'schedules' | 'updates' | 'setup' | 'access' | 'google' | 'projects' | 'status' | 'terminal' | 'about';
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: 'storage', label: 'Where data is stored' },
+  { id: 'agents', label: 'Claude and Codex' },
+  { id: 'telegram', label: 'Telegram' },
+  { id: 'prompts', label: 'Saved prompts' },
+  { id: 'schedules', label: 'Scheduled tasks' },
   { id: 'setup', label: 'Setup and GitHub' },
   { id: 'access', label: 'Server access' },
   { id: 'google', label: 'Google' },
   { id: 'projects', label: 'Projects' },
   { id: 'status', label: 'Live status' },
   { id: 'terminal', label: 'Terminal and alerts' },
+  { id: 'updates', label: 'Updates' },
   { id: 'about', label: 'About' },
 ];
 
@@ -420,6 +427,11 @@ export function SettingsModal({
         <div className="set-body">
           {section === 'storage' && <StorageSection />}
           {section === 'setup' && <SetupPanel onOpenSection={(s) => setSection(s as Section)} />}
+          {section === 'agents' && <AgentsPanel prefs={prefs} onPrefs={onPrefs} />}
+          {section === 'telegram' && <TelegramPanel />}
+          {section === 'prompts' && <PromptsPanel />}
+          {section === 'schedules' && <SchedulesPanel prefs={prefs} />}
+          {section === 'updates' && <UpdatesPanel prefs={prefs} onPrefs={onPrefs} />}
           {section === 'access' && <AccessPanel />}
           {section === 'google' && <GooglePanel />}
           {section === 'projects' && <ProjectsSection prefs={prefs} onPrefs={onPrefs} />}

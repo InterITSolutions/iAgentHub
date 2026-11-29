@@ -1,0 +1,450 @@
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import type { AgentKind, GitState, HubSession, ProjectInfo } from '../shared/types';
+import { AgentBadge, AgentPicker, AGENT_LABEL, useCodexState } from './Agents';
+import { errorText, hub, isMac } from './api';
+import { Modal } from './Modals';
+import { displayName, folderName, statusLine } from './util';
+
+export const MAX_PANES = 8;
+export type GridMode = 'grid' | 'columns' | 'rows';
+
+const HEAD = 30;
+
+/**
+ * Where each of n terminals goes. "grid" fills rows of up to 4 (2 → side by side, 4 → 2×2, 6 → 3×2);
+ * a shorter last row stretches its terminals across the full width.
+ */
+export function gridBoxes(n: number, mode: GridMode): { cell: CSSProperties; head: CSSProperties; term: CSSProperties }[] {
+  let cols = n;
+  if (mode === 'rows') cols = 1;
+  else if (mode === 'grid') cols = n <= 3 ? n : n === 4 ? 2 : n <= 6 ? 3 : 4;
+  const rows = Math.ceil(n / cols);
+  const out: { cell: CSSProperties; head: CSSProperties; term: CSSProperties }[] = [];
+  for (let i = 0; i < n; i++) {
+    const r = Math.floor(i / cols);
+    const inRow = r === rows - 1 ? n - r * cols : cols;
+    const c = i - r * cols;
+    const left = (c / inRow) * 100;
+    const width = 100 / inRow;
+    const top = (r / rows) * 100;
+    const height = 100 / rows;
+    const pct = (v: number) => `${v}%`;
+    out.push({
+      cell: { left: pct(left), width: pct(width), top: pct(top), height: pct(height) },
+      head: { left: pct(left), width: pct(width), top: pct(top), height: HEAD },
+      term: { left: pct(left), width: pct(width), top: `calc(${pct(top)} + ${HEAD}px)`, height: `calc(${pct(height)} - ${HEAD}px)`, right: 'auto', bottom: 'auto' },
+    });
+  }
+  return out;
+}
+
+/** The bar on top of each terminal in the grid. */
+export function CellHead({
+  s,
+  style,
+  focused,
+  onFocus,
+  onMaximize,
+  onRemove,
+  onContinue,
+}: {
+  s: HubSession;
+  style: CSSProperties;
+  focused: boolean;
+  onFocus: () => void;
+  onMaximize: () => void;
+  onRemove: () => void;
+  onContinue: () => void;
+}) {
+  return (
+    <div className={`cell-head s-${s.status} ${focused ? 'focused' : ''}`} style={style} onMouseDown={onFocus}>
+      <span className="signal-dot" />
+      <AgentBadge agent={s.agent} compact />
+      <span className="cell-title truncate" title={`${displayName(s)}\n${s.worktreePath || s.cwd}`}>
+        {displayName(s)}
+      </span>
+      <span className="cell-status truncate" title={statusLine(s)}>
+        {statusLine(s)}
+      </span>
+      {!s.alive && (
+        <button className="btn small primary cell-continue" onClick={onContinue}>
+          Continue
+        </button>
+      )}
+      <button className="icon-btn subtle" onClick={onMaximize} title="Show only this one" aria-label="Show only this one">
+        <svg width="13" height="13" viewBox="0 0 14 14"><path d="M2.5 5.5v-3h3M8.5 2.5h3v3M11.5 8.5v3h-3M5.5 11.5h-3v-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </button>
+      <button className="icon-btn subtle" onClick={onRemove} title="Take it out of this view (it keeps running)" aria-label="Take out of view">
+        <svg width="12" height="12" viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+      </button>
+    </div>
+  );
+}
+
+/** Above the grid: layout, a message for every terminal in it, back to one. */
+export function GridBar({
+  panes,
+  mode,
+  onMode,
+  onSendAll,
+  onSingle,
+  onReview,
+  promptMenu,
+}: {
+  panes: HubSession[];
+  mode: GridMode;
+  onMode: (m: GridMode) => void;
+  onSendAll: (text: string) => void;
+  onSingle: () => void;
+  onReview: () => void;
+  /** Saved prompts for all of them (the PromptMenu, made by the caller). */
+  promptMenu: ReactNode;
+}) {
+  const [text, setText] = useState('');
+  const alive = panes.filter((p) => p.alive).length;
+  const working = panes.filter((p) => p.status === 'working').length;
+  const waiting = panes.filter((p) => p.status === 'waiting' || p.status === 'error').length;
+  const send = () => {
+    const t = text.trim();
+    if (!t || !alive) return;
+    onSendAll(t);
+    setText('');
+  };
+  return (
+    <div className="grid-bar">
+      <span className="grid-count">
+        {panes.length} side by side
+        {working > 0 && <span className="gb-working"> · {working} working</span>}
+        {waiting > 0 && <span className="gb-waiting"> · {waiting} need you</span>}
+      </span>
+      <div className="segmented small" role="radiogroup" aria-label="Layout">
+        {(
+          [
+            ['grid', 'Grid'],
+            ['columns', 'Columns'],
+            ['rows', 'Rows'],
+          ] as const
+        ).map(([v, l]) => (
+          <button key={v} role="radio" aria-checked={mode === v} className={mode === v ? 'on' : ''} onClick={() => onMode(v)}>
+            {l}
+          </button>
+        ))}
+      </div>
+      <form
+        className="send-all"
+        onSubmit={(e) => {
+          e.preventDefault();
+          send();
+        }}
+      >
+        <input
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder={alive ? `Message to all ${alive} running here, e.g. "Commit your work"` : 'None of these is running'}
+          disabled={!alive}
+          spellCheck={false}
+        />
+        <button className="btn small" type="submit" disabled={!text.trim() || !alive}>
+          Send to all
+        </button>
+      </form>
+      {promptMenu}
+      <button className="btn small ghost" onClick={onReview} title="See each one's branch, merge the finished ones, ask one to review the others">
+        Review and merge
+      </button>
+      <button className="btn small ghost" onClick={onSingle} title={`${isMac ? '⌘' : 'Ctrl'}+Shift+D`}>
+        One terminal
+      </button>
+    </div>
+  );
+}
+
+/** Picks terminals to add next to the current one. */
+export function ViewMenu({
+  options,
+  full,
+  onAdd,
+  onAddAll,
+  onClose,
+}: {
+  options: HubSession[];
+  full: boolean;
+  onAdd: (id: string) => void;
+  onAddAll: () => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const off = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest('.split-menu')) onClose();
+    };
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('mousedown', off, true);
+    window.addEventListener('keydown', key, true);
+    return () => {
+      window.removeEventListener('mousedown', off, true);
+      window.removeEventListener('keydown', key, true);
+    };
+  }, [onClose]);
+  return (
+    <div className="split-menu" role="menu">
+      <div className="split-menu-title">Show next to it</div>
+      {options.length === 0 && <div className="split-menu-empty">Start another instance first (New instance or Team), then pick it here.</div>}
+      {full && <div className="split-menu-empty">{MAX_PANES} is the most that fit. Take one out first.</div>}
+      {!full &&
+        options.map((o) => (
+          <button key={o.id} role="menuitem" className={`split-opt s-${o.status}`} onClick={() => onAdd(o.id)}>
+            <i />
+            <AgentBadge agent={o.agent} compact />
+            <span className="truncate">{displayName(o)}</span>
+          </button>
+        ))}
+      {!full && options.length > 1 && (
+        <button role="menuitem" className="split-opt all" onClick={onAddAll}>
+          Show all running ({Math.min(MAX_PANES, options.length + 1)})
+        </button>
+      )}
+    </div>
+  );
+}
+
+interface Member {
+  key: number;
+  agent: AgentKind;
+  task: string;
+}
+
+let memberKey = 1;
+
+/** Starts several instances on one project at once, each with its own task, and shows them side by side. */
+export function TeamModal({
+  initialCwd,
+  onClose,
+  onStart,
+}: {
+  initialCwd?: string;
+  onClose: () => void;
+  onStart: (o: { cwd: string; name?: string; worktree: boolean; members: { agent: AgentKind; task: string; name?: string }[] }) => Promise<void>;
+}) {
+  /** Different tasks, or one task done by Claude and by Codex to compare. */
+  const [mode, setMode] = useState<'tasks' | 'compare'>('tasks');
+  const [same, setSame] = useState('');
+  const [rivals, setRivals] = useState<AgentKind[]>(['claude', 'codex']);
+  const [cwd, setCwd] = useState(initialCwd ?? '');
+  const [name, setName] = useState('');
+  const [projects, setProjects] = useState<ProjectInfo[] | null>(null);
+  const [git, setGit] = useState<GitState | null>(null);
+  const [worktree, setWorktree] = useState(true);
+  const [codex] = useCodexState();
+  const [members, setMembers] = useState<Member[]>([
+    { key: memberKey++, agent: 'claude', task: '' },
+    { key: memberKey++, agent: 'claude', task: '' },
+  ]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const firstRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    void hub.info().then((i) => setCwd((c) => c || i.lastCwd || i.projectsRoot || i.home));
+    void hub.projects().then(setProjects);
+    void hub.prefs().then((p) => {
+      const a = p.defaultAgent ?? 'claude';
+      setMembers((m) => m.map((x) => ({ ...x, agent: a })));
+    });
+    firstRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    setGit(null);
+    if (!cwd.trim()) return;
+    const t = setTimeout(() => void hub.git(cwd.trim()).then(setGit).catch(() => setGit(null)), 250);
+    return () => clearTimeout(t);
+  }, [cwd]);
+
+  const recent = useMemo(() => (projects ?? []).slice(0, 12), [projects]);
+  const set = (key: number, patch: Partial<Member>) => setMembers((m) => m.map((x) => (x.key === key ? { ...x, ...patch } : x)));
+  const compare = mode === 'compare';
+  const ready: { agent: AgentKind; task: string; name?: string }[] = compare
+    ? same.trim()
+      ? rivals.map((a, i) => ({ agent: a, task: same.trim(), name: `${name.trim() || 'Compare'} · ${AGENT_LABEL[a]}${rivals.filter((x) => x === a).length > 1 ? ` ${rivals.slice(0, i + 1).filter((x) => x === a).length}` : ''}` }))
+      : []
+    : members.filter((m) => m.task.trim()).map((m) => ({ agent: m.agent, task: m.task.trim() }));
+  const codexMissing = ready.some((m) => m.agent === 'codex') && codex && !codex.installed;
+
+  const start = async () => {
+    if (busy || !cwd.trim() || !ready.length) return;
+    if (codexMissing) {
+      setError('Codex is not installed yet. Install it in Settings → Claude and Codex, or pick Claude for those tasks.');
+      return;
+    }
+    if (compare && !git?.isRepo) {
+      setError('Comparing needs Git in this project, so each one works on its own copy and you keep the better one. Turn on Git in New instance, or pick another project.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await onStart({ cwd: cwd.trim(), name: name.trim() || undefined, worktree: compare || (worktree && !!git?.isRepo), members: ready });
+    } catch (e) {
+      setError(errorText(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title="Start a team" onClose={onClose} wide className="team-modal">
+      <form
+        className="form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void start();
+        }}
+      >
+        <div className="team-mode">
+          <div className="segmented" role="radiogroup" aria-label="Kind of team">
+            <button type="button" role="radio" aria-checked={!compare} className={!compare ? 'on' : ''} onClick={() => setMode('tasks')}>
+              Different tasks
+            </button>
+            <button type="button" role="radio" aria-checked={compare} className={compare ? 'on' : ''} onClick={() => setMode('compare')}>
+              One task, compare
+            </button>
+          </div>
+          <p className="set-desc">
+            {compare
+              ? 'The same task goes to Claude and Codex, each in its own copy of the project. They work side by side; you look at both results and merge the better one.'
+              : 'Several instances work on the same project at once, each on its own task. They open side by side, so you can follow all of them and send them one message together.'}
+          </p>
+        </div>
+        <label className="field">
+          <span>Project folder</span>
+          <div className="folder-row">
+            <input value={cwd} onChange={(e) => setCwd(e.target.value)} spellCheck={false} />
+            <button
+              type="button"
+              className="btn"
+              onClick={async () => {
+                const p = await hub.pickFolder(cwd || undefined);
+                if (p) setCwd(p);
+              }}
+            >
+              Browse…
+            </button>
+          </div>
+          {recent.length > 0 && (
+            <div className="chips">
+              {recent.map((p) => (
+                <button type="button" key={p.path} className={`chip ${cwd.toLowerCase() === p.path.toLowerCase() ? 'on' : ''}`} onClick={() => setCwd(p.path)} title={p.path}>
+                  {p.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </label>
+
+        {compare && (
+          <div className="field">
+            <span>Task for all of them</span>
+            <textarea
+              autoFocus
+              rows={3}
+              value={same}
+              placeholder="E.g. Make the search on the products page faster"
+              onChange={(e) => setSame(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  void start();
+                }
+              }}
+            />
+            <div className="rivals">
+              {rivals.map((a, i) => (
+                <span key={i} className="rival">
+                  <AgentPicker value={a} onChange={(v) => setRivals((r) => r.map((x, j) => (j === i ? v : x)))} codex={codex} />
+                  {rivals.length > 2 && (
+                    <button type="button" className="icon-btn subtle" aria-label="Remove" onClick={() => setRivals((r) => r.filter((_, j) => j !== i))}>
+                      <svg width="12" height="12" viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+                    </button>
+                  )}
+                </span>
+              ))}
+              {rivals.length < 4 && (
+                <button type="button" className="btn small ghost" onClick={() => setRivals((r) => [...r, r[r.length - 1] === 'claude' ? 'codex' : 'claude'])}>
+                  Add one more
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        {!compare && (
+        <div className="field">
+          <span>Tasks, one per instance</span>
+          <div className="members">
+            {members.map((m, i) => (
+              <div key={m.key} className="member">
+                <span className="member-n">{i + 1}</span>
+                <AgentPicker value={m.agent} onChange={(a) => set(m.key, { agent: a })} codex={codex} />
+                <textarea
+                  ref={i === 0 ? firstRef : undefined}
+                  rows={2}
+                  value={m.task}
+                  placeholder={i === 0 ? 'E.g. Write tests for the login page' : i === 1 ? 'E.g. Review the API for security problems' : 'Another task'}
+                  onChange={(e) => set(m.key, { task: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                      e.preventDefault();
+                      void start();
+                    }
+                  }}
+                />
+                {members.length > 1 && (
+                  <button type="button" className="icon-btn subtle" aria-label={`Remove task ${i + 1}`} onClick={() => setMembers((x) => x.filter((y) => y.key !== m.key))}>
+                    <svg width="12" height="12" viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          {members.length < MAX_PANES && (
+            <button type="button" className="btn small ghost add-member" onClick={() => setMembers((x) => [...x, { key: memberKey++, agent: x[x.length - 1]?.agent ?? 'claude', task: '' }])}>
+              Add a task
+            </button>
+          )}
+        </div>
+        )}
+
+        {!compare && (
+        <div className="option">
+          <label className={`check ${git?.isRepo ? '' : 'disabled'}`}>
+            <input type="checkbox" checked={worktree && !!git?.isRepo} disabled={!git?.isRepo} onChange={(e) => setWorktree(e.target.checked)} />
+            <span>
+              A separate working copy for each
+              <small>
+                {git?.isRepo
+                  ? 'Each one works on its own branch, so they don’t change the same files at the same time. You merge the branches when they are done.'
+                  : 'Needs Git in this project. Without it they all change the same files; give them tasks in different parts of the project.'}
+              </small>
+            </span>
+          </label>
+        </div>
+        )}
+        {compare && git && !git.isRepo && <div className="warn">Comparing needs Git in this project, so each one gets its own copy. Pick a project with Git, or turn Git on in New instance.</div>}
+        <label className="field">
+          <span>Team name</span>
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder={`Optional. E.g. "${folderName(cwd || 'Login')}" names them ${folderName(cwd || 'Login')} 1, ${folderName(cwd || 'Login')} 2…; empty names each one after its task`} />
+        </label>
+        {error && <p className="form-error">{error}</p>}
+        <div className="form-actions">
+          <span className="hint">
+            {ready.length === 0 ? 'Write at least one task' : `${ready.length} ${ready.length === 1 ? 'instance' : 'instances'}: ${ready.map((m) => AGENT_LABEL[m.agent]).join(', ')}`}
+          </span>
+          <button type="button" className="btn ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn primary" disabled={!cwd.trim() || !ready.length || busy}>
+            {busy ? 'Starting…' : `Start ${ready.length || ''} side by side`.replace('  ', ' ')}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

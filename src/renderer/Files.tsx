@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type * as Monaco from 'monaco-editor';
-import type { FileContent, GitState, HubSession } from '../shared/types';
+import type { FileContent, GitState, HubSession, MediaFile } from '../shared/types';
+import { MediaStrip, mediaKind, mediaUrl } from './Media';
 import { errorText, hub, isMac } from './api';
 import { timeAgo } from './util';
 
@@ -31,8 +32,15 @@ function relDir(p: string, root: string) {
 
 function FileRow({ path, root, badge, badgeKind, meta, active, disabled, onOpen }: { path: string; root: string; badge: string; badgeKind: string; meta?: string; active: boolean; disabled?: boolean; onOpen: () => void }) {
   const dir = relDir(path, root);
+  const kind = mediaKind(path);
   return (
     <button className={`file-row ${active ? 'on' : ''}`} onClick={onOpen} disabled={disabled} title={path}>
+      {kind === 'image' && !disabled && <img className="file-thumb" src={mediaUrl(path)} alt="" loading="lazy" draggable={false} />}
+      {kind && kind !== 'image' && (
+        <span className="file-thumb glyph" aria-hidden="true">
+          {kind === 'video' ? <svg width="9" height="9" viewBox="0 0 10 10"><path d="M2 1l7 4-7 4z" fill="currentColor" /></svg> : '♪'}
+        </span>
+      )}
       <span className="file-main">
         <span className="file-name truncate">{baseName(path)}</span>
         {dir && <span className="file-dir truncate">{dir}</span>}
@@ -46,6 +54,23 @@ function FileRow({ path, root, badge, badgeKind, meta, active, disabled, onOpen 
 export function FilesPanel({ s, folder, openPath, onOpen, onClose }: { s: HubSession; folder: string; openPath: string | null; onOpen: (p: string) => void; onClose: () => void }) {
   const [git, setGit] = useState<GitState | null>(null);
   const [err, setErr] = useState('');
+  const [media, setMedia] = useState<MediaFile[]>([]);
+
+  // Images, videos and sounds made since shortly before this instance started, also by scripts the agent ran.
+  const since = s.createdAt - 10 * 60_000;
+  const loadMedia = useCallback(async () => {
+    try {
+      setMedia(await hub.recentMedia(folder, since));
+    } catch {
+      /* the folder may be gone */
+    }
+  }, [folder, since]);
+
+  useEffect(() => {
+    void loadMedia();
+    const t = setInterval(() => void loadMedia(), 6000);
+    return () => clearInterval(t);
+  }, [loadMedia]);
 
   const load = useCallback(async () => {
     try {
@@ -64,8 +89,12 @@ export function FilesPanel({ s, folder, openPath, onOpen, onClose }: { s: HubSes
   // Claude's changes usually show up in git a moment later.
   const changedKey = s.changedFiles?.[0]?.at;
   useEffect(() => {
-    if (changedKey) void load();
-  }, [changedKey, load]);
+    if (changedKey) {
+      void load();
+      void loadMedia();
+    }
+  }, [changedKey, load, loadMedia]);
+  const agent = s.agent === 'codex' ? 'Codex' : 'Claude';
 
   const changed = s.changedFiles ?? [];
   const root = git?.root ?? folder;
@@ -78,11 +107,19 @@ export function FilesPanel({ s, folder, openPath, onOpen, onClose }: { s: HubSes
         </button>
       </div>
       <div className="files-scroll">
+        {media.length > 0 && (
+          <section>
+            <h4>
+              Images and videos <span className="count">{media.length}</span>
+            </h4>
+            <MediaStrip files={media} openPath={openPath} onOpen={onOpen} />
+          </section>
+        )}
         <section>
           <h4>
-            Changed by Claude <span className="count">{changed.length || ''}</span>
+            Changed by {agent} <span className="count">{changed.length || ''}</span>
           </h4>
-          {changed.length === 0 && <p className="files-empty">Files Claude creates or edits in this instance appear here.</p>}
+          {changed.length === 0 && <p className="files-empty">Files {agent} creates or edits in this instance appear here.</p>}
           {changed.map((f) => (
             <FileRow
               key={f.path}
