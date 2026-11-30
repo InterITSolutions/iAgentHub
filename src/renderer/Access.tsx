@@ -277,8 +277,8 @@ const CHOICES: { id: AccessChoice; label: string }[] = [
   { id: '8h', label: '8 hours' },
 ];
 
-/** Shown over everything when an instance asks to use a server. */
-export function AccessPrompt({ req, more, onDone }: { req: AccessRequest; more: number; onDone: (s: AccessState) => void }) {
+/** Shown over everything when an instance asks to use a server. Later hides it; the request keeps waiting behind a button in the header. */
+export function AccessPrompt({ req, more, onDone, onLater }: { req: AccessRequest; more: number; onDone: (s: AccessState) => void; onLater?: () => void }) {
   const [busy, setBusy] = useState(false);
   const decide = async (c: AccessChoice) => {
     setBusy(true);
@@ -289,7 +289,7 @@ export function AccessPrompt({ req, more, onDone }: { req: AccessRequest; more: 
     }
   };
   return (
-    <Modal title="Claude asks to use a server" onClose={() => void decide('deny')} className="access-prompt">
+    <Modal title="Claude asks to use a server" onClose={() => (onLater ? onLater() : void decide('deny'))} className="access-prompt">
       <div className="ap-body">
         <p className="ap-who">
           <b>{req.instance}</b> wants to {req.kind === 'ssh' ? 'run a command over SSH on' : 'call the web API of'}
@@ -305,11 +305,17 @@ export function AccessPrompt({ req, more, onDone }: { req: AccessRequest; more: 
           access.
         </p>
         {more > 0 && <p className="set-desc">{more === 1 ? 'One more request is waiting.' : `${more} more requests are waiting.`}</p>}
+        {onLater && <p className="set-desc">Later keeps Claude waiting: answer it any time with Approval waiting at the top.</p>}
       </div>
       <div className="ap-actions">
         <button className="btn danger" disabled={busy} onClick={() => void decide('deny')}>
           Don't allow
         </button>
+        {onLater && (
+          <button className="btn ghost" disabled={busy} onClick={onLater}>
+            Later
+          </button>
+        )}
         <span className="ap-allow">Allow:</span>
         {CHOICES.map((c) => (
           <button key={c.id} className={`btn ${c.id === 'once' ? 'primary' : ''}`} disabled={busy} onClick={() => void decide(c.id)}>

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.3 (30 Nov 2026)
+
+- Server access: Later puts a request aside without saying no; Approval waiting stays at the top until you answer it
+- Server access: closing the request window with Esc or the cross no longer says no, it keeps the request waiting
+
 ## 1.3.2 (30 Nov 2026)
 
 - Devices: a project that is not on this computer yet can be created here in one click, or all of them at once, or got from Git with the same address as on the other computer; its conversations then come in

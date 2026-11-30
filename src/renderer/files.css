@@ -112,10 +112,13 @@
 .access-note { margin-top: 4px; }
 .access-chip { color: var(--waiting); border-color: rgba(244, 183, 64, 0.4); }
 .access-chip .pill-time { margin-left: 6px; color: var(--text-3); }
+.approval-chip i { animation: approval-pulse 1.4s ease-in-out infinite; }
+@keyframes approval-pulse { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .approval-chip i { animation: none; } }
 
 /* The approval asks over everything else */
 .scrim:has(.access-prompt) { z-index: 50; }
-.access-prompt { width: min(600px, calc(100vw - 48px)); border-color: rgba(244, 183, 64, 0.45); }
+.access-prompt { width: min(680px, calc(100vw - 48px)); border-color: rgba(244, 183, 64, 0.45); }
 .ap-body { padding: 4px 20px 0; }
 .ap-who { margin: 0 0 8px; font-size: 13px; color: var(--text-2); }
 .ap-who b { color: var(--text); font-weight: 600; }

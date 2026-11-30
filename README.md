@@ -79,7 +79,7 @@ How it stays safe:
 1. Settings → **Server access**. Install what is missing: Remote Desktop Manager, PowerShell 7, the Remote Desktop Manager module and the SSH module. Open Remote Desktop Manager once after installing it.
 2. Tick the servers Claude may ask for. Servers that are not ticked are refused without asking you.
 3. Under **Who may use servers**, choose Claude Code, Codex or both. Claude Code only is the default. The choice applies to instances started after it.
-4. When an instance needs a server, a window asks you. Allow it for one command or for a set time, or say no.
+4. When an instance needs a server, a window asks you. Allow it for one command or for a set time, or say no. **Later** puts it aside: **Approval waiting** stays at the top of the window until you answer, and the instance keeps waiting.
 
 How it stays safe:
 

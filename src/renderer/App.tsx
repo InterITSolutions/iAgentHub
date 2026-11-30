@@ -403,6 +403,10 @@ export function App() {
   const [openFiles, setOpenFiles] = useState<Record<string, string>>({});
   const [settingsSection, setSettingsSection] = useState<string | undefined>();
   const [accessState, setAccessState] = useAccess();
+  // Requests the user put off with Later. A new request opens the window again.
+  const [laterIds, setLaterIds] = useState<string[]>([]);
+  const pendingAccess = accessState?.pending ?? [];
+  const accessOpen = pendingAccess.some((p) => !laterIds.includes(p.id));
   const [, setTick] = useState(0);
   const sizeRef = useRef({ cols: 120, rows: 34 });
   const restoreChecked = useRef(false);
@@ -718,6 +722,16 @@ export function App() {
             <button className="count waiting" onClick={jumpToAttention} title="Go to the instance that needs you">
               <i />
               Needs you: {attention.length}
+            </button>
+          )}
+          {!accessOpen && pendingAccess.length > 0 && (
+            <button
+              className="count waiting approval-chip"
+              onClick={() => setLaterIds([])}
+              title={`${pendingAccess[0].instance} is waiting for your OK to use ${pendingAccess[0].entryName}. Click to answer.`}
+            >
+              <i />
+              {pendingAccess.length === 1 ? 'Approval waiting' : `Approvals waiting: ${pendingAccess.length}`}
             </button>
           )}
         </div>
@@ -1041,8 +1055,14 @@ export function App() {
           }}
         />
       )}
-      {accessState && accessState.pending.length > 0 && (
-        <AccessPrompt key={accessState.pending[0].id} req={accessState.pending[0]} more={accessState.pending.length - 1} onDone={setAccessState} />
+      {accessOpen && (
+        <AccessPrompt
+          key={pendingAccess[0].id}
+          req={pendingAccess[0]}
+          more={pendingAccess.length - 1}
+          onDone={setAccessState}
+          onLater={() => setLaterIds(pendingAccess.map((p) => p.id))}
+        />
       )}
       {modal === 'git' && gitFolder && (
         <GitModal

@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.3.3',
+    date: '30 Nov 2026',
+    items: [
+      'Server access: Later puts a request aside without saying no; Approval waiting stays at the top until you answer it',
+      'Server access: closing the request window with Esc or the cross no longer says no, it keeps the request waiting',
+    ],
+  },
+  {
     version: '1.3.2',
     date: '30 Nov 2026',
     items: [
