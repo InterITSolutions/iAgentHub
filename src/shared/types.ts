@@ -89,7 +89,20 @@ export interface DevicesState {
   found: { id: string; name: string; address: string; pairing: boolean }[];
   options: SyncOptions;
   /** Folders of conversations from another computer that were not found here. */
-  pending: { peerId: string; peerName: string; cwd: string; count: number }[];
+  pending: {
+    peerId: string;
+    peerName: string;
+    cwd: string;
+    /** Conversations and other items waiting for it. */
+    count: number;
+    claude: number;
+    codex: number;
+    /** Its folder name, and where Create here / Get from Git puts it. */
+    name: string;
+    target: string;
+    /** Git address of the project on the other computer, to get it from. */
+    git?: string;
+  }[];
   /** Folder chosen here for a folder of another computer. */
   mappings: { peerId: string; peerName: string; remote: string; local: string }[];
   /** The pairing keys are encrypted by the operating system. */
@@ -625,6 +638,12 @@ export interface HubApi {
   devicesSyncNow(): Promise<DevicesState>;
   devicesAddresses(id: string, list: string[]): Promise<DevicesState>;
   devicesMapFolder(peerId: string, remote: string, local: string | null): Promise<DevicesState>;
+  /** Makes the project folder here (same name, under the projects folder) for conversations from another computer. */
+  devicesCreateFolder(peerId: string, remote: string): Promise<DevicesState>;
+  /** The same, for every project that is not here yet. */
+  devicesCreateAll(): Promise<DevicesState>;
+  /** Gets the project with Git into a new folder here. */
+  devicesCloneFolder(peerId: string, remote: string): Promise<DevicesState>;
   /** Closes the conversation on the other computer where it is open, and brings it here. */
   takeOver(agent: AgentKind, id: string): Promise<void>;
   /** Name of the other computer where this conversation is open now. */

@@ -200,29 +200,67 @@ export function DevicesPanel() {
 
       {st.pending.length > 0 && (
         <>
-          <h3 className="setup-h">Folders not found on this computer</h3>
-          <p className="set-desc">Conversations from these folders wait until you choose the same project here.</p>
+          <h3 className="setup-h">Projects not found on this computer</h3>
+          <p className="set-desc">
+            Their conversations wait until the project has a folder here. Use the folder it already has (also under another name), create a new one, or get the project from
+            Git. Only the conversations come over: to work on the project here, it also needs its files, from Git or copied over.
+          </p>
+          {st.pending.length > 1 && (
+            <div className="dev-actions">
+              <ConfirmButton
+                label={`Create all ${st.pending.length} here`}
+                confirmLabel={`Create ${st.pending.length} folders?`}
+                className="small"
+                onConfirm={() => void act('createAll', () => hub.devicesCreateAll())}
+                disabled={!!busy}
+              />
+            </div>
+          )}
           {st.pending.map((f) => (
-            <div key={f.peerId + f.cwd} className="tool-row missing">
+            <div key={f.peerId + f.cwd} className="tool-row missing dev-peer">
               <span className="tool-dot" />
               <div className="tool-text">
-                <div className="set-title">
-                  <code className="path-line">{f.cwd}</code>
+                <div className="set-title">{f.name}</div>
+                <div className="set-desc">
+                  <code className="path-line">{f.cwd}</code> on {f.peerName}
                 </div>
                 <div className="set-desc">
-                  From {f.peerName} · {f.count} item{f.count === 1 ? '' : 's'}
+                  {[f.claude ? `${f.claude} Claude conversation${f.claude === 1 ? '' : 's'}` : '', f.codex ? `${f.codex} Codex conversation${f.codex === 1 ? '' : 's'}` : '', f.count - f.claude - f.codex > 0 ? `${f.count - f.claude - f.codex} other item${f.count - f.claude - f.codex === 1 ? '' : 's'}` : '']
+                    .filter(Boolean)
+                    .join(' · ')}
                 </div>
+                <div className="set-desc">
+                  {f.git ? (
+                    <>
+                      Git: <code className="path-line">{f.git}</code>
+                    </>
+                  ) : (
+                    'No Git on the other computer: copy its files into the folder yourself.'
+                  )}
+                </div>
+                {busy === 'clone:' + f.cwd && <div className="set-desc">Getting it from Git into {f.target}… this can take a while.</div>}
               </div>
-              <button
-                className="btn small"
-                disabled={!!busy}
-                onClick={async () => {
-                  const local = await hub.pickFolder();
-                  if (local) void act('map', () => hub.devicesMapFolder(f.peerId, f.cwd, local));
-                }}
-              >
-                Choose folder…
-              </button>
+              <div className="dev-peer-actions dev-pend-actions">
+                <button
+                  className="btn small"
+                  disabled={!!busy}
+                  title="The project is already here, maybe under another name"
+                  onClick={async () => {
+                    const local = await hub.pickFolder();
+                    if (local) void act('map', () => hub.devicesMapFolder(f.peerId, f.cwd, local));
+                  }}
+                >
+                  Use existing folder…
+                </button>
+                <button className="btn small" disabled={!!busy} title={`Creates ${f.target}: the conversations come in, the project's files do not`} onClick={() => void act('create', () => hub.devicesCreateFolder(f.peerId, f.cwd))}>
+                  Create here
+                </button>
+                {f.git && (
+                  <button className="btn small primary" disabled={!!busy} title={`git clone into ${f.target}, then the conversations come in`} onClick={() => void act('clone:' + f.cwd, () => hub.devicesCloneFolder(f.peerId, f.cwd))}>
+                    {busy === 'clone:' + f.cwd ? 'Getting it…' : 'Get from Git'}
+                  </button>
+                )}
+              </div>
             </div>
           ))}
         </>

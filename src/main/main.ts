@@ -891,6 +891,12 @@ function registerIpc() {
     devices.mapFolder(String(peerId), String(remote), local ? path.resolve(String(local)) : null);
     return devices.getState();
   });
+  ipcMain.handle('hub:devicesCreateFolder', (_e, peerId: string, remote: string) => {
+    devices.createHere(String(peerId), String(remote));
+    return devices.getState();
+  });
+  ipcMain.handle('hub:devicesCreateAll', () => devices.createAllHere());
+  ipcMain.handle('hub:devicesCloneFolder', (_e, peerId: string, remote: string) => devices.cloneHere(String(peerId), String(remote), (l) => send('hub:setupLog', l)));
   ipcMain.handle('hub:takeOver', (_e, agent: AgentKind, id: string) => devices.takeOver(agent === 'codex' ? 'codex' : 'claude', String(id ?? '')));
   ipcMain.handle('hub:openOn', (_e, id: string) => devices.openOn(String(id ?? '')) ?? null);
   ipcMain.handle('hub:create', (_e, o: CreateOptions) => {

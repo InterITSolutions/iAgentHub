@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import dgram from 'node:dgram';
 import { EventEmitter } from 'node:events';
@@ -19,6 +20,7 @@ import {
   ConvIndex,
   derivedId,
   gitRemoteOf,
+  gitUrlOf,
   inTree,
   isDir,
   isWinPath,
@@ -140,7 +142,14 @@ interface Manifest {
   titles?: Record<string, string>;
   /** folder → Git origin. */
   projects: Record<string, string>;
+  /** folder → address to clone it from (without any user name or password in it). */
+  urls?: Record<string, string>;
   colls: Record<string, Record<string, ItemState>>;
+}
+
+/** A Git address that is safe to hand to "git clone": https, ssh or user@host:path, nothing that could be an option or a local path. */
+export function isCloneUrl(u: string): boolean {
+  return typeof u === 'string' && u.length < 500 && !/\s/.test(u) && (/^https:\/\/[^/@]+\/\S+$/i.test(u) || /^ssh:\/\/[\w.-]+@[\w.-]+(:\d+)?\/\S+$/i.test(u) || /^[\w.-]+@[\w.-]+:[\w./~-]+$/.test(u));
 }
 
 const DEFAULT_OPTIONS: SyncOptions = { interval: 5, conversations: true, instances: true, settings: true, instructions: true };
@@ -193,7 +202,7 @@ export class DeviceManager extends EventEmitter {
   private scanUntil = 0;
   private found = new Map<string, { name: string; address: string; port: number; pairing: boolean; at: number }>();
   private pairing: { code: string; expires: number; fails: number } | null = null;
-  private pendingFolders = new Map<string, { peerId: string; cwd: string; count: number }>();
+  private pendingFolders = new Map<string, { peerId: string; cwd: string; count: number; claude: number; codex: number; git?: string }>();
   private timers: NodeJS.Timeout[] = [];
   private syncTimer?: NodeJS.Timeout;
   private lastOpen = '';
@@ -285,7 +294,13 @@ export class DeviceManager extends EventEmitter {
     const now = Date.now();
     const pending = [...this.pendingFolders.values()]
       .filter((p) => this.data.peers.some((x) => x.id === p.peerId))
-      .map((p) => ({ ...p, peerName: this.peer(p.peerId)?.name ?? 'Other computer' }));
+      .map((p) => ({
+        ...p,
+        git: p.git && isCloneUrl(p.git) ? p.git : undefined,
+        peerName: this.peer(p.peerId)?.name ?? 'Other computer',
+        name: this.localName(p.cwd),
+        target: path.join(this.host.projectsRoot(), this.localName(p.cwd)),
+      }));
     const mappings: DevicesState['mappings'] = [];
     for (const [peerId, m] of Object.entries(this.data.mappings)) {
       const peerName = this.peer(peerId)?.name;
@@ -838,8 +853,13 @@ export class DeviceManager extends EventEmitter {
       titles = this.codexTitleLines(new Set(convs.filter((c) => c.kind === 'codex').map((c) => c.id)));
     }
     const cwds = new Set<string>((convs ?? []).map((c) => c.cwd));
-    for (const cwd of cwds) projects[cwd] = gitRemoteOf(cwd);
-    return { platform: platformName(), root: this.host.projectsRoot(), home: os.homedir(), convs, titles, projects, colls };
+    const urls: Record<string, string> = {};
+    for (const cwd of cwds) {
+      projects[cwd] = gitRemoteOf(cwd);
+      const u = gitUrlOf(cwd);
+      if (u) urls[cwd] = u;
+    }
+    return { platform: platformName(), root: this.host.projectsRoot(), home: os.homedir(), convs, titles, projects, urls, colls };
   }
 
   private codexTitleLines(ids: Set<string>): Record<string, string> {
@@ -1173,11 +1193,66 @@ export class DeviceManager extends EventEmitter {
     };
   }
 
-  private notFound(peerId: string, cwd: string) {
+  private notFound(peerId: string, cwd: string, kind?: ConvKind, git?: string) {
     const k = `${peerId}|${cwd}`;
-    const cur = this.pendingFolders.get(k);
-    if (cur) cur.count++;
-    else this.pendingFolders.set(k, { peerId, cwd, count: 1 });
+    const cur = this.pendingFolders.get(k) ?? { peerId, cwd, count: 0, claude: 0, codex: 0 };
+    cur.count++;
+    if (kind === 'claude') cur.claude++;
+    if (kind === 'codex') cur.codex++;
+    if (git) cur.git = git;
+    this.pendingFolders.set(k, cur);
+  }
+
+  /** Folder name here for a project folder of another computer: its last part, without characters a folder can not have. */
+  private localName(remote: string): string {
+    const base = remote.split(/[\\/]+/).filter(Boolean).pop() ?? '';
+    return base.replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(/[. ]+$/, '').trim().slice(0, 120) || 'Project';
+  }
+
+  /** Makes a folder with the same name under the projects folder here, and puts the conversations of that project in it. */
+  createHere(peerId: string, remote: string): string {
+    const dir = path.join(this.host.projectsRoot(), this.localName(remote));
+    fs.mkdirSync(dir, { recursive: true });
+    this.mapFolder(peerId, remote, dir);
+    return dir;
+  }
+
+  /** Every project folder of `peerId` (or of all paired computers) that is not here yet. */
+  createAllHere(peerId?: string): DevicesState {
+    for (const f of [...this.pendingFolders.values()]) if (!peerId || f.peerId === peerId) this.createHere(f.peerId, f.cwd);
+    return this.getState();
+  }
+
+  /** Gets the project with Git (the same origin as on the other computer) into a new folder here, then puts its conversations in it. */
+  async cloneHere(peerId: string, remote: string, log?: (l: string) => void): Promise<DevicesState> {
+    const url = this.pendingFolders.get(`${peerId}|${remote}`)?.git;
+    if (!url || !isCloneUrl(url)) throw new Error('This project has no Git address to get it from.');
+    const dir = path.join(this.host.projectsRoot(), this.localName(remote));
+    if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new Error(`A folder with this name is already here: ${dir}. Choose it with Use existing folder.`);
+    await new Promise<void>((resolve, reject) => {
+      // "--" so an address can never be read as an option; no terminal prompts (they would wait forever).
+      const p = spawn('git', ['clone', '--', url, dir], { windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+      let out = '';
+      const on = (b: Buffer) => {
+        const t = b.toString('utf8');
+        out = (out + t).slice(-4000);
+        for (const l of t.split(/[\r\n]+/)) if (l.trim()) log?.(l.trim());
+      };
+      p.stdout.on('data', on);
+      p.stderr.on('data', on);
+      const timer = setTimeout(() => p.kill(), 30 * 60_000);
+      p.on('error', (e) => {
+        clearTimeout(timer);
+        reject(new Error(`Git could not be started: ${e.message}. Install Git in Settings → Setup and GitHub.`));
+      });
+      p.on('close', (code) => {
+        clearTimeout(timer);
+        if (code === 0) resolve();
+        else reject(new Error(`Getting it from Git did not work: ${out.trim().split('\n').slice(-2).join(' ') || 'code ' + code}`));
+      });
+    });
+    this.mapFolder(peerId, remote, dir);
+    return this.getState();
   }
 
   private async pullConversations(l: Live, p: PeerRec, m: Manifest, ctx: ApplyCtx, stats: { convs: number; lines: number; copies: number }) {
@@ -1194,7 +1269,7 @@ export class DeviceManager extends EventEmitter {
       if (lc && (rc.lines < lc.lines || (rc.lines === lc.lines && !(p.id < this.data.id)))) continue;
       const localCwd = lc ? lc.cwd : ctx.mapCwd(rc.cwd);
       if (!localCwd) {
-        this.notFound(p.id, rc.cwd);
+        this.notFound(p.id, rc.cwd, rc.kind, m.urls?.[rc.cwd]);
         continue;
       }
       const map = (x: string) => (under(x, rc.cwd) ? rebase(x, rc.cwd, localCwd) : (ctx.mapCwd(x) ?? x));

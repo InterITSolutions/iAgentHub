@@ -13,3 +13,4 @@
 .devices .dev-addr { margin-top: 6px; }
 .devices .dev-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
 .devices .path-line { word-break: break-all; }
+.devices .dev-pend-actions { flex-direction: column; align-items: stretch; }

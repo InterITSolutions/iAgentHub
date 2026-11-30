@@ -167,6 +167,37 @@ export function gitRemoteOf(cwd: string): string {
   }
 }
 
+/**
+ * The address the project was cloned from, to get it on another computer. A user name, password or token
+ * written into an https address is removed: it never leaves this computer.
+ */
+export function gitUrlOf(cwd: string): string {
+  try {
+    const cfg = fs.readFileSync(path.join(cwd, '.git', 'config'), 'utf8');
+    const m = /\[remote "origin"\][^[]*?url\s*=\s*(\S+)/.exec(cfg);
+    if (!m) return '';
+    const raw = m[1];
+    if (/^https?:\/\//i.test(raw)) {
+      const u = new URL(raw);
+      if (u.protocol !== 'https:') return '';
+      u.username = '';
+      u.password = '';
+      u.search = '';
+      u.hash = '';
+      return u.toString();
+    }
+    if (/^ssh:\/\//i.test(raw)) {
+      const u = new URL(raw);
+      u.password = '';
+      return u.toString();
+    }
+    // user@host:path (scp style): the user is a login name like "git", not a secret.
+    return /^[\w.-]+@[\w.-]+:[\w./~-]+$/.test(raw) ? raw : '';
+  } catch {
+    return '';
+  }
+}
+
 export const isDir = (p: string) => {
   try {
     return fs.statSync(p).isDirectory();

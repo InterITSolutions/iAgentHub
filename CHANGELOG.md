@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.2 (30 Nov 2026)
+
+- Devices: a project that is not on this computer yet can be created here in one click, or all of them at once, or got from Git with the same address as on the other computer; its conversations then come in
+- Devices: for each project that waits, the list shows how many Claude and Codex conversations it has, and that its files come from Git or a copy, not from the sync
+- Devices: a user name, password or token in a Git address never leaves the computer
+
 ## 1.3.1 (29 Nov 2026)
 
 - Devices: another computer can write only the instruction files and folders that are synced (CLAUDE.md, AGENTS.md, commands, agents, skills, prompts), never settings or sign-ins
