@@ -62,6 +62,7 @@ Settings → **Devices** keeps iAgentHub on your other computers (Windows or Mac
 What is kept the same:
 
 - Claude Code and Codex conversations, and Claude's memory for each project. Each goes into the same project on the other computer, found by its place under the projects folder, its Git origin or its name. A project that is not found waits in a list, with the number of its Claude and Codex conversations. Use the folder it already has here (also under another name), **Create here** (one at a time or all at once), or **Get from Git** with the same address as on the other computer. Only conversations are synced, not the project's files: get those with Git or copy them over.
+- Claude's memory list (`MEMORY.md`) written on two computers is joined, so no memory is lost; the memory of your home folder is the same on every computer. Memory is shared only between computers that both run 1.3.5 or later.
 - The list of instances, with their names.
 - iAgentHub settings, saved prompts, scheduled tasks (each runs on the computer you choose) and the mail signature.
 - Instructions for every project: `CLAUDE.md`, Codex's `AGENTS.md`, and the commands, agents, skills and prompts of both.

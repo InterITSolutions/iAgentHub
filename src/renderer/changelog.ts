@@ -1,6 +1,16 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.3.5',
+    date: '1 Dec 2026',
+    items: [
+      "Devices: Claude's memory list (MEMORY.md) written on two computers is joined, so a memory saved on one is never lost when the other one syncs",
+      "Devices: the memory of your home folder is the same on every computer, although the folder is named after a different user on each",
+      "Devices: a memory file the sync replaces is kept in sync-trash first; a project that gets a new name, for example a Git address, no longer counts as deleted",
+      "Devices: memory is only shared between computers that both have 1.3.5 or later; update iAgentHub on all of them",
+    ],
+  },
+  {
     version: '1.3.4',
     date: '1 Dec 2026',
     items: [

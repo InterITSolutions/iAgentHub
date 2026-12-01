@@ -540,6 +540,47 @@ export function moveToTrash(trashDir: string, abs: string, label: string) {
   }
 }
 
+/**
+ * Joins two versions of a memory list (MEMORY.md: one "- [Title](file.md) — hook" line per memory), so a line written on
+ * either computer stays. A line for the same file takes the incoming text; lines for files that are not here are left out.
+ */
+export function mergeMemoryIndex(local: string, incoming: string, exists: (file: string) => boolean): string {
+  const eol = local.includes('\r\n') ? '\r\n' : '\n';
+  const linkOf = (line: string) => /\]\(([^)\s:/\\]+\.md)\)/.exec(line)?.[1];
+  const inc = incoming.split(/\r?\n/);
+  // When the incoming list already holds every line of this one, it is taken as it is, so both computers end up with the very same list.
+  const incSet = new Set(inc.map((l) => l.trim()).filter(Boolean));
+  if (local.split(/\r?\n/).every((l) => !l.trim() || incSet.has(l.trim()))) return incoming;
+  const incByLink = new Map<string, string>();
+  for (const l of inc) {
+    const k = linkOf(l);
+    if (k) incByLink.set(k, l);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const l of local.split(/\r?\n/)) {
+    const k = linkOf(l);
+    if (!k) {
+      out.push(l);
+      continue;
+    }
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(incByLink.get(k) ?? l);
+  }
+  while (out.length && !out[out.length - 1].trim()) out.pop();
+  for (const l of inc) {
+    const k = linkOf(l);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(l);
+  }
+  return out.filter((l) => {
+    const k = linkOf(l);
+    return !k || exists(k);
+  }).join(eol) + eol;
+}
+
 export function writeFileSafe(abs: string, b64: string) {
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   const tmp = `${abs}.sync-${process.pid}.tmp`;

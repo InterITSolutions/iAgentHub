@@ -26,6 +26,7 @@ import {
   isWinPath,
   keepAsCopy,
   memoryDirs,
+  mergeMemoryIndex,
   moveToTrash,
   readLines,
   readTree,
@@ -63,6 +64,8 @@ const DIAL_EVERY = 20_000;
 const PING_EVERY = 25_000;
 const DEAD_AFTER = 80_000;
 const REQ_TIMEOUT = 120_000;
+/** How memory is shared: 2 keeps both computers' lines and one name for the home folder (1.3.5). */
+const MEM_VERSION = 2;
 
 export type Group = 'conversations' | 'instances' | 'settings' | 'instructions';
 
@@ -82,6 +85,8 @@ export interface Collection {
   hashOf?(item: unknown): unknown;
   /** Puts items from the other computer in place. Returns the ids that were applied (or are the same here already). */
   apply(set: Record<string, unknown>, del: string[], ctx: ApplyCtx): Promise<string[]> | string[];
+  /** An id that is not in the list here but was not deleted either (its project has another name now, or it is the other computer's name for it): no deletion is passed on. */
+  keep?(id: string): boolean;
 }
 
 export interface DevicesHost {
@@ -145,6 +150,8 @@ interface Manifest {
   /** folder → address to clone it from (without any user name or password in it). */
   urls?: Record<string, string>;
   colls: Record<string, Record<string, ItemState>>;
+  /** 2: memory is shared the way that keeps both computers' lines (1.3.5 and later). Older versions get no memory and send none. */
+  mem?: number;
 }
 
 /** A Git address that is safe to hand to "git clone": https, ssh or user@host:path, nothing that could be an option or a local path. */
@@ -809,7 +816,7 @@ export class DeviceManager extends EventEmitter {
     const o = this.data.options;
     switch (op) {
       case 'manifest':
-        return this.manifest();
+        return this.manifest(a.mem === MEM_VERSION);
       case 'lines': {
         if (!groupOn(o, 'conversations')) throw new Error('Conversations are not shared from this computer.');
         const kind: ConvKind = a.kind === 'codex' ? 'codex' : 'claude';
@@ -840,11 +847,11 @@ export class DeviceManager extends EventEmitter {
     }
   }
 
-  private async manifest(): Promise<Manifest> {
+  private async manifest(memOk: boolean): Promise<Manifest> {
     const o = this.data.options;
     await this.scanCollections();
     const colls: Manifest['colls'] = {};
-    for (const [name, c] of Object.entries(this.allCollections())) if (groupOn(o, c.group)) colls[name] = this.state[name] ?? {};
+    for (const [name, c] of Object.entries(this.allCollections())) if (groupOn(o, c.group) && (memOk || name !== 'memory')) colls[name] = this.state[name] ?? {};
     const projects: Record<string, string> = {};
     let convs: ConvInfo[] | undefined;
     let titles: Record<string, string> | undefined;
@@ -859,7 +866,7 @@ export class DeviceManager extends EventEmitter {
       const u = gitUrlOf(cwd);
       if (u) urls[cwd] = u;
     }
-    return { platform: platformName(), root: this.host.projectsRoot(), home: os.homedir(), convs, titles, projects, urls, colls };
+    return { platform: platformName(), root: this.host.projectsRoot(), home: os.homedir(), convs, titles, projects, urls, colls, mem: MEM_VERSION };
   }
 
   private codexTitleLines(ids: Set<string>): Record<string, string> {
@@ -930,16 +937,27 @@ export class DeviceManager extends EventEmitter {
   }
 
   private memoryCollection(): Collection {
-    const projKey = (cwd: string) => gitRemoteOf(cwd) || path.basename(cwd).toLowerCase();
+    const home = os.homedir();
+    const sameDir = (a: string, b: string) => {
+      const x = path.resolve(a);
+      const y = path.resolve(b);
+      return process.platform === 'linux' ? x === y : x.toLowerCase() === y.toLowerCase();
+    };
+    // The home folder is named after the user, so differently on each computer: it has one name everywhere, so both computers mean the same memory.
+    const projKey = (cwd: string) => (sameDir(cwd, home) ? '~' : gitRemoteOf(cwd) || path.basename(cwd).toLowerCase());
+    let current = new Set<string>();
     const read = async () => {
       const items: Record<string, unknown> = {};
       const times: Record<string, number> = {};
       const where = new Map<string, string>();
+      const keys = new Set<string>();
       for (const { dir, cwd } of await memoryDirs(this.index)) {
+        const pk = projKey(cwd);
+        keys.add(pk);
         const tree = readTree({ root: dir, files: [], dirs: [''] }) ?? {};
         for (const [rel0, b64] of Object.entries(tree)) {
           const rel = rel0.replace(/^\/+/, '');
-          const key = `${projKey(cwd)}|${rel}`;
+          const key = `${pk}|${rel}`;
           items[key] = { cwd, b64 };
           const abs = path.join(dir, ...rel.split('/'));
           where.set(key, abs);
@@ -950,6 +968,7 @@ export class DeviceManager extends EventEmitter {
           }
         }
       }
+      current = keys;
       return { items, times, where };
     };
     return {
@@ -959,9 +978,12 @@ export class DeviceManager extends EventEmitter {
         return { items: r.items, times: r.times };
       },
       hashOf: (v) => (v as { b64?: string }).b64,
+      // Only a file of a project that is here under this very name can count as deleted.
+      keep: (id) => !current.has(id.split('|')[0]),
       apply: async (set, del, ctx) => {
         const done: string[] = [];
         const local = await read();
+        const lists: { key: string; abs: string; b64: string; label: string }[] = [];
         for (const [key, v] of Object.entries(set)) {
           const item = v as { cwd?: string; b64?: string };
           const rel = key.split('|').slice(1).join('|');
@@ -969,17 +991,48 @@ export class DeviceManager extends EventEmitter {
           if (!cwd || typeof item.b64 !== 'string') continue;
           const abs = safeJoin(path.join(claudeProjectDir(cwd), 'memory'), rel);
           if (!abs) continue;
-          writeFileSafe(abs, item.b64);
+          const label = `memory-${path.basename(claudeProjectDir(cwd))}`;
+          // The list of memories is joined with the one here (after the files it points to), so a line written on either computer stays.
+          if (path.basename(abs) === 'MEMORY.md' && fs.existsSync(abs)) {
+            lists.push({ key, abs, b64: item.b64, label });
+            continue;
+          }
+          this.replaceKeeping(abs, item.b64, label);
           done.push(key);
         }
         for (const key of del) {
           const abs = local.where.get(key);
-          if (abs) moveToTrash(this.trashDir, abs, 'memory');
+          // The list itself is never removed by a sync.
+          if (abs && path.basename(abs) !== 'MEMORY.md') moveToTrash(this.trashDir, abs, 'memory');
           done.push(key);
+        }
+        for (const it of lists) {
+          try {
+            const merged = mergeMemoryIndex(fs.readFileSync(it.abs, 'utf8'), Buffer.from(it.b64, 'base64').toString('utf8'), (f) => fs.existsSync(path.join(path.dirname(it.abs), f)));
+            this.replaceKeeping(it.abs, Buffer.from(merged, 'utf8').toString('base64'), it.label);
+            done.push(it.key);
+          } catch (e) {
+            console.error('[devices] memory list', (e as Error).message);
+          }
         }
         return done;
       },
     };
+  }
+
+  /** Writes a file from the other computer. The version that was here is kept in sync-trash/replaced first, never just overwritten. */
+  private replaceKeeping(abs: string, b64: string, label: string) {
+    if (fs.existsSync(abs)) {
+      try {
+        if (fs.readFileSync(abs).toString('base64') === b64) return;
+        const dir = path.join(this.trashDir, 'replaced');
+        fs.mkdirSync(dir, { recursive: true });
+        fs.copyFileSync(abs, path.join(dir, `${label}-${path.basename(abs)}-${Date.now()}`));
+      } catch {
+        /* keep going */
+      }
+    }
+    writeFileSafe(abs, b64);
   }
 
   private own?: Record<string, Collection>;
@@ -1027,7 +1080,16 @@ export class DeviceManager extends EventEmitter {
       if (!ids.length && known > 3) continue;
       const present = new Set(ids);
       for (const [id, cur] of Object.entries(st)) {
-        if (cur.d || present.has(id)) continue;
+        if (present.has(id)) continue;
+        if (c.keep?.(id)) {
+          // Not deleted: a deletion noted earlier is taken back, so it never reaches the other computer.
+          if (cur.d) {
+            delete st[id];
+            dirty = true;
+          }
+          continue;
+        }
+        if (cur.d) continue;
         st[id] = { h: '', s: now, d: true };
         dirty = true;
       }
@@ -1098,7 +1160,7 @@ export class DeviceManager extends EventEmitter {
     const stats = { convs: 0, lines: 0, copies: 0, items: 0 };
     try {
       await this.scanCollections();
-      const m = await this.request<Manifest>(l, 'manifest');
+      const m = await this.request<Manifest>(l, 'manifest', { mem: MEM_VERSION });
       for (const k of [...this.pendingFolders.keys()]) if (k.startsWith(peerId + '|')) this.pendingFolders.delete(k);
       const ctx = this.mapper(p, m);
       if (groupOn(o, 'conversations') && m.convs) await this.pullConversations(l, p, m, ctx, stats);
@@ -1106,6 +1168,8 @@ export class DeviceManager extends EventEmitter {
       const order = Object.entries(this.allCollections()).sort(([a], [b]) => (a === 'instances' ? 1 : 0) - (b === 'instances' ? 1 : 0));
       for (const [name, c] of order) {
         if (!groupOn(o, c.group) || !m.colls[name]) continue;
+        // An older version on the other computer could overwrite memory lines written here: memory waits until both are up to date.
+        if (name === 'memory' && m.mem !== MEM_VERSION) continue;
         stats.items += await this.pullCollection(l, name, c, m.colls[name], ctx);
       }
       if (stats.convs || stats.items) this.host.conversationsChanged();

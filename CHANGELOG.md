@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.5 (1 Dec 2026)
+
+- Devices: Claude's memory list (MEMORY.md) written on two computers is joined, so a memory saved on one is never lost when the other one syncs
+- Devices: the memory of your home folder is the same on every computer, although the folder is named after a different user on each
+- Devices: a memory file the sync replaces is kept in sync-trash first; a project that gets a new name, for example a Git address, no longer counts as deleted
+- Devices: memory is only shared between computers that both have 1.3.5 or later; update iAgentHub on all of them
+
 ## 1.3.4 (1 Dec 2026)
 
 - Search at the top of the instance list: names, folders and branches right away, and what was said in the Claude and Codex conversations, with the words in context
