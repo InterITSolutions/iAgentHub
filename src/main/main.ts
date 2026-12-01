@@ -36,7 +36,7 @@ import { PrefsStore } from './prefs';
 import { listProjects } from './projects';
 import { SessionManager } from './sessions';
 import { StorageManager } from './storage';
-import { clearHistoryCache, findTranscript, listHistory, searchTranscripts } from './transcripts';
+import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, searchTranscripts } from './transcripts';
 import { CLAUDE_DIR } from './paths';
 import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, registerMediaScheme, saveForAgent } from './media';
 import { DeviceManager, type Collection } from './devices/devices';
@@ -700,9 +700,10 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups'];
     const clean: Partial<Prefs> = {};
     for (const k of allowed) if (k in patch) (clean as Record<string, unknown>)[k] = patch[k];
+    if ('collapsedGroups' in clean) clean.collapsedGroups = Array.isArray(clean.collapsedGroups) ? clean.collapsedGroups.map(String).slice(0, 200) : [];
     if ('defaultAgent' in clean) clean.defaultAgent = clean.defaultAgent === 'codex' ? 'codex' : 'claude';
     if (typeof clean.fontSize === 'number') clean.fontSize = Math.min(20, Math.max(10, Math.round(clean.fontSize)));
     prefs.set(clean);
@@ -814,6 +815,15 @@ function registerIpc() {
   ipcMain.handle('hub:remoteInfo', (_e, cwd: string) => remoteInfo(String(cwd)));
   ipcMain.handle('hub:setVisibility', (_e, cwd: string, v: string) => setVisibility(String(cwd), v === 'public' ? 'public' : 'private'));
   ipcMain.handle('hub:search', (_e, q: string) => searchTranscripts(String(q ?? '')));
+  ipcMain.handle('hub:searchInstances', (_e, q: string) =>
+    searchInstanceFiles(
+      manager
+        .list()
+        .filter((s) => !!s.transcriptPath)
+        .map((s) => ({ id: s.id, file: s.transcriptPath!, agent: s.agent === 'codex' ? ('codex' as const) : ('claude' as const) })),
+      String(q ?? '').slice(0, 200),
+    ),
+  );
   // Moves a conversation to the Recycle Bin (Trash on Mac), so a mistake can be undone there.
   ipcMain.handle('hub:deleteConversation', async (_e, sid: string) => {
     const id = String(sid ?? '');
@@ -909,6 +919,7 @@ function registerIpc() {
   ipcMain.handle('hub:kill', (_e, id: string) => manager.kill(id));
   ipcMain.handle('hub:remove', (_e, id: string) => manager.remove(id));
   ipcMain.handle('hub:rename', (_e, id: string, name: string) => manager.rename(id, String(name ?? '')));
+  ipcMain.handle('hub:setGroup', (_e, ids: string[], group: string) => manager.setGroup(Array.isArray(ids) ? ids.map(String) : [], String(group ?? '')));
   ipcMain.handle('hub:snapshot', (_e, id: string) => manager.snapshot(id));
   ipcMain.on('hub:write', (_e, id: string, data: string) => {
     if (debug) console.log('[in]', id.slice(0, 8), JSON.stringify(data));

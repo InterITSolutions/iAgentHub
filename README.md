@@ -7,6 +7,7 @@ A desktop app for Windows and Mac that runs several [Claude Code](https://docs.a
 ## What it does
 
 - **Many instances, one window.** Every instance gets its own terminal. The list shows its topic, project, Git branch, how full its context is, and its status: **Working**, **Needs you**, **Ready** or **Closed**. When one finishes or needs you while you look at another, a notification appears.
+- **Groups.** Right-click an instance to put it in a group, for example all the chats of one project, Claude and Codex mixed, open or closed. Fold a group away until you need it; double-click its name to rename it. The search at the top finds instances by name, folder and branch, and by what was said in their conversations.
 - **Claude Code or Codex.** Pick the agent for each instance. Both show the same way: a Claude or Codex tag, status, task, last answer, token use and changed files. iAgentHub installs Codex and signs it in with your ChatGPT account.
 - **Side by side.** Up to 8 terminals at once, Claude and Codex mixed, as a grid, columns or rows. Each has a bar with its status, and one message can go to all of them.
 - **Team.** Start several instances on one project at once, each with its own task and, with Git, its own working copy. They open side by side. Or give one task to Claude and Codex and compare. **Review and merge** shows what each changed on its branch, merges the finished ones, and can ask one instance to review the others.

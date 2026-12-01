@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.4 (1 Dec 2026)
+
+- Search at the top of the instance list: names, folders and branches right away, and what was said in the Claude and Codex conversations, with the words in context
+- Groups: right-click an instance to put it in a group of your own, Claude Code and Codex, open or closed, together
+- A group folds open and closed with a click and shows if something in it needs you; double-click its name to rename it
+- Groups go to your other computers with the instance list; which ones are folded stays per computer
+
 ## 1.3.3 (30 Nov 2026)
 
 - Server access: Later puts a request aside without saying no; Approval waiting stays at the top until you answer it

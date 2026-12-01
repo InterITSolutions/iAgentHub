@@ -30,12 +30,37 @@ function Logo() {
   );
 }
 
-function SessionRow({ s, selected, side, index, onClick }: { s: HubSession; selected: boolean; side?: boolean; index?: number; onClick: () => void }) {
+function SessionRow({
+  s,
+  selected,
+  side,
+  index,
+  onClick,
+  onMenu,
+  snippet,
+}: {
+  s: HubSession;
+  selected: boolean;
+  side?: boolean;
+  index?: number;
+  onClick: () => void;
+  onMenu?: (s: HubSession, x: number, y: number) => void;
+  /** Where the search words were found in the conversation. */
+  snippet?: string;
+}) {
   const branch = s.gitBranch && s.gitBranch !== 'HEAD' ? s.gitBranch : '';
   return (
     <button
       className={`row s-${s.status} ${selected ? 'selected' : ''} ${side ? 'side' : ''} ${s.managed && s.alive && s.status === 'ended' ? 'shell-only' : ''}`}
       onClick={onClick}
+      onContextMenu={
+        onMenu && s.managed
+          ? (e) => {
+              e.preventDefault();
+              onMenu(s, e.clientX, e.clientY);
+            }
+          : undefined
+      }
     >
       <span className="signal" aria-hidden="true" />
       <span className="row-body">
@@ -50,6 +75,7 @@ function SessionRow({ s, selected, side, index, onClick }: { s: HubSession; sele
           {index !== undefined && index < 9 && <kbd>{MOD}{index + 1}</kbd>}
         </span>
         <span className="row-status">{statusLine(s)}</span>
+        {snippet && <span className="row-snippet">{snippet}</span>}
       </span>
     </button>
   );
@@ -64,6 +90,130 @@ function Group({ title, children, count }: { title: string; count: number; child
       </h3>
       {children}
     </section>
+  );
+}
+
+/** A group the user made: folds open and closed, and its name can be changed. */
+function UserGroup({
+  name,
+  items,
+  collapsed,
+  onToggle,
+  onRename,
+  children,
+}: {
+  name: string;
+  items: HubSession[];
+  collapsed: boolean;
+  onToggle: () => void;
+  onRename: (to: string) => void;
+  children: React.ReactNode;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(name);
+  const needs = items.some((s) => s.status === 'waiting' || s.status === 'error');
+  const working = items.filter((s) => s.status === 'working').length;
+  const open = items.filter((s) => s.managed && s.alive).length;
+  const save = () => {
+    setEditing(false);
+    const v = value.trim();
+    if (v && v !== name) onRename(v);
+  };
+  return (
+    <section className={`group user-group ${collapsed ? 'folded' : ''}`}>
+      <h3>
+        {editing ? (
+          <input
+            className="group-name-input"
+            autoFocus
+            value={value}
+            maxLength={80}
+            onChange={(e) => setValue(e.target.value)}
+            onBlur={save}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') save();
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                setEditing(false);
+              }
+            }}
+          />
+        ) : (
+          <button
+            className="group-toggle"
+            onClick={onToggle}
+            onDoubleClick={() => {
+              setValue(name);
+              setEditing(true);
+            }}
+            aria-expanded={!collapsed}
+            title="Click to fold or unfold, double-click to rename"
+          >
+            <svg className="chev" width="9" height="9" viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M3 1.5L6.5 5 3 8.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span className="truncate">{name}</span>
+            <span className="group-count">{items.length}</span>
+            {collapsed && needs && <span className="group-flag waiting" title="An instance here needs you" />}
+            {collapsed && !needs && working > 0 && <span className="group-flag working" title={`${working} working`} />}
+            {collapsed && open > 0 && <span className="group-open">{open} open</span>}
+          </button>
+        )}
+      </h3>
+      {!collapsed && children}
+    </section>
+  );
+}
+
+/** Right-click menu of an instance: put it in a group, move it, or take it out. */
+function GroupMenu({ s, x, y, groups, onPick, onClose }: { s: HubSession; x: number; y: number; groups: string[]; onPick: (group: string) => void; onClose: () => void }) {
+  const [name, setName] = useState('');
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const down = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+    };
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('mousedown', down);
+    window.addEventListener('keydown', key);
+    return () => {
+      window.removeEventListener('mousedown', down);
+      window.removeEventListener('keydown', key);
+    };
+  }, [onClose]);
+  const others = groups.filter((g) => g !== s.group);
+  const create = () => {
+    const v = name.trim();
+    if (v) onPick(v);
+  };
+  return (
+    <div ref={ref} className="group-menu" style={{ left: Math.min(x, window.innerWidth - 250), top: Math.min(y, window.innerHeight - 60 - (others.length + 2) * 32) }} role="menu">
+      <div className="group-menu-title truncate">{displayName(s)}</div>
+      {others.map((g) => (
+        <button key={g} className="group-menu-item" role="menuitem" onClick={() => onPick(g)}>
+          {s.group ? 'Move to ' : 'Add to '}
+          <b className="truncate">{g}</b>
+        </button>
+      ))}
+      <div className="group-menu-new">
+        <input
+          autoFocus
+          placeholder="New group name"
+          value={name}
+          maxLength={80}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && create()}
+        />
+        <button className="btn small primary" disabled={!name.trim()} onClick={create}>
+          Make group
+        </button>
+      </div>
+      {s.group && (
+        <button className="group-menu-item" role="menuitem" onClick={() => onPick('')}>
+          Take out of {s.group}
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -490,9 +640,66 @@ export function App() {
   const active = useMemo(() => activeGroups.flatMap((g) => g.items), [activeGroups]);
   const closed = useMemo(() => sessions.filter((s) => s.managed && !s.alive).sort((a, b) => b.updatedAt - a.updatedAt), [sessions]);
   const external = useMemo(() => sessions.filter((s) => !s.managed).sort((a, b) => b.updatedAt - a.updatedAt), [sessions]);
-  const ordered = useMemo(() => [...active, ...external, ...closed], [active, closed, external]);
+  // Groups the user made: open instances first, then closed ones. They leave the Active and Closed lists.
+  const userGroups = useMemo(() => {
+    const m = new Map<string, HubSession[]>();
+    for (const s of [...active, ...closed]) if (s.group) (m.get(s.group) ?? m.set(s.group, []).get(s.group)!).push(s);
+    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { sensitivity: 'base' })).map(([name, items]) => ({ name, items }));
+  }, [active, closed]);
+  const groupNames = useMemo(() => userGroups.map((g) => g.name), [userGroups]);
+  const shownActiveGroups = useMemo(() => activeGroups.map((g) => ({ ...g, items: g.items.filter((s) => !s.group) })).filter((g) => g.items.length), [activeGroups]);
+  const shownActive = useMemo(() => active.filter((s) => !s.group), [active]);
+  const shownClosed = useMemo(() => closed.filter((s) => !s.group), [closed]);
+  // Search in the list: names, folders and branches at once, what was said a moment later.
+  const [query, setQuery] = useState('');
+  const [said, setSaid] = useState<Map<string, string>>(new Map());
+  const [searching, setSearching] = useState(false);
+  const q = query.trim().toLowerCase();
+  useEffect(() => {
+    if (q.length < 2) {
+      setSaid(new Map());
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
+    let stale = false;
+    const t = setTimeout(() => {
+      void hub
+        .searchInstances(q)
+        .then((hits) => !stale && setSaid(new Map(hits.map((h) => [h.id, h.snippet]))))
+        .catch(() => {})
+        .finally(() => !stale && setSearching(false));
+    }, 350);
+    return () => {
+      stale = true;
+      clearTimeout(t);
+    };
+  }, [q]);
+  const shows = useCallback(
+    (s: HubSession) => {
+      if (!q) return true;
+      if (said.has(s.id)) return true;
+      const hay = [displayName(s), s.name, s.aiTitle, s.firstPrompt, s.lastAssistant, s.summary, s.cwd, s.worktreePath, s.gitBranch, s.group].filter(Boolean).join('\n').toLowerCase();
+      return q.split(/\s+/).every((t) => hay.includes(t));
+    },
+    [q, said],
+  );
+  const collapsedSaved = useMemo(() => new Set(prefs?.collapsedGroups ?? []), [prefs]);
+  // While searching every group is open, so a hit is never hidden.
+  const collapsed = useMemo(() => (q ? new Set<string>() : collapsedSaved), [q, collapsedSaved]);
+  const seenGroups = useMemo(() => userGroups.map((g) => ({ ...g, items: g.items.filter(shows) })).filter((g) => g.items.length), [userGroups, shows]);
+  const seenActiveGroups = useMemo(() => shownActiveGroups.map((g) => ({ ...g, items: g.items.filter(shows) })).filter((g) => g.items.length), [shownActiveGroups, shows]);
+  const seenActive = useMemo(() => shownActive.filter(shows), [shownActive, shows]);
+  const seenExternal = useMemo(() => external.filter(shows), [external, shows]);
+  const seenClosed = useMemo(() => shownClosed.filter(shows), [shownClosed, shows]);
+  const ordered = useMemo(
+    () => [...seenGroups.flatMap((g) => (collapsed.has(g.name) ? [] : g.items)), ...seenActive, ...seenExternal, ...seenClosed],
+    [seenGroups, collapsed, seenActive, seenExternal, seenClosed],
+  );
+  const found = seenGroups.reduce((n, g) => n + g.items.length, 0) + seenActive.length + seenExternal.length + seenClosed.length;
+  const [groupMenu, setGroupMenu] = useState<{ s: HubSession; x: number; y: number } | null>(null);
   const selected = sessions.find((s) => s.id === selectedId) ?? null;
-  const attention = ordered.filter((s) => s.status === 'waiting' || s.status === 'error');
+  const attention = [...active, ...external, ...closed].filter((s) => s.status === 'waiting' || s.status === 'error');
   const workingCount = sessions.filter((s) => s.status === 'working').length;
   const terminals = sessions.filter((s) => s.managed && s.ranThisRun);
   const isTerm = (s: HubSession | null | undefined) => !!s && s.managed && s.ranThisRun;
@@ -768,11 +975,85 @@ export function App() {
       />
       <div className="body">
         <aside className="sidebar">
+          {sessions.length > 0 && (
+            <div className="side-search">
+              <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" strokeWidth="1.6" />
+                <path d="M10.6 10.6L14 14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    setQuery('');
+                  }
+                  if (e.key === 'Enter' && ordered[0]) select(ordered[0].id);
+                }}
+                placeholder="Search names and conversations"
+                aria-label="Search instances"
+                spellCheck={false}
+              />
+              {query && (
+                <button className="icon-btn subtle" onClick={() => setQuery('')} aria-label="Clear search" title="Clear (Esc)">
+                  <svg width="10" height="10" viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+                </button>
+              )}
+            </div>
+          )}
           <div className="groups">
-            <Group title="Active" count={active.length}>
-              {activeGroups.map((g) => (
+            {q && (
+              <p className="search-note">
+                {found === 0 ? (searching ? 'Searching…' : 'Nothing found here.') : `${found} found${searching ? ', still looking in conversations…' : ''}`}
+                {found === 0 && !searching && (
+                  <>
+                    {' '}
+                    <button className="link-btn" onClick={() => setModal('history')}>
+                      Search past conversations
+                    </button>
+                  </>
+                )}
+              </p>
+            )}
+            {seenGroups.map((g) => (
+              <UserGroup
+                key={g.name}
+                name={g.name}
+                items={g.items}
+                collapsed={collapsed.has(g.name)}
+                onToggle={() => {
+                  const next = new Set(collapsedSaved);
+                  if (next.has(g.name)) next.delete(g.name);
+                  else next.add(g.name);
+                  updatePrefs({ collapsedGroups: [...next] });
+                }}
+                onRename={(to) => {
+                  void hub.setGroup(
+                    g.items.map((s) => s.id),
+                    to,
+                  );
+                  if (collapsedSaved.has(g.name)) updatePrefs({ collapsedGroups: [...collapsedSaved].map((n) => (n === g.name ? to : n)) });
+                }}
+              >
+                {g.items.map((s) => (
+                  <SessionRow
+                    key={s.id}
+                    s={s}
+                    index={s.alive ? active.indexOf(s) : undefined}
+                    selected={s.id === selectedId}
+                    side={gridOn && s.id !== selectedId && view.includes(s.id)}
+                    onClick={() => select(s.id)}
+                    onMenu={(x, mx, my) => setGroupMenu({ s: x, x: mx, y: my })}
+                    snippet={q ? said.get(s.id) : undefined}
+                  />
+                ))}
+              </UserGroup>
+            ))}
+            <Group title="Active" count={seenActive.length}>
+              {seenActiveGroups.map((g) => (
                 <div key={g.name} className="project-group">
-                  {activeGroups.length > 1 && (
+                  {seenActiveGroups.length > 1 && (
                     <div className="project-label">
                       <span className="truncate">{g.name}</span>
                       <button className="icon-btn subtle" title={`New instance in ${g.name}`} aria-label={`New instance in ${g.name}`} onClick={() => openNew(g.items[0].cwd)}>
@@ -781,23 +1062,54 @@ export function App() {
                     </div>
                   )}
                   {g.items.map((s) => (
-                    <SessionRow key={s.id} s={s} index={active.indexOf(s)} selected={s.id === selectedId} side={gridOn && s.id !== selectedId && view.includes(s.id)} onClick={() => select(s.id)} />
+                    <SessionRow
+                      key={s.id}
+                      s={s}
+                      index={active.indexOf(s)}
+                      selected={s.id === selectedId}
+                      side={gridOn && s.id !== selectedId && view.includes(s.id)}
+                      onClick={() => select(s.id)}
+                      onMenu={(x, mx, my) => setGroupMenu({ s: x, x: mx, y: my })}
+                      snippet={q ? said.get(s.id) : undefined}
+                    />
                   ))}
                 </div>
               ))}
             </Group>
-            <Group title="Outside iAgentHub" count={external.length}>
-              {external.map((s) => (
-                <SessionRow key={s.id} s={s} selected={s.id === selectedId} onClick={() => select(s.id)} />
+            <Group title="Outside iAgentHub" count={seenExternal.length}>
+              {seenExternal.map((s) => (
+                <SessionRow key={s.id} s={s} selected={s.id === selectedId} onClick={() => select(s.id)} snippet={q ? said.get(s.id) : undefined} />
               ))}
             </Group>
-            <Group title="Closed" count={closed.length}>
-              {closed.map((s) => (
-                <SessionRow key={s.id} s={s} selected={s.id === selectedId} onClick={() => select(s.id)} />
+            <Group title="Closed" count={seenClosed.length}>
+              {seenClosed.map((s) => (
+                <SessionRow
+                  key={s.id}
+                  s={s}
+                  selected={s.id === selectedId}
+                  onClick={() => select(s.id)}
+                  onMenu={(x, mx, my) => setGroupMenu({ s: x, x: mx, y: my })}
+                  snippet={q ? said.get(s.id) : undefined}
+                />
               ))}
             </Group>
-            {ordered.length === 0 && <p className="sidebar-empty">Instances you start show up here.</p>}
+            {sessions.length === 0 && <p className="sidebar-empty">Instances you start show up here.</p>}
+            {!q && sessions.length > 0 && userGroups.length === 0 && <p className="sidebar-hint">Right-click an instance to put it in a group.</p>}
           </div>
+          {groupMenu && (
+            <GroupMenu
+              s={groupMenu.s}
+              x={groupMenu.x}
+              y={groupMenu.y}
+              groups={groupNames}
+              onClose={() => setGroupMenu(null)}
+              onPick={(g) => {
+                void hub.setGroup([groupMenu.s.id], g);
+                if (g && collapsedSaved.has(g)) updatePrefs({ collapsedGroups: [...collapsedSaved].filter((n) => n !== g) });
+                setGroupMenu(null);
+              }}
+            />
+          )}
           <StatusFooter hooks={hooks} onSettings={() => setModal('settings')} />
         </aside>
 

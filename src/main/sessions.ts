@@ -729,7 +729,7 @@ export class SessionManager extends EventEmitter {
       const sid = m.claudeSessionId?.toLowerCase();
       if (!m.managed || !sid || !UUID_RE.test(sid)) continue;
       const key = `${agentOf(m)}:${sid}`;
-      items[key] = { agent: agentOf(m), conv: sid, cwd: m.cwd, name: m.name, aiTitle: m.aiTitle, firstPrompt: m.firstPrompt, createdAt: m.createdAt };
+      items[key] = { agent: agentOf(m), conv: sid, cwd: m.cwd, name: m.name, group: m.group, aiTitle: m.aiTitle, firstPrompt: m.firstPrompt, createdAt: m.createdAt };
       times[key] = m.createdAt;
     }
     return { items, times };
@@ -737,7 +737,7 @@ export class SessionManager extends EventEmitter {
 
   /** Instances from another computer: added here as closed, or their names brought up to date; removed ones leave the list. */
   applySynced(
-    set: Record<string, { agent?: AgentKind; conv?: string; cwd?: string; name?: string; aiTitle?: string; firstPrompt?: string; createdAt?: number }>,
+    set: Record<string, { agent?: AgentKind; conv?: string; cwd?: string; name?: string; group?: string; aiTitle?: string; firstPrompt?: string; createdAt?: number }>,
     del: string[],
     ctx: { mapCwd(cwd: string): string | null; hasConversation(kind: AgentKind, id: string): boolean; peerName: string },
   ): string[] {
@@ -754,6 +754,7 @@ export class SessionManager extends EventEmitter {
           have.meta.name = it.name || undefined;
           if (it.aiTitle) have.meta.aiTitle = it.aiTitle;
         }
+        have.meta.group = typeof it.group === 'string' && it.group.trim() ? it.group.trim().slice(0, 80) : undefined;
         done.push(key);
         continue;
       }
@@ -768,6 +769,7 @@ export class SessionManager extends EventEmitter {
         claudeSessionId: conv,
         cwd,
         name: it.name || undefined,
+        group: typeof it.group === 'string' && it.group.trim() ? it.group.trim().slice(0, 80) : undefined,
         aiTitle: it.aiTitle,
         firstPrompt: it.firstPrompt,
         status: 'ended',
@@ -797,6 +799,18 @@ export class SessionManager extends EventEmitter {
     if (!e) return;
     e.meta.name = name.trim() || undefined;
     this.changed();
+  }
+
+  setGroup(ids: string[], group: string) {
+    const g = group.trim().slice(0, 80) || undefined;
+    let any = false;
+    for (const id of ids) {
+      const e = this.entries.get(id);
+      if (!e || !e.meta.managed || e.meta.group === g) continue;
+      e.meta.group = g;
+      any = true;
+    }
+    if (any) this.changed();
   }
 
   aliveCount(): number {

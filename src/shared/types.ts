@@ -12,6 +12,8 @@ export interface HubSession {
   cwd: string;
   /** Name the user gave it in the hub. */
   name?: string;
+  /** Group the user put it in (any instances, Claude Code or Codex, open or closed). */
+  group?: string;
   /** Title Claude Code generated for the conversation. */
   aiTitle?: string;
   firstPrompt?: string;
@@ -187,6 +189,8 @@ export interface Prefs {
   checkUpdates?: boolean;
   /** Which agents may use Server access (default: Claude only). */
   accessAgents?: AgentKind[];
+  /** Sidebar groups shown folded on this computer. */
+  collapsedGroups?: string[];
 }
 
 export type StorageItemState = 'linked' | 'local' | 'elsewhere' | 'missing';
@@ -554,6 +558,8 @@ export interface HubApi {
   kill(id: string): Promise<void>;
   remove(id: string): Promise<void>;
   rename(id: string, name: string): Promise<void>;
+  /** Puts instances in a group; an empty name takes them out. */
+  setGroup(ids: string[], group: string): Promise<void>;
   snapshot(id: string): Promise<Snapshot>;
   write(id: string, data: string): void;
   resize(id: string, cols: number, rows: number): void;
@@ -590,6 +596,8 @@ export interface HubApi {
   gitPush(cwd: string): Promise<GitState>;
   gitDiff(cwd: string, file: string, code: string): Promise<string>;
   search(query: string): Promise<SearchHit[]>;
+  /** Which instances in the list said these words, with a piece of the text. */
+  searchInstances(query: string): Promise<{ id: string; snippet: string }[]>;
   deleteConversation(sessionId: string): Promise<void>;
   restoreList(): Promise<string[]>;
   restoreAll(cols: number, rows: number): Promise<void>;

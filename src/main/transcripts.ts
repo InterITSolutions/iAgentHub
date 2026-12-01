@@ -3,7 +3,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import type { HistoryItem, SearchHit, UsageInfo } from '../shared/types';
 import { PROJECTS_DIR } from './paths';
-import { listCodexHistory, searchCodex } from './codex';
+import { listCodexHistory, parseCodexLine, searchCodex } from './codex';
 
 export { PROJECTS_DIR };
 
@@ -317,6 +317,63 @@ function snippetAround(text: string, lower: string, term: string): string {
   const end = Math.min(text.length, i + term.length + 110);
   const s = text.slice(start, end).replace(/\s+/g, ' ').trim();
   return (start > 0 ? '…' : '') + s + (end < text.length ? '…' : '');
+}
+
+let instanceSearchGen = 0;
+
+/** Searches the conversations of the instances in the sidebar: which ones hold every word, with a piece of text around it. A newer search cancels an older one. */
+export async function searchInstanceFiles(items: { id: string; file: string; agent: 'claude' | 'codex' }[], query: string): Promise<{ id: string; snippet: string }[]> {
+  const gen = ++instanceSearchGen;
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return [];
+  const out: { id: string; snippet: string }[] = [];
+  const queue = [...items];
+  await Promise.all(
+    Array.from({ length: 4 }, async () => {
+      for (let it = queue.shift(); it; it = queue.shift()) {
+        if (gen !== instanceSearchGen) return;
+        let content: string;
+        try {
+          content = await fs.readFile(it.file, 'utf8');
+        } catch {
+          continue;
+        }
+        if (!terms.every((t) => content.toLowerCase().includes(t))) continue;
+        let snippet = '';
+        let snippetHasAll = false;
+        for (const line of content.split('\n')) {
+          let text: string | null | undefined = null;
+          if (it.agent === 'codex') {
+            const e = parseCodexLine(line);
+            if (e && (e.kind === 'prompt' || e.kind === 'answer')) text = e.text;
+          } else {
+            if (line.length < 10 || line.length > MAX_LINE) continue;
+            if (!line.includes('"user"') && !line.includes('"assistant"')) continue;
+            try {
+              const obj = JSON.parse(line) as Record<string, unknown>;
+              if ((obj.type === 'user' || obj.type === 'assistant') && !obj.isMeta) text = textOf((obj.message as { content?: unknown } | undefined)?.content);
+            } catch {
+              continue;
+            }
+          }
+          text = text?.trim();
+          if (!text) continue;
+          const lt = text.toLowerCase();
+          const term = terms.find((t) => lt.includes(t));
+          if (!term) continue;
+          const all = terms.every((t) => lt.includes(t));
+          if (!snippet || (all && !snippetHasAll)) {
+            snippet = snippetAround(text, lt, term);
+            snippetHasAll = all;
+            if (all) break;
+          }
+        }
+        // Only what was said counts: a word that is just in a tool's output or a file is not a hit.
+        if (snippet) out.push({ id: it.id, snippet });
+      }
+    }),
+  );
+  return gen === instanceSearchGen ? out : [];
 }
 
 /** Searches the text of every saved conversation. A newer search cancels an older one. */
