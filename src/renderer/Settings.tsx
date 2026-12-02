@@ -9,12 +9,13 @@ import { AgentsPanel } from './Agents';
 import { PromptsPanel, SchedulesPanel, TelegramPanel, UpdatesPanel } from './Extras';
 import { SetupPanel } from './Setup';
 import { DevicesPanel } from './Devices';
+import { StatsPanel } from './Stats';
 import { ConfirmButton, Toggle } from './ui';
 import { dateLabel, formatBytes } from './util';
 
-type Section = 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'schedules' | 'updates' | 'setup' | 'access' | 'google' | 'projects' | 'status' | 'terminal' | 'about';
+type Section = 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'schedules' | 'updates' | 'setup' | 'access' | 'google' | 'projects' | 'status' | 'terminal' | 'about' | 'statistics';
 
-const SECTIONS: { id: Section; label: string }[] = [
+export const SECTIONS: { id: Section; label: string }[] = [
   { id: 'storage', label: 'Where data is stored' },
   { id: 'devices', label: 'Devices' },
   { id: 'agents', label: 'Claude and Codex' },
@@ -27,6 +28,7 @@ const SECTIONS: { id: Section; label: string }[] = [
   { id: 'projects', label: 'Projects' },
   { id: 'status', label: 'Live status' },
   { id: 'terminal', label: 'Terminal and alerts' },
+  { id: 'statistics', label: 'Statistics' },
   { id: 'updates', label: 'Updates' },
   { id: 'about', label: 'About' },
 ];
@@ -440,6 +442,7 @@ export function SettingsModal({
           {section === 'projects' && <ProjectsSection prefs={prefs} onPrefs={onPrefs} />}
           {section === 'status' && <StatusSection hooks={hooks} onHooks={onHooks} />}
           {section === 'terminal' && <TerminalSection prefs={prefs} onPrefs={onPrefs} />}
+          {section === 'statistics' && <StatsPanel />}
           {section === 'about' && <AboutSection version={version} />}
         </div>
       </div>

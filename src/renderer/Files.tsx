@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type * as Monaco from 'monaco-editor';
-import type { FileContent, GitState, HubSession, MediaFile } from '../shared/types';
+import type { FileContent, GitState, HubSession, MediaFile, UndoStep } from '../shared/types';
 import { MediaStrip, mediaKind, mediaUrl } from './Media';
 import { errorText, hub, isMac } from './api';
+import { ConfirmButton } from './ui';
 import { timeAgo } from './util';
 
 const SEP = hub.platform === 'win32' ? '\\' : '/';
@@ -48,6 +49,58 @@ function FileRow({ path, root, badge, badgeKind, meta, active, disabled, onOpen 
       <span className={`file-badge k-${badgeKind}`}>{badge}</span>
       {meta && <span className="file-time">{meta}</span>}
     </button>
+  );
+}
+
+/** What each request changed, and a way to take one back. Claude Code only: Codex does not say before it edits. */
+function StepsSection({ s, onChanged }: { s: HubSession; onChanged: () => void }) {
+  const [steps, setSteps] = useState<UndoStep[]>([]);
+  const [err, setErr] = useState('');
+  const changedKey = s.changedFiles?.[0]?.at;
+  useEffect(() => {
+    setErr('');
+    void hub.undoSteps(s.id).then(setSteps, () => setSteps([]));
+  }, [s.id, changedKey, s.status]);
+  if (s.agent === 'codex' || steps.length === 0) return null;
+  return (
+    <section>
+      <h4>
+        Steps <span className="count">{steps.length}</span>
+      </h4>
+      {err && <p className="files-empty err">{err}</p>}
+      {steps.map((st) => (
+        <div key={st.id} className={`step-row ${st.undone ? 'undone' : ''}`}>
+          <div className="step-text" title={`${st.prompt}\n\n${st.files.map((f) => `${f.kind === 'new' ? 'New' : 'Edited'}: ${f.path}`).join('\n')}`}>
+            <span className="step-title truncate">
+              {st.undo ? 'Undone: ' : ''}
+              {st.prompt.split('\n')[0] || 'Changes'}
+            </span>
+            <small>
+              {st.files.length === 1 ? baseName(st.files[0].path) : `${st.files.length} files`}, {timeAgo(st.at)}
+              {st.undone ? ', undone' : ''}
+            </small>
+          </div>
+          {!st.undone && (
+            <ConfirmButton
+              label={st.undo ? 'Redo' : 'Undo'}
+              confirmLabel={st.files.length === 1 ? 'Put 1 file back?' : `Put ${st.files.length} files back?`}
+              title="Puts the files back as they were before this request. Files it created go to the Recycle Bin. Only edits made with the editing tools are known, not what a command changed."
+              disabled={s.status === 'working'}
+              onConfirm={() => {
+                setErr('');
+                void hub
+                  .undoStep(s.id, st.id)
+                  .then((l) => {
+                    setSteps(l);
+                    onChanged();
+                  })
+                  .catch((e) => setErr(errorText(e)));
+              }}
+            />
+          )}
+        </div>
+      ))}
+    </section>
   );
 }
 
@@ -133,6 +186,7 @@ export function FilesPanel({ s, folder, openPath, onOpen, onClose }: { s: HubSes
             />
           ))}
         </section>
+        <StepsSection s={s} onChanged={() => void load()} />
         <section>
           <h4>
             Git changes <span className="count">{git?.isRepo ? git.files.length || '' : ''}</span>

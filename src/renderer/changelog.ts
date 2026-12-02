@@ -1,6 +1,26 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.4.0',
+    date: '2 Dec 2026',
+    items: [
+      'New instance: choose Project, New project or No project, so a plain question needs no project folder',
+      'Context counts up to where the conversation is compacted, and says so when that is near; "Continue in a new instance" takes a handover along',
+      'Queue: line up messages that are sent one after the other when an instance is ready, or to another instance with its answer',
+      'Continue by itself when a usage limit is over (off until you turn it on for an instance)',
+      'Files: see what each request changed and undo it, without Git (Claude Code)',
+      'Telegram: server requests can be answered from the phone (off until you turn it on)',
+      'Starts without a pause: a Codex conversation that is opened again is no longer read from its beginning (some are hundreds of MB)',
+      'Changed files of Codex show the path only; before, the text of the patch could be saved behind it',
+      'Telegram: a message to an instance whose agent has ended is refused; before, it ran as a command in the terminal',
+      'Statistics: tokens by day, week, project and agent, for Claude Code and Codex',
+      'Today: what was done on a day by project, with commits and what waits; /today sends it on Telegram',
+      'Board: all instances by what they are doing',
+      'Quick command (Ctrl+Shift+P): instances, saved prompts, settings and commands',
+      'Groups: right-click a group for Open all, Message to all, a colour, notes and tasks',
+    ],
+  },
+  {
     version: '1.3.7',
     date: '2 Dec 2026',
     items: [

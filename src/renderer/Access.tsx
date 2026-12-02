@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AccessChoice, AccessEntry, AccessRequest, AccessState, Prefs } from '../shared/types';
+import { visible } from '../shared/visible';
 import { AgentScope } from './Agents';
 import { errorText, hub } from './api';
 import { Modal } from './Modals';
@@ -276,13 +277,6 @@ const CHOICES: { id: AccessChoice; label: string }[] = [
   { id: '2h', label: '2 hours' },
   { id: '8h', label: '8 hours' },
 ];
-
-/** Characters that hide or reorder text show as their code, so the command reads as it will run. */
-function visible(text: string): string {
-  return text
-    .replace(/\r\n/g, '\n')
-    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, (c) => `⟨U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`);
-}
 
 /** Shown over everything when an instance asks to use a server. Later hides it; the request keeps waiting behind a button in the header. */
 export function AccessPrompt({ req, more, onDone, onLater }: { req: AccessRequest; more: number; onDone: (s: AccessState) => void; onLater?: () => void }) {

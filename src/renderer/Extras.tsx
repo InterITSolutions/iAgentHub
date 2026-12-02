@@ -146,6 +146,12 @@ export function TelegramPanel() {
           >
             <Toggle checked={st.allowReplies} onChange={(v) => void act('set', () => hub.telegramSet({ allowReplies: v }))} label="Answer from Telegram" />
           </Row>
+          <Row
+            title="Approve server access from Telegram"
+            desc="A server request comes with the whole command and buttons: this command only, 30 min, or don't allow. Whoever has your unlocked phone can then answer. The command and the server's name and address go through Telegram. One too long for a message is answered here."
+          >
+            <Toggle checked={st.approvals} onChange={(v) => void act('set', () => hub.telegramSet({ approvals: v }))} label="Approve server access from Telegram" />
+          </Row>
         </>
       )}
 

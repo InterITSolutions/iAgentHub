@@ -1,0 +1,20 @@
+.gc-1 { --gc: #e5686f; }
+.gc-2 { --gc: #e8965a; }
+.gc-3 { --gc: #dcb84c; }
+.gc-4 { --gc: #6cc08b; }
+.gc-5 { --gc: #4fb8b0; }
+.gc-6 { --gc: #6b9bf0; }
+.gc-7 { --gc: #a98be8; }
+.gc-8 { --gc: #e085b5; }
+.group-mark { flex: none; width: 8px; height: 8px; border-radius: 3px; background: var(--gc); }
+.group-tasks { flex: none; color: var(--text-3); font-size: 11px; font-weight: 400; }
+.group-colours { display: flex; gap: 5px; padding: 8px 8px 4px; border-top: 1px solid var(--line); margin-top: 4px; }
+.group-colour { width: 18px; height: 18px; padding: 0; border: 2px solid transparent; border-radius: 6px; background: var(--gc); cursor: pointer; }
+.group-colour.none { background: none; border-color: var(--ink-4); }
+.group-colour.on { outline: 2px solid var(--text); outline-offset: 1px; }
+.group-menu-item:disabled { color: var(--text-3); cursor: default; background: none; }
+.group-task { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.group-task.done span { color: var(--text-3); text-decoration: line-through; }
+.field .check input { width: auto; flex: none; }
+.field .check { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.group-task .check span { overflow-wrap: anywhere; }

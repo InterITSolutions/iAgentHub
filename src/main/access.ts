@@ -250,6 +250,7 @@ export class AccessManager extends EventEmitter {
     const p = this.pending.find((x) => x.id === requestId);
     if (!p) return this.state();
     this.pending = this.pending.filter((x) => x.id !== requestId);
+    this.emit('answered', requestId, choice);
     if (choice === 'deny') {
       this.denied.set(`${p.hubId}|${p.entryId}`, Date.now() + 120_000);
       this.addLog({ instance: p.instance, entryName: p.entryName, kind: p.kind, detail: p.detail, result: 'denied' });
@@ -272,12 +273,18 @@ export class AccessManager extends EventEmitter {
       const same = this.pending.filter((x) => x.hubId === p.hubId && x.entryId === p.entryId);
       this.pending = this.pending.filter((x) => !same.includes(x));
       for (const q of same) {
+        this.emit('answered', q.id, choice);
         if (choice === 'deny') this.addLog({ instance: q.instance, entryName: q.entryName, kind: q.kind, detail: q.detail, result: 'denied' });
         for (const w of q.waiters) w(choice === 'deny' ? 'deny' : 'allow');
       }
     }
     this.changed();
     return this.state();
+  }
+
+  /** A request that still waits for an answer. */
+  isPending(id: string): boolean {
+    return this.pending.some((p) => p.id === id);
   }
 
   // ---------- requests from Claude ----------

@@ -52,6 +52,8 @@ export function NewSessionModal({
 }) {
   const [agent, setAgent] = useState<AgentKind>('claude');
   const [codex] = useCodexState();
+  const [kind, setKind] = useState<'project' | 'new' | 'none'>('project');
+  const [newName, setNewName] = useState('');
   const [cwd, setCwd] = useState(initialCwd ?? '');
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
@@ -133,13 +135,21 @@ export function NewSessionModal({
     setGitBusy(false);
   };
 
+  const ready = kind === 'none' || (kind === 'new' ? !!newName.trim() : !!cwd.trim());
+
   const submit = async () => {
-    if (!cwd.trim() || busy) return;
+    if (!ready || busy) return;
     setBusy(true);
     setError('');
     try {
       if (agent === 'codex' && codex && !codex.installed) throw new Error('Codex is not installed yet. Install it in Settings → Claude and Codex, then start the instance.');
-      await onCreate({ cwd: cwd.trim(), name: name.trim() || undefined, prompt: prompt.trim() || undefined, worktree: worktree && !!git?.isRepo, agent });
+      const dir = kind === 'none' ? await hub.chatFolder() : kind === 'new' ? await hub.newProject(newName) : cwd.trim();
+      // Made now: if starting fails, the next try uses the same folder.
+      if (kind === 'new') {
+        setCwd(dir);
+        setKind('project');
+      }
+      await onCreate({ cwd: dir, name: name.trim() || undefined, prompt: prompt.trim() || undefined, worktree: kind === 'project' && worktree && !!git?.isRepo, agent });
     } catch (e) {
       setError(errorText(e));
       setBusy(false);
@@ -161,6 +171,34 @@ export function NewSessionModal({
           {agent === 'codex' && codex?.installed && codex.loggedIn === false && <span className="warn-inline">Codex is not signed in; it asks you to sign in when it starts.</span>}
         </div>
 
+        <div className="field">
+          <span>Where</span>
+          <div className="segmented small new-kind" role="radiogroup" aria-label="Where it works">
+            {(
+              [
+                ['project', 'Project'],
+                ['new', 'New project'],
+                ['none', 'No project'],
+              ] as const
+            ).map(([k, l]) => (
+              <button type="button" key={k} role="radio" aria-checked={kind === k} className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>
+                {l}
+              </button>
+            ))}
+          </div>
+          {kind === 'none' && <p className="muted small">Just a question or a chat. It works in an empty folder of its own, away from your projects.</p>}
+        </div>
+
+        {kind === 'new' && (
+          <label className="field">
+            <span>Project name</span>
+            <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="E.g. Website" spellCheck={false} maxLength={80} />
+            <small className="muted">A new folder in {root || 'the projects folder'}.</small>
+          </label>
+        )}
+
+        {kind === 'project' && (
+        <>
         <div className="field">
           <div className="field-head">
             <span>Project</span>
@@ -240,13 +278,16 @@ export function NewSessionModal({
           )}
         </div>
 
+        </>
+        )}
+
         <label className="field">
           <span>First task</span>
           <textarea
             ref={promptRef}
             rows={3}
             value={prompt}
-            placeholder="E.g. Fix the login on the sign-up page. You can leave this empty."
+            placeholder={kind === 'none' ? 'E.g. How does DNS caching work?' : 'E.g. Fix the login on the sign-up page. You can leave this empty.'}
             onChange={(e) => setPrompt(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -266,7 +307,7 @@ export function NewSessionModal({
           <button type="button" className="btn ghost" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn primary" disabled={!cwd.trim() || busy}>
+          <button type="submit" className="btn primary" disabled={!ready || busy}>
             {busy ? 'Starting…' : 'Start instance'}
           </button>
         </div>

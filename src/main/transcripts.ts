@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import type { HistoryItem, SearchHit, UsageInfo } from '../shared/types';
+import { isBigModel, withCompact } from './compact';
 import { PROJECTS_DIR } from './paths';
 import { listCodexHistory, parseCodexLine, searchCodex } from './codex';
 
@@ -235,6 +236,8 @@ export class UsageTracker {
   private lastId = '';
   private lastIn = 0;
   private lastOut = 0;
+  /** Context window as Claude Code reported it for this conversation. */
+  size = 0;
   info: UsageInfo = { context: 0, contextMax: 200_000, totalIn: 0, totalOut: 0 };
 
   constructor(public readonly file: string) {}
@@ -301,8 +304,8 @@ export class UsageTracker {
     if (!obj.isSidechain) {
       this.info.context = input + output;
       if (msg?.model) this.info.model = msg.model;
-      const big = /1m/i.test(this.info.model ?? '') || this.info.context > 200_000;
-      this.info.contextMax = big ? 1_000_000 : 200_000;
+      const big = isBigModel(this.info.model) || this.info.context > 200_000;
+      this.info = withCompact({ ...this.info, contextMax: this.size || (big ? 1_000_000 : 200_000) });
     }
   }
 }

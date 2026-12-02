@@ -49,6 +49,10 @@ const LABELS: Record<SessionStatus, string> = {
   error: 'Error',
 };
 
+export function statusLabelOf(s: SessionStatus): string {
+  return LABELS[s];
+}
+
 export function statusLabel(s: HubSession): string {
   if (!s.alive && s.openOn) return `Open on ${s.openOn}`;
   if (s.status === 'ended' && s.managed && s.alive) return `${s.agent === 'codex' ? 'Codex' : 'Claude'} exited`;

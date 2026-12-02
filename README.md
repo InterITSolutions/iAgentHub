@@ -7,12 +7,16 @@ A desktop app for Windows and Mac that runs several [Claude Code](https://docs.a
 ## What it does
 
 - **Many instances, one window.** Every instance gets its own terminal. The list shows its topic, project, Git branch, how full its context is, and its status: **Working**, **Needs you**, **Ready** or **Closed**. When one finishes or needs you while you look at another, a notification appears.
-- **Groups.** Right-click an instance to put it in a group, for example all the chats of one project, Claude and Codex mixed, open or closed. Fold a group away until you need it; double-click its name to rename it. The search at the top finds instances by name, folder and branch, and by what was said in their conversations.
+- **Groups.** Right-click an instance to put it in a group, for example all the chats of one project, Claude and Codex mixed, open or closed. Fold a group away until you need it; double-click its name to rename it, right-click it to open or message all its instances, give it a colour, and keep notes and tasks. The search at the top finds instances by name, folder and branch, and by what was said in their conversations.
 - **Claude Code or Codex.** Pick the agent for each instance. Both show the same way: a Claude or Codex tag, status, task, last answer, token use and changed files. iAgentHub installs Codex and signs it in with your ChatGPT account.
+- **Queue.** Line up what comes next. Each message goes out when the instance is ready, or to another instance when this one is, with its last answer if you want. The queue waits while a question is open, while you have typed something, and after iAgentHub was closed.
+- **Continue after a limit.** Turned on for an instance, it goes on by itself when the usage limit that stopped it is over.
+- **Undo.** Files shows what each request to Claude Code changed and puts it back, without Git. A file changed since then is never overwritten. Changes made by commands are not covered.
 - **Side by side.** Up to 8 terminals at once, Claude and Codex mixed, as a grid, columns or rows. Each has a bar with its status, and one message can go to all of them.
 - **Team.** Start several instances on one project at once, each with its own task and, with Git, its own working copy. They open side by side. Or give one task to Claude and Codex and compare. **Review and merge** shows what each changed on its branch, merges the finished ones, and can ask one instance to review the others.
 - **Telegram.** A message on your phone when an instance needs you, finishes or stops, with its answer. Reply to it to answer the instance from anywhere; the answer to what you send comes back to the same chat.
 - **Your other computers.** Pair iAgentHub on your other computers, in the same network or over a VPN, and they keep each other up to date: conversations, the instance list, settings and instructions. A conversation open on one computer can be taken over on another.
+- **Today, Board and Statistics.** What was done on a day by project, with commits; all instances by what they are doing; tokens by day, project and agent.
 - **Saved prompts and scheduled tasks.** Messages you send often, one click away. Tasks that start an instance at a set time, for example every weekday at 08:00.
 - **Files and editor.** A panel next to the terminal lists the files Claude created or changed and what Git would commit. Click one to open it in the editor, see Claude's changes side by side, edit and save, or ask Claude about the selected code. Claude can also open a file there when you ask it to.
 - **Image and video preview.** Pictures, videos and sounds an agent makes open in the same place: zoom and move an image, copy it, or play a video. New ones show as thumbnails in Files, and a click on a media path in the terminal opens it.
@@ -48,7 +52,9 @@ Codex has no hooks, so iAgentHub follows its conversation files in `~/.codex/ses
 2. Paste the token it gives you in Settings → **Telegram**. It is stored encrypted by your operating system.
 3. Open the bot from the link shown there and press Start (or send it the code shown). Only that chat gets messages and can answer.
 
-Choose which events send a message and whether only while you are away from iAgentHub. Reply to a message to type into that instance; a single key such as `1` or `y` is pressed as it is. `/list` shows what runs and `/send 2 text` (or just `/2 text`) types into instance 2. A message without a command goes to the instance you last wrote to, or to the only one running.
+Choose which events send a message and whether only while you are away from iAgentHub. Reply to a message to type into that instance; a single key such as `1` or `y` is pressed as it is. `/list` shows what runs, `/today` what was done today, and `/send 2 text` (or just `/2 text`) types into instance 2. A message without a command goes to the instance you last wrote to, or to the only one running.
+
+**Approve server access from Telegram** is off by default. Turned on, a server request comes with the whole command and buttons to allow that command, allow 30 minutes, or refuse. The command and the server name and address then go through Telegram, and whoever has your unlocked phone can answer.
 
 What the instance answers to a message you send from Telegram comes back to the same chat, as a reply to your message, even while you are at the computer. So does a question it asks you next, or an error it stops with.
 
@@ -117,6 +123,8 @@ iAgentHub has no account, no server and no tracking. It talks only to the progra
 | Codex conversations | `~/.codex/sessions`, kept by Codex; iAgentHub only reads them. |
 | Google for Codex | `~/.codex/config.toml`, written only when you add Google to Codex. |
 | Paired computers | `devices.json` in the app folder (not the data folder), with the pairing keys encrypted by the operating system. |
+| Undo copies | `undo` in the app folder, only on this computer: files as they were before each request, for up to 30 days and 500 MB. |
+| No project conversations | `<data folder>/No project` |
 | Claude sign-in | `~/.claude/.credentials.json`. It is never moved or copied. |
 
 ## Live status
@@ -133,6 +141,7 @@ On first start the app adds `http` hooks to `~/.claude/settings.json` that repor
 | Files and editor | Ctrl+Shift+E | ⌘+Shift+E |
 | Side by side, or back to one | Ctrl+Shift+D | ⌘+Shift+D |
 | Next terminal side by side | Ctrl+Shift+arrow keys | ⌘+Shift+arrow keys |
+| Quick command | Ctrl+Shift+P | ⌘+Shift+P |
 | Team | Ctrl+Shift+T | ⌘+Shift+T |
 | Paste an image into the agent | Ctrl+V | Ctrl+V |
 | Settings | Ctrl+, | ⌘+, |

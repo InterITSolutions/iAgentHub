@@ -3,7 +3,8 @@ import path from 'node:path';
 import { SETTINGS_PATH } from './paths';
 
 export { SETTINGS_PATH };
-export const HOOK_PORT = 47821;
+/** IAGENTHUB_HOOK_PORT is a development aid for a test copy next to the real app. */
+export const HOOK_PORT = Number(process.env.IAGENTHUB_HOOK_PORT) || 47821;
 export const HOOK_URL = `http://127.0.0.1:${HOOK_PORT}/hook`;
 
 /** Events the hub listens to. Tool events take a matcher, the rest do not. */

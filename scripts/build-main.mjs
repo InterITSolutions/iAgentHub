@@ -12,4 +12,5 @@ const common = {
 };
 
 await build({ ...common, entryPoints: ['src/main/main.ts'], outfile: 'out/main/main.js' });
+await build({ ...common, entryPoints: ['src/main/stats.ts'], outfile: 'out/main/stats.js' });
 await build({ ...common, entryPoints: ['src/preload/preload.ts'], outfile: 'out/preload/preload.js' });

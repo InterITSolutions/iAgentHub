@@ -5,7 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CreateOptions, DataChunk, HooksState, HubSession, Prefs, ResumeOptions } from '../shared/types';
 import { git, gitCommit, gitDiff, gitInit, gitPush, gitState } from './git';
-import type { AccessChoice, FileContent, GoogleKey, MailSignature } from '../shared/types';
+import { localDay } from '../shared/activityDate';
+import type { AccessChoice, AccessRequest, FileContent, GoogleKey, MailSignature } from '../shared/types';
 
 function readFileFor(p: string): FileContent {
   if (isNetworkPath(p)) throw new Error('Files on other computers (\\\\server\\share) open only outside iAgentHub.');
@@ -21,9 +22,14 @@ function readFileFor(p: string): FileContent {
 import { startHookServer, type AccessCall } from './hookServer';
 import { AccessManager, guardToolUse } from './access';
 import { GoogleManager, mailWithSignature } from './google';
+import { Autopilot } from './autopilot';
+import { UndoStore } from './undo';
 import { UsageTracker } from './usage';
 import { codexLogin, codexState, github, githubLogin, githubLogout, githubPublish, githubUseIdentity, installTool, refreshPath, remoteInfo, secretScan, setVisibility, tools } from './setup';
-import { latestCodexLimits } from './codex';
+import { CODEX_HOME, latestCodexLimits } from './codex';
+import { buildDaily, dailyText } from './daily';
+import { GroupStore } from './groups';
+import { registerStats } from './stats';
 import { PromptStore } from './prompts';
 import { TelegramManager } from './telegram';
 import { UpdateChecker } from './updates';
@@ -37,7 +43,7 @@ import { listProjects } from './projects';
 import { SessionManager } from './sessions';
 import { StorageManager } from './storage';
 import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, searchTranscripts } from './transcripts';
-import { CLAUDE_DIR } from './paths';
+import { CLAUDE_DIR, PROJECTS_DIR } from './paths';
 import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, registerMediaScheme, saveForAgent } from './media';
 import { DeviceManager, type Collection } from './devices/devices';
 import type { MailSignature as Signature, SyncOptions } from '../shared/types';
@@ -50,6 +56,9 @@ let manager: SessionManager;
 let access: AccessManager;
 let google: GoogleManager;
 let usage: UsageTracker;
+let autopilot: Autopilot;
+let groups: GroupStore;
+let undo: UndoStore;
 let prompts: PromptStore;
 let telegram: TelegramManager;
 let updates: UpdateChecker;
@@ -296,6 +305,11 @@ function keepPortableShortcut() {
   }
 }
 
+function dailyOf(day: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('Not a day.');
+  return buildDaily(day, manager.list(), fullPrefs().projectsRoot);
+}
+
 async function init() {
   app.setAppUserModelId(APP_ID);
   keepPortableShortcut();
@@ -339,10 +353,19 @@ async function init() {
 
   refreshPath();
   prompts = new PromptStore(path.join(hubDir, 'prompts.json'));
+  groups = new GroupStore(path.join(hubDir, 'groups.json'));
   telegram = new TelegramManager(path.join(hubDir, 'telegram.json'), {
     list: () => manager.list(),
     write: (id, data) => manager.write(id, data),
     name: (s) => displayName(s),
+    decide: (id, choice) => {
+      if (!access.isPending(id)) return false;
+      access.decide(id, choice);
+      return true;
+    },
+    waits: (id) => access.isPending(id),
+    atShell: (id) => manager.atShell(id),
+    today: async () => dailyText(await dailyOf(localDay(new Date()))),
   });
   telegram.on('changed', (t: TelegramState) => send('hub:telegram', t));
   // Linking lets that chat type into the terminals, so say so where the user sees it.
@@ -395,6 +418,25 @@ async function init() {
   });
   usage = new UsageTracker(hubDir, userData);
   usage.on('changed', (u) => send('hub:usage', u));
+  usage.on('window', (sid: string, size: number) => manager.setWindow(sid, size));
+  undo = new UndoStore(path.join(userData, 'undo'), (f) => shell.trashItem(f));
+  manager.undo = undo;
+  autopilot = new Autopilot(manager, () => usage.state(), {
+    created: (id) => send('hub:select', id),
+    name: displayName,
+    notice: (title, body, id) => {
+      if (prefs.data.notifications === false || !Notification.isSupported()) return;
+      const n = new Notification({ title, body });
+      liveNotifications.add(n);
+      n.on('click', () => {
+        focusWindow();
+        send('hub:select', id);
+        liveNotifications.delete(n);
+      });
+      n.on('close', () => liveNotifications.delete(n));
+      n.show();
+    },
+  });
   usage.on('available', () => {
     if (prefs.data.notifications === false || !Notification.isSupported()) return;
     const n = new Notification({ title: 'Claude is available again', body: 'The usage limit has reset. You can continue.' });
@@ -410,7 +452,9 @@ async function init() {
   if (statusSettings) process.env.IAGENTHUB_SETTINGS = statusSettings;
   else delete process.env.IAGENTHUB_SETTINGS;
   access.on('changed', (st) => send('hub:access', st));
-  access.on('request', (r: { instance: string; entryName: string; hubId: string }) => {
+  access.on('answered', (id: string, choice: AccessChoice) => void telegram.closeApproval(id, choice));
+  access.on('request', (r: AccessRequest) => {
+    if (r.id) void telegram.askApproval(r, !!win?.isFocused());
     if (!win?.isFocused()) win?.flashFrame(true);
     if (Notification.isSupported()) {
       const n = new Notification({ title: `${manager.list().find((x) => x.id === r.hubId)?.agent === 'codex' ? 'Codex' : 'Claude'} asks to use a server`, body: `${r.instance} wants to use ${r.entryName}. Open iAgentHub to answer.` });
@@ -446,7 +490,7 @@ async function init() {
           reason: /create_draft$/i.test(tool) ? 'iAgentHub: this saves a Gmail draft with your signature.' : 'iAgentHub: this sends an email with your signature. Check the recipients, subject and text first.',
           updatedInput: mail,
         };
-      return guardToolUse(p, access.protectedFiles(), [path.join(storage.hubDataDir, 'prefs.json')]);
+      return guardToolUse(p, access.protectedFiles(), [path.join(storage.hubDataDir, 'prefs.json'), path.join(storage.hubDataDir, 'telegram.json')]);
     },
     onAccess: (c) => handleAccess(c),
     onStatusLine: (body) => usage.report(body),
@@ -949,6 +993,45 @@ function registerIpc() {
   ipcMain.handle('hub:remove', (_e, id: string) => manager.remove(id));
   ipcMain.handle('hub:rename', (_e, id: string, name: string) => manager.rename(id, String(name ?? '')));
   ipcMain.handle('hub:setGroup', (_e, ids: string[], group: string) => manager.setGroup(Array.isArray(ids) ? ids.map(String) : [], String(group ?? '')));
+  registerStats((channel, handler) => ipcMain.handle(channel, handler), () => ({
+    // Can be made again at any time, so it is not in the data folder that is backed up.
+    cache: path.join(app.getPath('userData'), 'stats-cache.json'),
+    sources: [
+      { agent: 'claude', root: PROJECTS_DIR },
+      { agent: 'codex', root: path.join(CODEX_HOME, 'sessions') },
+    ],
+  }));
+  ipcMain.handle('hub:daily', (_e, day: string) => dailyOf(String(day)));
+  ipcMain.handle('hub:dailyText', async (_e, day: string) => dailyText(await dailyOf(String(day))));
+  ipcMain.handle('hub:groups', () => groups.all());
+  ipcMain.handle('hub:setGroupInfo', (_e, name: string, patch: unknown) => groups.set(String(name ?? ''), patch));
+  ipcMain.handle('hub:renameGroupInfo', (_e, from: string, to: string) => groups.rename(String(from ?? ''), String(to ?? '')));
+  ipcMain.handle('hub:queueAdd', (_e, id: string, q: { text: string; to?: string; withAnswer?: boolean }) =>
+    autopilot.add(String(id), { text: String(q?.text ?? ''), to: typeof q?.to === 'string' ? q.to : undefined, withAnswer: !!q?.withAnswer }),
+  );
+  ipcMain.handle('hub:queueRemove', (_e, id: string, item: string) => autopilot.remove(String(id), String(item)));
+  ipcMain.handle('hub:queuePause', (_e, id: string, on: boolean) => autopilot.pause(String(id), !!on));
+  ipcMain.handle('hub:autoContinue', (_e, id: string, on: boolean) => autopilot.autoContinue(String(id), !!on));
+  ipcMain.handle('hub:handover', (_e, id: string) => autopilot.handover(String(id)));
+  ipcMain.handle('hub:undoSteps', (_e, id: string) => undo.list(String(id)));
+  ipcMain.handle('hub:undoStep', (_e, id: string, step: string) => {
+    if (manager.list().find((s) => s.id === id)?.status === 'working') throw new Error('Wait until it is done, so it does not change the same files now.');
+    return undo.undo(String(id), String(step));
+  });
+  ipcMain.handle('hub:chatFolder', () => {
+    const dir = path.join(storage.dataDir, 'No project');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  });
+  ipcMain.handle('hub:newProject', (_e, raw: string) => {
+    const name = String(raw ?? '').trim();
+    if (!name) throw new Error('Give the project a name.');
+    if (name.length > 80 || /[<>:"/\\|?*\x00-\x1f]/.test(name) || /^\.|[. ]$/.test(name) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) throw new Error('This name can not be used for a folder.');
+    const dir = path.join(fullPrefs().projectsRoot!, name);
+    if (fs.existsSync(dir)) throw new Error(`"${name}" is already there. Choose it under Project.`);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  });
   ipcMain.handle('hub:snapshot', (_e, id: string) => manager.snapshot(id));
   ipcMain.on('hub:write', (_e, id: string, data: string) => {
     if (debug) console.log('[in]', id.slice(0, 8), JSON.stringify(data));

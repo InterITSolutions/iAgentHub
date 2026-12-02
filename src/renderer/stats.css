@@ -1,0 +1,21 @@
+.stats-panel { display: grid; gap: 18px; min-width: 0; }
+.stats-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.stats-heading h3 { margin: 0; }
+.stats-heading label { display: flex; align-items: center; gap: 8px; color: var(--text-2); }
+.stats-heading select { background: var(--ink-3); color: var(--text); border: 1px solid var(--line); padding: 5px 8px; border-radius: var(--radius-m); }
+.stats-scan p, .stats-panel > p { margin: 0 0 8px; }
+.stats-scan progress { width: 100%; }
+.stats-chart { display: flex; height: 126px; gap: 8px; }
+.stats-axis { display: flex; flex-direction: column; justify-content: space-between; text-align: right; }
+.stats-axis, .stats-dates { color: var(--text-2); font-size: 11px; }
+.stats-bars { flex: 1; display: flex; gap: 3px; border-bottom: 1px solid var(--line); }
+.stats-bar-col { flex: 1; display: flex; align-items: end; justify-content: center; min-width: 0; }
+.stats-bar-col:hover { background: var(--ink-3); }
+.stats-bar { width: 100%; max-width: 38px; min-height: 2px; border-radius: 2px 2px 0 0; background: var(--text-2); }
+.stats-dates { display: flex; justify-content: space-between; padding: 4px 0 0 36px; }
+.stats-table { overflow-x: auto; }
+.stats-table table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.stats-table th, .stats-table td { border-bottom: 1px solid var(--line); padding: 7px; text-align: right; white-space: nowrap; }
+.stats-table th:first-child { text-align: left; }
+.stats-table thead th { color: var(--text-2); font-weight: 500; }
+.stats-table tbody th { font-weight: 500; }

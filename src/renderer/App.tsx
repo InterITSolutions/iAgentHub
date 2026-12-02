@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AgentKind, HooksState, HubSession, Prefs, SavedPrompt } from '../shared/types';
+import type { AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt } from '../shared/types';
 import { asPaste } from '../shared/paste';
 import { errorText, hub, isMac } from './api';
 import { GitModal } from './GitPanel';
@@ -9,8 +9,13 @@ import { EditorPane, FilesPanel, joinPath } from './Files';
 import { MediaPane, mediaKind } from './Media';
 import { SetupModal } from './Setup';
 import { HistoryModal, NewSessionModal } from './Modals';
-import { SettingsModal } from './Settings';
+import { SECTIONS, SettingsModal } from './Settings';
+import { BoardModal } from './Board';
+import { DailyModal } from './Daily';
+import { GroupMessageModal, GroupNotesModal, GroupToolsMenu, NO_INFO } from './GroupTools';
+import { Palette, type Command } from './Palette';
 import { PromptMenu, UpdateBanner } from './Extras';
+import { clock, QueueMenu } from './Queue';
 import { ReviewModal } from './Review';
 import { focusTerminalSoon, TerminalPane } from './TerminalPane';
 import { ConfirmButton } from './ui';
@@ -101,10 +106,14 @@ function UserGroup({
   collapsed,
   onToggle,
   onRename,
+  info,
+  onTools,
   children,
 }: {
   name: string;
   items: HubSession[];
+  info: GroupInfo;
+  onTools: (x: number, y: number) => void;
   collapsed: boolean;
   onToggle: () => void;
   onRename: (to: string) => void;
@@ -122,7 +131,12 @@ function UserGroup({
   };
   return (
     <section className={`group user-group ${collapsed ? 'folded' : ''}`}>
-      <h3>
+      <h3
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onTools(e.clientX, e.clientY);
+        }}
+      >
         {editing ? (
           <input
             className="group-name-input"
@@ -148,13 +162,15 @@ function UserGroup({
               setEditing(true);
             }}
             aria-expanded={!collapsed}
-            title="Click to fold or unfold, double-click to rename"
+            title="Click to fold or unfold, double-click to rename, right-click for more"
           >
             <svg className="chev" width="9" height="9" viewBox="0 0 10 10" aria-hidden="true">
               <path d="M3 1.5L6.5 5 3 8.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
+            {info.colour && <span className={`group-mark gc-${info.colour}`} />}
             <span className="truncate">{name}</span>
             <span className="group-count">{items.length}</span>
+            {info.tasks.some((t) => !t.done) && <span className="group-tasks">{info.tasks.filter((t) => !t.done).length} to do</span>}
             {collapsed && needs && <span className="group-flag waiting" title="An instance here needs you" />}
             {collapsed && !needs && working > 0 && <span className="group-flag working" title={`${working} working`} />}
             {collapsed && open > 0 && <span className="group-open">{open} open</span>}
@@ -263,17 +279,21 @@ function TitleEditor({ s }: { s: HubSession }) {
 function ContextMeter({ s }: { s: HubSession }) {
   const u = s.usage;
   if (!u || !u.context) return null;
-  const pct = Math.min(100, Math.round((u.context / u.contextMax) * 100));
+  // Counted up to where the conversation is compacted, not to the model's whole window.
+  const end = u.compactAt ?? u.contextMax;
+  const pct = Math.min(100, Math.round((u.context / end) * 100));
   const level = pct >= 85 ? 'high' : pct >= 60 ? 'mid' : 'low';
+  const n = (x: number) => x.toLocaleString('en-GB');
+  const agent = s.agent === 'codex' ? 'Codex' : 'Claude';
   return (
     <span
       className={`ctx ${level}`}
-      title={`Context in use: ${u.context.toLocaleString('en-GB')} of ${u.contextMax.toLocaleString('en-GB')} tokens.\nWritten by Claude in this conversation: ${u.totalOut.toLocaleString('en-GB')} tokens.${pct >= 85 ? '\nNearly full: Claude will compact the conversation soon, or type /compact.' : ''}`}
+      title={`Context in use: ${n(u.context)} tokens.\n${u.compactAt ? `${agent} compacts this conversation at about ${n(u.compactAt)}${u.compactGuess ? ' (its usual size; change it with /autocompact)' : ''}. The model itself takes ${n(u.contextMax)}.` : `The model takes ${n(u.contextMax)}.`}\nWritten by ${agent} in this conversation: ${n(u.totalOut)} tokens.${pct >= 85 ? `\nNearly there: ${agent} will make a summary and continue with that soon. Small details can be lost.` : ''}`}
     >
       <span className="ctx-bar">
         <i style={{ width: `${pct}%` }} />
       </span>
-      Context {pct}%
+      {pct >= 90 ? 'Compacts soon' : 'Context'} {pct}%
       {u.model && <span className="ctx-model">{modelName(u.model)}</span>}
     </span>
   );
@@ -296,7 +316,9 @@ function SessionHeader({
   onAccess,
   onPrompt,
   onManagePrompts,
+  others,
 }: {
+  others: HubSession[];
   access?: { count: number; until: number };
   onAccess: () => void;
   onPrompt?: (p: SavedPrompt) => void;
@@ -315,6 +337,12 @@ function SessionHeader({
   onError: (m: string) => void;
 }) {
   const [menu, setMenu] = useState(false);
+  const [handing, setHanding] = useState(false);
+  useEffect(() => setHanding(false), [s.id]);
+  useEffect(() => {
+    if (s.status === 'error' || s.status === 'ended') setHanding(false);
+  }, [s.status]);
+  const ctxPct = s.usage?.context ? s.usage.context / (s.usage.compactAt ?? s.usage.contextMax) : 0;
   const branch = s.gitBranch && s.gitBranch !== 'HEAD' ? s.gitBranch : '';
   const latest = s.lastAssistant || s.summary;
   const wrap = (p: Promise<unknown>) => p.catch((e) => onError(errorText(e)));
@@ -352,7 +380,35 @@ function SessionHeader({
               <span className="pill-time">{access.until === 0 ? '1 command' : `${Math.max(1, Math.round((access.until - Date.now()) / 60_000))} min`}</span>
             </button>
           )}
+          {s.limit && s.status === 'error' && (
+            <span className="limit-chip" title={s.limit.until ? 'A usage limit stopped it.' : 'A usage limit stopped it. It is not known when that is over.'}>
+              {s.limit.until ? `Limit over at ${clock(s.limit.until)}` : 'Usage limit'}
+              {s.limit.until && !s.autoContinue && (
+                <button className="link-btn" onClick={() => void wrap(hub.autoContinue(s.id, true))}>
+                  Continue then
+                </button>
+              )}
+              {s.limit.until && s.autoContinue && ', continues by itself'}
+            </span>
+          )}
+          {s.managed && s.alive && s.status === 'idle' && ctxPct >= 0.75 && (
+            <button
+              className="btn small ghost"
+              disabled={handing}
+              onClick={() => {
+                setHanding(true);
+                void hub.handover(s.id).catch((e) => {
+                  setHanding(false);
+                  onError(errorText(e));
+                });
+              }}
+              title="It writes a handover, and a new instance starts with it. This one stays as it is."
+            >
+              {handing ? 'Writing a handover…' : 'Continue in a new instance'}
+            </button>
+          )}
           {onPrompt && <PromptMenu onPick={onPrompt} onManage={onManagePrompts} />}
+          {s.managed && s.alive && <QueueMenu s={s} others={others} onError={onError} />}
           {folder && (
             <>
               <button className={`btn small ghost ${filesOn ? 'on' : ''}`} onClick={onFiles} title={`Files Claude changed, Git changes and the editor (${MOD}+Shift+E)`}>
@@ -527,7 +583,7 @@ function InfoPanel({ s, onResume }: { s: HubSession; onResume: () => void }) {
   );
 }
 
-type ModalKind = 'new' | 'team' | 'review' | 'history' | 'settings' | 'git' | 'setup' | null;
+type ModalKind = 'new' | 'team' | 'review' | 'history' | 'settings' | 'git' | 'setup' | 'board' | 'daily' | null;
 
 export function App() {
   const [sessions, setSessions] = useState<HubSession[]>([]);
@@ -698,6 +754,29 @@ export function App() {
     [seenGroups, collapsed, seenActive, seenExternal, seenClosed],
   );
   const found = seenGroups.reduce((n, g) => n + g.items.length, 0) + seenActive.length + seenExternal.length + seenClosed.length;
+  const [groupInfo, setGroupInfo] = useState<Record<string, GroupInfo>>({});
+  const [groupTools, setGroupTools] = useState<{ name: string; x: number; y: number } | null>(null);
+  const [groupModal, setGroupModal] = useState<{ name: string; what: 'message' | 'notes' } | null>(null);
+  const [paletteOn, setPaletteOn] = useState(false);
+  const [savedPrompts, setSavedPrompts] = useState<SavedPrompt[]>([]);
+  useEffect(() => {
+    void hub.groups().then(setGroupInfo);
+  }, []);
+  const changeGroupInfo = (name: string, patch: Partial<GroupInfo>) =>
+    void hub
+      .setGroupInfo(name, patch)
+      .then(setGroupInfo)
+      .catch((e) => setToast(errorText(e)));
+  const openGroup = async (items: HubSession[]) => {
+    for (const s of items) {
+      try {
+        if (!(await takeOverIfOpen(s.agent ?? 'claude', s.claudeSessionId, s.openOn))) continue;
+        await hub.restart(s.id, sizeRef.current.cols, sizeRef.current.rows);
+      } catch (e) {
+        setToast(errorText(e));
+      }
+    }
+  };
   const [groupMenu, setGroupMenu] = useState<{ s: HubSession; x: number; y: number } | null>(null);
   const selected = sessions.find((s) => s.id === selectedId) ?? null;
   const attention = [...active, ...external, ...closed].filter((s) => s.status === 'waiting' || s.status === 'error');
@@ -803,6 +882,36 @@ export function App() {
     setModal('new');
   };
 
+  const openPalette = () => {
+    void hub.prompts().then(setSavedPrompts);
+    setPaletteOn(true);
+  };
+  const commands = (): Command[] => {
+    const c = (id: string, title: string, run: () => void): Command => ({ id, kind: 'Command', title, run });
+    return [
+      ...[...active, ...closed].map((s): Command => ({ id: `i:${s.id}`, kind: 'Instance', title: displayName(s), hint: `${projectOf(s.cwd, root).name}, ${statusLabel(s)}`, run: () => select(s.id) })),
+      c('new', 'New instance', () => openNew()),
+      c('team', 'Team', () => setModal('team')),
+      c('history', 'Past conversations', () => setModal('history')),
+      c('board', 'Board', () => setModal('board')),
+      c('today', 'Today', () => setModal('daily')),
+      ...(selected ? [c('git', 'Git', () => setModal('git')), c('files', 'Files', () => setFilesOn(true))] : []),
+      ...(selected?.managed && selected.alive
+        ? savedPrompts.map((p): Command => ({ id: `p:${p.id}`, kind: 'Prompt', title: p.title, hint: `Prompt for ${displayName(selected)}`, run: () => typeInto(selected.id, p.text, p.send !== false) }))
+        : []),
+      ...SECTIONS.map((s): Command => ({
+        id: `s:${s.id}`,
+        kind: 'Settings',
+        title: s.label,
+        hint: 'Settings',
+        run: () => {
+          setSettingsSection(s.id);
+          setModal('settings');
+        },
+      })),
+    ];
+  };
+
   // App shortcuts run in the capture phase, before the terminal sees the keys.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -813,6 +922,10 @@ export function App() {
       if (e.shiftKey && k === 'n') openNew();
       else if (e.shiftKey && k === 't') setModal('team');
       else if (e.shiftKey && k === 'h') setModal('history');
+      else if (e.shiftKey && k === 'p') {
+        // Not over another window: what is being written there would be in the way.
+        if (!document.querySelector('.scrim')) openPalette();
+      }
       else if (e.shiftKey && k === 'g' && selected) setModal('git');
       else if (e.shiftKey && k === 'e' && selected) setFilesOn((f) => !f);
       else if (e.shiftKey && k === 'd' && isTerm(selected)) {
@@ -945,6 +1058,12 @@ export function App() {
         </div>
         <div className="drag-space" />
         <UsageMeter />
+        <button className="tb-btn" onClick={() => setModal('daily')} title="What was done today, by project">
+          Today
+        </button>
+        <button className="tb-btn" onClick={() => setModal('board')} title="All instances by what they are doing">
+          Board
+        </button>
         <button className="tb-btn" onClick={() => setModal('history')} title={`${MOD}+Shift+H`}>
           Past conversations
         </button>
@@ -1023,6 +1142,8 @@ export function App() {
                 name={g.name}
                 items={g.items}
                 collapsed={collapsed.has(g.name)}
+                info={groupInfo[g.name] ?? NO_INFO}
+                onTools={(x, y) => setGroupTools({ name: g.name, x, y })}
                 onToggle={() => {
                   const next = new Set(collapsedSaved);
                   if (next.has(g.name)) next.delete(g.name);
@@ -1034,6 +1155,8 @@ export function App() {
                     g.items.map((s) => s.id),
                     to,
                   );
+                  // With a search running only some of its instances move, so the data stays with the group.
+                  if (g.items.length === userGroups.find((x) => x.name === g.name)?.items.length) void hub.renameGroupInfo(g.name, to).then(setGroupInfo);
                   if (collapsedSaved.has(g.name)) updatePrefs({ collapsedGroups: [...collapsedSaved].map((n) => (n === g.name ? to : n)) });
                 }}
               >
@@ -1097,6 +1220,29 @@ export function App() {
             {sessions.length === 0 && <p className="sidebar-empty">Instances you start show up here.</p>}
             {!q && sessions.length > 0 && userGroups.length === 0 && <p className="sidebar-hint">Right-click an instance to put it in a group.</p>}
           </div>
+          {groupTools && (
+            <GroupToolsMenu
+              name={groupTools.name}
+              items={userGroups.find((g) => g.name === groupTools.name)?.items ?? []}
+              info={groupInfo[groupTools.name] ?? NO_INFO}
+              x={groupTools.x}
+              y={groupTools.y}
+              onClose={() => setGroupTools(null)}
+              onInfo={(p) => changeGroupInfo(groupTools.name, p)}
+              onOpenAll={() => {
+                void openGroup((userGroups.find((g) => g.name === groupTools.name)?.items ?? []).filter((s) => s.managed && !s.alive));
+                setGroupTools(null);
+              }}
+              onMessage={() => {
+                setGroupModal({ name: groupTools.name, what: 'message' });
+                setGroupTools(null);
+              }}
+              onNotes={() => {
+                setGroupModal({ name: groupTools.name, what: 'notes' });
+                setGroupTools(null);
+              }}
+            />
+          )}
           {groupMenu && (
             <GroupMenu
               s={groupMenu.s}
@@ -1118,6 +1264,7 @@ export function App() {
           {selected && (
             <SessionHeader
               s={selected}
+              others={active.filter((x) => x.id !== selected.id)}
               splitOptions={splitOptions}
               splitOn={gridOn}
               splitFull={gridOn && panes.length >= MAX_PANES}
@@ -1265,6 +1412,48 @@ export function App() {
         </div>
       )}
 
+      {paletteOn && (
+        <Palette
+          commands={commands()}
+          onClose={() => {
+            setPaletteOn(false);
+            focusTerminalSoon();
+          }}
+        />
+      )}
+      {groupModal?.what === 'message' && (
+        <GroupMessageModal
+          name={groupModal.name}
+          items={userGroups.find((g) => g.name === groupModal.name)?.items ?? []}
+          onClose={() => {
+            setGroupModal(null);
+            focusTerminalSoon();
+          }}
+        />
+      )}
+      {groupModal?.what === 'notes' && (
+        <GroupNotesModal
+          name={groupModal.name}
+          info={groupInfo[groupModal.name] ?? NO_INFO}
+          onInfo={(p) => changeGroupInfo(groupModal.name, p)}
+          onClose={() => {
+            setGroupModal(null);
+            focusTerminalSoon();
+          }}
+        />
+      )}
+      {(modal === 'board' || modal === 'daily') &&
+        (() => {
+          const close = () => {
+            setModal(null);
+            focusTerminalSoon();
+          };
+          const go = (id: string) => {
+            setModal(null);
+            select(id);
+          };
+          return modal === 'board' ? <BoardModal sessions={sessions} root={root} onSelect={go} onClose={close} /> : <DailyModal onSelect={go} onClose={close} />;
+        })()}
       {modal === 'new' && (
         <NewSessionModal
           sessions={sessions}

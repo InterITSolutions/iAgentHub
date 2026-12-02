@@ -8,7 +8,7 @@ import { HOOK_PORT } from './hooks';
 type StatusInput = {
   session_id?: string;
   model?: { display_name?: string };
-  context_window?: { used_percentage?: number };
+  context_window?: { used_percentage?: number; context_window_size?: number };
   rate_limits?: {
     five_hour?: { used_percentage?: number; resets_at?: number };
     seven_day?: { used_percentage?: number; resets_at?: number };
@@ -132,6 +132,8 @@ export class UsageTracker extends EventEmitter {
         this.emit('changed', this.state());
       }
     }
+    const size = j.context_window?.context_window_size;
+    if (typeof j.session_id === 'string' && typeof size === 'number' && size >= 10_000) this.emit('window', j.session_id, size);
     const parts: string[] = [];
     if (j.model?.display_name) parts.push(j.model.display_name);
     if (typeof j.context_window?.used_percentage === 'number') parts.push(`context ${Math.round(j.context_window.used_percentage)}%`);

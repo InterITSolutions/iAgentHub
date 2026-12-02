@@ -10,8 +10,11 @@ import { describeTool } from './describe';
 import type { HookPayload } from './hookServer';
 import { isNetworkPath } from './media';
 import { PROJECTS_DIR } from './paths';
+import { asPaste } from '../shared/paste';
 import { codexCommand } from './setup';
+import { withCompact } from './compact';
 import { findTranscript, readTranscriptInfo, UsageTracker } from './transcripts';
+import type { UndoStore } from './undo';
 
 const MAX_BUFFER = 768 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -45,6 +48,12 @@ interface Entry {
   codexAsk?: boolean;
   /** Screen questions are not looked for until then: the screen still shows one that was just answered. */
   codexMute?: number;
+  /** The user typed something that was not sent yet. */
+  draft?: boolean;
+  /** Context window Claude Code reported. */
+  window?: number;
+  /** Claude Code's status line reported this conversation since it was started, so it is running. */
+  reported?: boolean;
 }
 
 const agentOf = (m: HubSession): AgentKind => m.agent ?? 'claude';
@@ -172,6 +181,17 @@ function samePath(a: string, b: string) {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
+/** Earlier versions saved the text of a Codex patch behind the path. The path stays, the text goes. */
+function realPaths(list: NonNullable<HubSession['changedFiles']>): NonNullable<HubSession['changedFiles']> {
+  const out: NonNullable<HubSession['changedFiles']> = [];
+  for (const f of list) {
+    if (typeof f?.path !== 'string') continue;
+    const p = f.path.split(/\\n(?:\+|@@|\*\*\*)/)[0];
+    if (p.length <= 600 && !out.some((x) => samePath(x.path, p))) out.push({ ...f, path: p });
+  }
+  return out;
+}
+
 /** Tells Claude how to show a file in the hub's editor. */
 const HUB_SYSTEM_PROMPT =
   'You are running inside iAgentHub, a desktop app that shows this terminal next to a code editor. ' +
@@ -215,6 +235,12 @@ const CODEX_SERVER_PROMPT =
 
 const INHERITED_SESSION_VARS = new Set(['CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT', 'AI_AGENT', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION']);
 
+/** The terminal shows the prompt of a shell: PowerShell, or the usual prompt on macOS and Linux. */
+function atShellPrompt(buffer: string): boolean {
+  const last = stripAnsi(buffer.slice(-3000)).replace(/\s+$/, '').split(/[\r\n]/).pop() ?? '';
+  return /PS ([A-Za-z]:|\\\\)[^>]*>$|\S+@\S+ .*[%$#]$/.test(last);
+}
+
 function stripAnsi(s: string): string {
   return s.replace(/\x1b\[[0-9;?<>=]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g, ' ');
 }
@@ -243,6 +269,9 @@ export class SessionManager extends EventEmitter {
   private saveTimer?: NodeJS.Timeout;
   private closing = false;
 
+  /** Keeps what files looked like before each request; set by the app. */
+  undo?: UndoStore;
+
   /** Whether an agent may use Server access; set by the app from the user's choice. */
   mayUseServers: (agent: AgentKind) => boolean = (a) => a === 'claude';
 
@@ -270,6 +299,9 @@ export class SessionManager extends EventEmitter {
         const meta: HubSession = { ...m, managed: true, alive: false, ranThisRun: false, status: 'ended', activity: undefined, waitingReason: undefined };
         // A group set before its time was kept still wins over "no group" from another computer.
         if (meta.group && !meta.groupAt) meta.groupAt = 1;
+        // Nothing lined up before the app closed is sent by itself now.
+        if (meta.queue?.length) Object.assign(meta, { queuePaused: true, queueNote: 'Paused since iAgentHub was closed.' });
+        if (meta.agent === 'codex' && meta.changedFiles) meta.changedFiles = realPaths(meta.changedFiles);
         // A saved id that is not a real conversation id is never used to resume.
         if (!UUID_RE.test(String(meta.claudeSessionId ?? ''))) continue;
         this.entries.set(meta.id, this.newEntry(meta));
@@ -299,7 +331,16 @@ export class SessionManager extends EventEmitter {
       });
     try {
       fs.mkdirSync(path.dirname(this.storeFile), { recursive: true });
-      fs.writeFileSync(this.storeFile, JSON.stringify({ sessions }, null, 2), 'utf8');
+      const text = JSON.stringify({ sessions }, null, 2);
+      const tmp = `${this.storeFile}.tmp`;
+      try {
+        // Never half a list, also when the computer stops in the middle.
+        fs.writeFileSync(tmp, text, 'utf8');
+        fs.renameSync(tmp, this.storeFile);
+      } catch {
+        // The file is held by a sync or backup program: write it in place.
+        fs.writeFileSync(this.storeFile, text, 'utf8');
+      }
     } catch (e) {
       console.error('[store] save failed', e);
     }
@@ -314,6 +355,7 @@ export class SessionManager extends EventEmitter {
     const prev = e.meta.status;
     if (prev !== status) e.meta.statusSince = Date.now();
     Object.assign(e.meta, extra, { status, updatedAt: Date.now() });
+    if (status === 'working') e.meta.limit = undefined;
     if (prev !== status) this.emit('status', { ...e.meta }, prev);
     this.changed();
   }
@@ -489,6 +531,8 @@ export class SessionManager extends EventEmitter {
     e.proc = proc;
     e.sawHook = false;
     e.trustWaiting = false;
+    e.draft = false;
+    e.reported = false;
     e.meta.alive = true;
     this.setStatus(e, 'starting', { activity: undefined, waitingReason: undefined });
 
@@ -523,7 +567,7 @@ export class SessionManager extends EventEmitter {
       const file = findCodexRollout(e.meta.claudeSessionId);
       if (file) {
         e.meta.transcriptPath = file;
-        e.codexFollower = new CodexFollower(file);
+        e.codexFollower = new CodexFollower(file, true);
         void e.codexFollower.read();
       }
     }
@@ -664,10 +708,90 @@ export class SessionManager extends EventEmitter {
     return { data: e.buffer, end: e.offset };
   }
 
+  /** Changes fields the app keeps for an instance. */
+  patch(id: string, p: Partial<Pick<HubSession, 'queue' | 'queuePaused' | 'queueNote' | 'autoContinue' | 'limit'>>) {
+    const e = this.entries.get(id);
+    if (!e) return;
+    Object.assign(e.meta, p);
+    this.changed();
+  }
+
+  /** Text was typed into its terminal and not sent yet. */
+  hasDraft(id: string): boolean {
+    return !!this.entries.get(id)?.draft;
+  }
+
+  /** Context window of a conversation, as Claude Code reports it. */
+  setWindow(sessionId: string, size: number) {
+    for (const e of this.entries.values()) {
+      if (agentOf(e.meta) !== 'claude' || e.meta.claudeSessionId !== sessionId) continue;
+      e.reported = true;
+      if (e.window === size) continue;
+      e.window = size;
+      if (e.usage) e.usage.size = size;
+      if (e.meta.usage) e.meta.usage = withCompact({ ...e.meta.usage, contextMax: size });
+      this.changed();
+    }
+  }
+
+  /**
+   * Whether the agent itself is known to run in its terminal. When it did not start or has ended, a shell is
+   * there, and a message typed into it would run as a command.
+   */
+  running(id: string): boolean {
+    const e = this.entries.get(id);
+    if (!e?.proc || e.meta.status === 'ended' || e.meta.status === 'starting') return false;
+    if (agentOf(e.meta) === 'codex' ? !e.codexFollower : !e.sawHook && !e.reported) return false;
+    return !atShellPrompt(e.buffer);
+  }
+
+  /** A shell stands in its terminal instead of the agent: what is typed there runs as a command. */
+  atShell(id: string): boolean {
+    const e = this.entries.get(id);
+    return !e?.proc || e.meta.status === 'ended' || atShellPrompt(e.buffer);
+  }
+
+  /**
+   * Types a message and presses Enter, but only when the text shows up in the input: with a menu or a question
+   * open, Enter would choose something there. `esc` closes such a message first.
+   */
+  async say(id: string, text: string, esc = false): Promise<boolean> {
+    const e = this.entries.get(id);
+    const proc = e?.proc;
+    if (!e || !proc || !this.running(id)) return false;
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    if (esc) {
+      proc.write('\x1b');
+      await wait(700);
+    }
+    const from = e.offset;
+    const want = text.replace(/\s+/g, '').slice(0, 14);
+    proc.write(asPaste(text));
+    for (let i = 0; i < 40; i++) {
+      await wait(100);
+      if (e.proc !== proc) return false;
+      const n = e.offset - from;
+      const seen = n > 0 ? stripAnsi(e.buffer.slice(-n)).replace(/\s+/g, '') : '';
+      if (seen.includes(want) || /\[Pasted(text|content)/i.test(seen)) {
+        await wait(200);
+        // Something asked in the meantime.
+        if (e.proc !== proc || e.meta.status === 'waiting') return false;
+        proc.write('\r');
+        e.draft = false;
+        return true;
+      }
+    }
+    return false;
+  }
+
   write(id: string, data: string) {
     const e = this.entries.get(id);
     if (!e?.proc) return;
     e.proc.write(data);
+    // What is typed but not sent yet; keys and reports of the terminal (Esc, arrows, mouse, focus) are not text.
+    const pasted = data.startsWith('\x1b[200~');
+    if (data === '\x03' || (!pasted && /^[^\x1b]*[\r\n]/.test(data))) e.draft = false;
+    else if (e.meta.status !== 'waiting' && (pasted ? data.length > 12 : !data.startsWith('\x1b') && data.replace(/[\x00-\x1f\x7f]/g, '') !== '')) e.draft = true;
     // Answering a question Codex showed on screen: it carries on, the next file entry tells what it does.
     if (e.codexAsk && (data.includes('\r') || /^[yYnNaA12]$/.test(data) || data === '\x1b')) {
       e.codexAsk = false;
@@ -988,6 +1112,8 @@ export class SessionManager extends EventEmitter {
     switch (p.hook_event_name) {
       case 'UserPromptSubmit': {
         const prompt = typeof p.prompt === 'string' ? p.prompt.trim() : '';
+        e.draft = false;
+        if (e.meta.managed) this.undo?.begin(e.meta.id, prompt);
         const extra: Partial<HubSession> = { activity: 'Thinking…', waitingReason: undefined };
         if (prompt) {
           extra.lastPrompt = prompt;
@@ -1003,11 +1129,19 @@ export class SessionManager extends EventEmitter {
         if (!p.agent_id && tool === 'AskUserQuestion') this.setStatus(e, 'waiting', { waitingReason: 'Asking you a question' });
         else if (!p.agent_id && tool === 'ExitPlanMode') this.setStatus(e, 'waiting', { waitingReason: 'The plan is ready for your approval' });
         else this.setStatus(e, 'working', { activity: sub + describeTool(tool, p.tool_input), waitingReason: undefined });
-        if (EDIT_TOOLS.has(tool)) this.rememberOriginal(e, localToolFile(p, e));
+        if (EDIT_TOOLS.has(tool)) {
+          const f = localToolFile(p, e);
+          this.rememberOriginal(e, f);
+          if (f && e.meta.managed) this.undo?.before(e.meta.id, f);
+        }
         break;
       }
       case 'PostToolUse':
-        if (EDIT_TOOLS.has(String(p.tool_name ?? ''))) this.noteChanged(e, localToolFile(p, e));
+        if (EDIT_TOOLS.has(String(p.tool_name ?? ''))) {
+          const f = localToolFile(p, e);
+          this.noteChanged(e, f);
+          if (f && e.meta.managed) this.undo?.after(e.meta.id, f);
+        }
         if (status !== 'working' && status !== 'ended') this.setStatus(e, 'working', { waitingReason: undefined, activity: e.meta.activity ?? 'Thinking…' });
         break;
       case 'PermissionRequest':
@@ -1089,7 +1223,10 @@ export class SessionManager extends EventEmitter {
     if (!m.lastPrompt && info.lastPrompt) m.lastPrompt = info.lastPrompt;
     if (info.lastAssistant && (m.status !== 'working' || !m.lastAssistant)) m.lastAssistant = info.lastAssistant;
     if (!m.cwd && info.cwd) m.cwd = info.cwd;
-    if (!e.usage || e.usage.file !== file) e.usage = new UsageTracker(file);
+    if (!e.usage || e.usage.file !== file) {
+      e.usage = new UsageTracker(file);
+      e.usage.size = e.window ?? 0;
+    }
     if (await e.usage.update()) m.usage = { ...e.usage.info };
     this.changed();
   }

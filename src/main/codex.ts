@@ -167,11 +167,16 @@ function describeCall(name: string, args: string): string {
 }
 
 /** Files named in an apply_patch call. */
-function patchFiles(args: string, cwd: string): { path: string; kind: 'new' | 'edited' }[] {
+export function patchFiles(args: string, cwd: string): { path: string; kind: 'new' | 'edited' }[] {
   const out: { path: string; kind: 'new' | 'edited' }[] = [];
-  for (const m of args.matchAll(/\*\*\* (Add|Update) File: (.+)/g)) {
-    const f = m[2].replace(/\\n$/, '').trim();
-    if (f) out.push({ path: path.resolve(cwd || process.cwd(), f), kind: m[1] === 'Add' ? 'new' : 'edited' });
+  // The patch can stand inside a string of a script or of JSON: its line ends are then written as \n.
+  let text = args;
+  for (let i = 0; i < 3 && /\*\*\* Begin Patch\\+[nr]/.test(text); i++)
+    text = text.replace(/\\([\\nrt"'`/])/g, (_m, c: string) => (c === 'n' ? '\n' : c === 'r' ? '\r' : c === 't' ? '\t' : c));
+  for (const m of text.matchAll(/\*\*\* (Add|Update) File: ([^\r\n]+)/g)) {
+    const f = m[2].trim();
+    // Anything longer is not a path.
+    if (f && f.length <= 400) out.push({ path: path.resolve(cwd || process.cwd(), f), kind: m[1] === 'Add' ? 'new' : 'edited' });
   }
   return out;
 }
@@ -343,13 +348,22 @@ export async function readCodexMeta(file: string): Promise<{ id: string; cwd?: s
 export class CodexFollower {
   private pos = 0;
   private carry = '';
-  constructor(public readonly file: string) {}
+  /** `fromEnd`: only what is written from now on. Conversations grow to hundreds of MB and were shown already. */
+  constructor(
+    public readonly file: string,
+    private fromEnd = false,
+  ) {}
 
   async read(): Promise<string[]> {
     let fh: fs.FileHandle | undefined;
     try {
       fh = await fs.open(this.file, 'r');
       const { size } = await fh.stat();
+      if (this.fromEnd) {
+        this.fromEnd = false;
+        this.pos = size;
+        return [];
+      }
       if (size < this.pos) {
         this.pos = 0;
         this.carry = '';

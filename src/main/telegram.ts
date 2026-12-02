@@ -4,7 +4,8 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { safeStorage } from 'electron';
 import { asPaste } from '../shared/paste';
-import type { HubSession, TelegramState } from '../shared/types';
+import { visible } from '../shared/visible';
+import type { AccessChoice, AccessRequest, HubSession, TelegramState } from '../shared/types';
 
 type Kind = 'waiting' | 'done' | 'error' | 'scheduled';
 
@@ -22,6 +23,8 @@ interface Saved {
   events?: TelegramState['events'];
   onlyAway?: boolean;
   allowReplies?: boolean;
+  /** Server requests come to the chat and can be answered there. Off unless the user turned it on. */
+  approvals?: boolean;
   /** Which instance each sent message was about (message id, instance id), newest last. */
   sent?: [number, string][];
   /** The instance last written to from Telegram; plain messages go there. */
@@ -32,6 +35,14 @@ export interface TelegramHandlers {
   list(): HubSession[];
   write(id: string, data: string): void;
   name(s: HubSession): string;
+  /** Answers a server request that still waits; false when it does not any more. */
+  decide(requestId: string, choice: AccessChoice): boolean;
+  /** Whether a server request still waits. */
+  waits(requestId: string): boolean;
+  /** The agent is not in its terminal any more, so text would run as a command. */
+  atShell(id: string): boolean;
+  /** What was done today, as text. */
+  today(): Promise<string>;
 }
 
 const API = 'https://api.telegram.org';
@@ -39,6 +50,14 @@ const TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
 /** A linked chat can type into the terminals, so the link code is long, random and short-lived. */
 const LINK_TTL = 30 * 60_000;
 const newLinkCode = () => randomBytes(16).toString('base64url');
+/** A request that is longer can not be shown whole in one message, so it is answered in iAgentHub. */
+const MAX_APPROVAL = 3200;
+/** What may be answered from the phone; longer approvals only in iAgentHub. */
+const PHONE_CHOICES: { id: AccessChoice; label: string; done: string }[] = [
+  { id: 'once', label: 'This command only', done: 'Allowed: this command only' },
+  { id: '30m', label: '30 min', done: 'Allowed for 30 min' },
+  { id: 'deny', label: "Don't allow", done: 'Not allowed' },
+];
 const DEFAULT_EVENTS: TelegramState['events'] = { waiting: true, done: true, error: true, scheduled: true };
 
 function statusWord(s: HubSession): string {
@@ -111,6 +130,7 @@ export class TelegramManager extends EventEmitter {
       events: { ...DEFAULT_EVENTS, ...(this.data.events ?? {}) },
       onlyAway: this.data.onlyAway !== false,
       allowReplies: this.data.allowReplies !== false,
+      approvals: this.data.approvals === true,
       secure: safeStorage.isEncryptionAvailable(),
       error: this.lastError,
       lastSent: this.lastSent,
@@ -158,6 +178,8 @@ export class TelegramManager extends EventEmitter {
       botName: me.username,
       chatId: undefined,
       chatName: undefined,
+      // A new bot or chat never inherits the right to approve.
+      approvals: undefined,
       linkCode: newLinkCode(),
       linkCodeAt: Date.now(),
       enabled: true,
@@ -168,7 +190,12 @@ export class TelegramManager extends EventEmitter {
     return this.state();
   }
 
-  set(patch: Partial<Pick<TelegramState, 'enabled' | 'events' | 'onlyAway' | 'allowReplies'>>): TelegramState {
+  set(patch: Partial<Pick<TelegramState, 'enabled' | 'events' | 'onlyAway' | 'allowReplies' | 'approvals'>>): TelegramState {
+    if (typeof patch.approvals === 'boolean') {
+      this.data.approvals = patch.approvals;
+      // Buttons sent before stop working.
+      if (!patch.approvals) for (const id of [...this.asked.keys()]) void this.closeApproval(id, 'Answer it in iAgentHub.');
+    }
     if (typeof patch.enabled === 'boolean') this.data.enabled = patch.enabled;
     if (typeof patch.onlyAway === 'boolean') this.data.onlyAway = patch.onlyAway;
     if (typeof patch.allowReplies === 'boolean') this.data.allowReplies = patch.allowReplies;
@@ -262,6 +289,68 @@ export class TelegramManager extends EventEmitter {
     void this.send(`${title}\n${body.length > 1500 ? body.slice(0, 1499) + '…' : body}\n\n${agent} · ${folder}${hint}`, s.id);
   }
 
+  // ---------- server requests ----------
+
+  /** Requests shown in the chat: which message, and its text. */
+  private asked = new Map<string, { messageId: number; text: string }>();
+
+  /** A server request, with buttons, when the user allowed that. */
+  async askApproval(r: AccessRequest, appFocused: boolean) {
+    const st = this.state();
+    const token = this.token();
+    if (!st.enabled || !st.approvals || !token || !this.data.chatId || (st.onlyAway && appFocused)) return;
+    const cmd = visible(r.detail);
+    const head = `${r.instance} wants to ${r.kind === 'ssh' ? 'run a command on' : 'call the web API of'} ${r.entryName} (${r.host})`;
+    if (head.length + cmd.length > MAX_APPROVAL) return this.send(`${head}.\n\nThe command is too long to show here whole (${cmd.length} characters). Answer it in iAgentHub.`);
+    const text = `${head}:\n\n${cmd}\n\n30 min allows any command of this instance on this server.`;
+    try {
+      const m = (await this.call(token, 'sendMessage', {
+        chat_id: this.data.chatId,
+        text,
+        disable_web_page_preview: true,
+        reply_markup: { inline_keyboard: [PHONE_CHOICES.slice(0, 2), PHONE_CHOICES.slice(2)].map((row) => row.map((c) => ({ text: c.label, callback_data: `a:${r.id}:${c.id}` }))) },
+      })) as { message_id?: number };
+      if (!m.message_id) return;
+      this.asked.set(r.id, { messageId: m.message_id, text });
+      // Answered while the message was on its way.
+      if (!this.h.waits(r.id)) void this.closeApproval(r.id, 'It no longer waits.');
+      this.lastSent = Date.now();
+    } catch (e) {
+      this.lastError = (e as Error).message;
+      this.emit('changed', this.state());
+    }
+  }
+
+  /** It was answered, here or in iAgentHub: the buttons go and the message says how. */
+  async closeApproval(requestId: string, how: AccessChoice | string) {
+    const a = this.asked.get(requestId);
+    const token = this.token();
+    if (!a) return;
+    this.asked.delete(requestId);
+    if (!token || !this.data.chatId) return;
+    const words: Record<string, string> = { '2h': 'Allowed for 2 hours', '8h': 'Allowed for 8 hours' };
+    const done = PHONE_CHOICES.find((c) => c.id === how)?.done ?? words[how] ?? how;
+    try {
+      await this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: a.messageId, text: `${a.text}\n\n${done}`, disable_web_page_preview: true });
+    } catch {
+      /* the message stays as it was; its buttons do nothing any more */
+    }
+  }
+
+  private async onButton(token: string, q: { id: string; data?: string; from?: { id: number }; message?: { message_id: number; chat?: { id: number } } }) {
+    const answer = (text: string) => this.call(token, 'answerCallbackQuery', { callback_query_id: q.id, text }).catch(() => {});
+    // Only the linked private chat, only the person it belongs to, only on the message this request was sent as.
+    if (!this.data.chatId || q.from?.id !== this.data.chatId || q.message?.chat?.id !== this.data.chatId) return answer('Not allowed.');
+    const m = /^a:([0-9a-f-]{36}):(once|30m|deny)$/.exec(q.data ?? '');
+    const shown = m ? this.asked.get(m[1]) : undefined;
+    if (!m || !shown || shown.messageId !== q.message?.message_id) return answer('This request no longer waits.');
+    const st = this.state();
+    if (!st.enabled || !st.approvals) return answer('Turned off in iAgentHub → Settings → Telegram.');
+    const ok = this.h.decide(m[1], m[2] as AccessChoice);
+    if (!ok) void this.closeApproval(m[1], 'It no longer waits.');
+    await answer(ok ? PHONE_CHOICES.find((c) => c.id === m[2])!.done : 'This request no longer waits.');
+  }
+
   // ---------- receiving ----------
 
   private stopPolling() {
@@ -285,13 +374,15 @@ export class TelegramManager extends EventEmitter {
     while (this.polling) {
       this.stopPoll = new AbortController();
       try {
-        const ups = (await this.call(token, 'getUpdates', { offset: this.offset, timeout: 25, allowed_updates: ['message'] }, AbortSignal.any([this.stopPoll.signal, AbortSignal.timeout(40_000)]))) as {
+        const ups = (await this.call(token, 'getUpdates', { offset: this.offset, timeout: 25, allowed_updates: ['message', 'callback_query'] }, AbortSignal.any([this.stopPoll.signal, AbortSignal.timeout(40_000)]))) as {
           update_id: number;
           message?: { message_id: number; text?: string; chat: { id: number; type: string; first_name?: string; username?: string }; reply_to_message?: { message_id: number } };
+          callback_query?: { id: string; data?: string; from?: { id: number }; message?: { message_id: number; chat?: { id: number } } };
         }[];
         for (const u of ups) {
           this.offset = u.update_id + 1;
           if (u.message) await this.onMessage(token, u.message);
+          else if (u.callback_query) await this.onButton(token, u.callback_query);
         }
       } catch (e) {
         if (!this.polling) break;
@@ -330,8 +421,9 @@ export class TelegramManager extends EventEmitter {
     // Nobody else may talk to the instances.
     if (m.chat.id !== this.data.chatId) return;
     if (/^\/list\b/i.test(text) || /^\/start\b/i.test(text)) return this.sendList();
+    if (/^\/today\b/i.test(text)) return this.send(await this.h.today().catch(() => 'Today could not be put together.'));
     if (/^\/help\b/i.test(text))
-      return this.send('Reply to a notification to type into that instance.\n/list shows the instances with numbers.\n/send 2 your text types into instance 2.');
+      return this.send('Reply to a notification to type into that instance.\n/list shows the instances with numbers.\n/today shows what was done today.\n/send 2 your text types into instance 2.');
     if (this.data.allowReplies === false) return this.send('Answering from Telegram is turned off in iAgentHub → Settings → Telegram.');
     let target: string | undefined;
     let body = text;
@@ -354,6 +446,7 @@ export class TelegramManager extends EventEmitter {
     if (!target) return this.send('Which instance? Reply to a notification, or use /send <number> <text> (numbers from /list).');
     const s = this.h.list().find((x) => x.id === target);
     if (!s || !s.alive) return this.send('That instance is not running any more.');
+    if (this.h.atShell(s.id)) return this.send(`${s.agent === 'codex' ? 'Codex' : 'Claude'} is not running in ${this.h.name(s)} any more, so nothing was sent: it would run as a command there. Open it again in iAgentHub.`);
     if (this.data.lastTarget !== s.id) {
       this.data.lastTarget = s.id;
       this.save();

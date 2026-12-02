@@ -1,0 +1,18 @@
+.modal.board-modal { width: calc(100vw - 48px); height: calc(100vh - 48px); display: flex; flex-direction: column; }
+.board-bar { display: flex; gap: 8px; padding: 12px 20px 0; }
+.board-bar .search { max-width: 320px; }
+.board-bar select { max-width: 220px; color: var(--text); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); padding: 6px 8px; font: inherit; }
+.board { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(210px, 1fr)); gap: 14px; padding: 14px 20px 20px; overflow-x: auto; }
+.board-col { min-height: 0; display: flex; flex-direction: column; }
+.board-col h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12.5px; font-weight: 600; }
+.board-col h3 .count { color: var(--text-3); font-weight: 400; }
+.board-col.s-waiting .signal-dot { background: var(--waiting); }
+.board-col.s-idle .signal-dot { background: var(--idle); }
+.board-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.board-card { flex: none; display: flex; flex-direction: column; gap: 4px; width: 100%; text-align: left; padding: 9px 10px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--ink-1); color: var(--text); font: inherit; cursor: pointer; }
+.board-card:hover, .board-card:focus-visible { border-color: var(--focus); outline: none; }
+.board-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.board-top b { flex: 1; min-width: 0; font-weight: 600; }
+.board-top small, .board-where { color: var(--text-3); font-size: 11.5px; }
+.board-what { color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
+.scrim:has(.board-modal), .scrim:has(.daily-modal) { padding-top: 24px; }

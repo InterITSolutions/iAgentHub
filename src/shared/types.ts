@@ -2,6 +2,45 @@ export type SessionStatus = 'starting' | 'working' | 'waiting' | 'idle' | 'ended
 
 export type AgentKind = 'claude' | 'codex';
 
+export interface TokenCounts {
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+}
+
+export interface StatsRow extends TokenCounts {
+  cwd: string;
+  agent: AgentKind;
+  day: string;
+}
+
+export interface StatsProgress {
+  scanned: number;
+  total: number;
+}
+
+/** Colour, notes and tasks of a group. */
+export interface GroupInfo {
+  /** 1 to 8. */
+  colour?: number;
+  notes: string;
+  tasks: { id: string; text: string; done: boolean }[];
+}
+
+export interface DailyProject {
+  name: string;
+  cwd: string;
+  instances: { id: string; title: string; agent: AgentKind; status: SessionStatus; answer?: string; waits?: string }[];
+  commits: { hash: string; at: number; subject: string }[];
+}
+
+/** What was done on a day (YYYY-MM-DD). */
+export interface Daily {
+  day: string;
+  projects: DailyProject[];
+}
+
 export interface HubSession {
   /** Hub's own id for this instance (stable across /clear and resume). */
   id: string;
@@ -48,10 +87,42 @@ export interface HubSession {
   openAtExit?: boolean;
   /** Files Claude created or edited in this instance, newest first. */
   changedFiles?: ChangedFile[];
+  /** Messages sent one after the other whenever it is ready. */
+  queue?: QueuedMessage[];
+  queuePaused?: boolean;
+  /** Why the queue waits. */
+  queueNote?: string;
+  /** Continue by itself when a usage limit that stopped it is over. */
+  autoContinue?: boolean;
+  /** A usage limit stopped it; `until` is when that is over, if known. */
+  limit?: { at: number; until?: number };
   /** Name of the other computer where this conversation is open right now (Settings → Devices). */
   openOn?: string;
   /** Came from another computer: its name. */
   syncedFrom?: string;
+}
+
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  /** Goes to this other instance once the one it is lined up in is ready. */
+  to?: string;
+  /** With the last answer of the instance it is lined up in. */
+  withAnswer?: boolean;
+  at: number;
+  /** Came from another instance: its name. */
+  from?: string;
+}
+
+/** The files one request changed, and how to take that back. */
+export interface UndoStep {
+  id: string;
+  at: number;
+  prompt: string;
+  files: { path: string; kind: 'new' | 'edited'; skipped?: boolean }[];
+  undone?: boolean;
+  /** It is itself an undo. */
+  undo?: boolean;
 }
 
 export interface SyncOptions {
@@ -170,6 +241,10 @@ export interface UsageInfo {
   /** Tokens the last answer had in context. */
   context: number;
   contextMax: number;
+  /** Where the conversation is compacted by itself; missing when that is off or not known. */
+  compactAt?: number;
+  /** compactAt is Claude Code's usual size, not one read from its settings. */
+  compactGuess?: boolean;
   totalIn: number;
   totalOut: number;
 }
@@ -470,6 +545,8 @@ export interface TelegramState {
   onlyAway: boolean;
   /** Replies in Telegram are typed into the instance. */
   allowReplies: boolean;
+  /** Server requests come to the chat with buttons to answer them. */
+  approvals: boolean;
   /** The token could be stored encrypted by the operating system. */
   secure: boolean;
   error?: string;
@@ -567,6 +644,25 @@ export interface HubApi {
   rename(id: string, name: string): Promise<void>;
   /** Puts instances in a group; an empty name takes them out. */
   setGroup(ids: string[], group: string): Promise<void>;
+  statistics(): Promise<StatsRow[]>;
+  onStatisticsProgress(cb: (progress: StatsProgress) => void): () => void;
+  daily(day: string): Promise<Daily>;
+  dailyText(day: string): Promise<string>;
+  groups(): Promise<Record<string, GroupInfo>>;
+  setGroupInfo(name: string, patch: Partial<GroupInfo>): Promise<Record<string, GroupInfo>>;
+  renameGroupInfo(from: string, to: string): Promise<Record<string, GroupInfo>>;
+  queueAdd(id: string, q: { text: string; to?: string; withAnswer?: boolean }): Promise<void>;
+  queueRemove(id: string, item: string): Promise<void>;
+  queuePause(id: string, on: boolean): Promise<void>;
+  autoContinue(id: string, on: boolean): Promise<void>;
+  /** Asks the instance for a handover and starts a new one with it. */
+  handover(id: string): Promise<void>;
+  undoSteps(id: string): Promise<UndoStep[]>;
+  undoStep(id: string, step: string): Promise<UndoStep[]>;
+  /** Folder for conversations without a project. */
+  chatFolder(): Promise<string>;
+  /** Makes a new project folder and gives its path. */
+  newProject(name: string): Promise<string>;
   snapshot(id: string): Promise<Snapshot>;
   write(id: string, data: string): void;
   resize(id: string, cols: number, rows: number): void;
@@ -630,7 +726,7 @@ export interface HubApi {
   setPrompts(list: SavedPrompt[]): Promise<SavedPrompt[]>;
   telegram(): Promise<TelegramState>;
   telegramSetToken(token: string): Promise<TelegramState>;
-  telegramSet(patch: Partial<Pick<TelegramState, 'enabled' | 'events' | 'onlyAway' | 'allowReplies'>>): Promise<TelegramState>;
+  telegramSet(patch: Partial<Pick<TelegramState, 'enabled' | 'events' | 'onlyAway' | 'allowReplies' | 'approvals'>>): Promise<TelegramState>;
   telegramTest(): Promise<TelegramState>;
   telegramForget(): Promise<TelegramState>;
   onTelegram(cb: (t: TelegramState) => void): () => void;
