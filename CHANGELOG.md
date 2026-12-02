@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.6 (2 Dec 2026)
+
+- Groups stay when another computer sends its copy of the instance list: only a group changed there later than here is taken over
+- Server access: when Claude sends several commands at once, allowing one for 30 minutes, 2 hours or 8 hours allows the others waiting for that server too, and the window no longer asks again for each one
+- Server access: saying no answers all the commands waiting for that server at once
+
 ## 1.3.5 (1 Dec 2026)
 
 - Devices: Claude's memory list (MEMORY.md) written on two computers is joined, so a memory saved on one is never lost when the other one syncs

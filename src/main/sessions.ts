@@ -239,6 +239,8 @@ export class SessionManager extends EventEmitter {
       for (const m of raw.sessions ?? []) {
         if (!m?.id || !m.cwd) continue;
         const meta: HubSession = { ...m, managed: true, alive: false, ranThisRun: false, status: 'ended', activity: undefined, waitingReason: undefined };
+        // A group set before its time was kept still wins over "no group" from another computer.
+        if (meta.group && !meta.groupAt) meta.groupAt = 1;
         // A saved id that is not a real conversation id is never used to resume.
         if (!UUID_RE.test(String(meta.claudeSessionId ?? ''))) continue;
         this.entries.set(meta.id, this.newEntry(meta));
@@ -729,7 +731,7 @@ export class SessionManager extends EventEmitter {
       const sid = m.claudeSessionId?.toLowerCase();
       if (!m.managed || !sid || !UUID_RE.test(sid)) continue;
       const key = `${agentOf(m)}:${sid}`;
-      items[key] = { agent: agentOf(m), conv: sid, cwd: m.cwd, name: m.name, group: m.group, aiTitle: m.aiTitle, firstPrompt: m.firstPrompt, createdAt: m.createdAt };
+      items[key] = { agent: agentOf(m), conv: sid, cwd: m.cwd, name: m.name, group: m.group ?? '', groupAt: m.groupAt ?? 0, aiTitle: m.aiTitle, firstPrompt: m.firstPrompt, createdAt: m.createdAt };
       times[key] = m.createdAt;
     }
     return { items, times };
@@ -737,7 +739,7 @@ export class SessionManager extends EventEmitter {
 
   /** Instances from another computer: added here as closed, or their names brought up to date; removed ones leave the list. */
   applySynced(
-    set: Record<string, { agent?: AgentKind; conv?: string; cwd?: string; name?: string; group?: string; aiTitle?: string; firstPrompt?: string; createdAt?: number }>,
+    set: Record<string, { agent?: AgentKind; conv?: string; cwd?: string; name?: string; group?: string; groupAt?: number; aiTitle?: string; firstPrompt?: string; createdAt?: number }>,
     del: string[],
     ctx: { mapCwd(cwd: string): string | null; hasConversation(kind: AgentKind, id: string): boolean; peerName: string },
   ): string[] {
@@ -754,7 +756,13 @@ export class SessionManager extends EventEmitter {
           have.meta.name = it.name || undefined;
           if (it.aiTitle) have.meta.aiTitle = it.aiTitle;
         }
-        have.meta.group = typeof it.group === 'string' && it.group.trim() ? it.group.trim().slice(0, 80) : undefined;
+        // The group is taken only when it was changed there after it was changed here: a newer title or an
+        // older version of iAgentHub on the other computer never takes an instance out of its group.
+        const theirAt = typeof it.groupAt === 'number' ? it.groupAt : 0;
+        if (theirAt > (have.meta.groupAt ?? 0)) {
+          have.meta.group = typeof it.group === 'string' && it.group.trim() ? it.group.trim().slice(0, 80) : undefined;
+          have.meta.groupAt = theirAt;
+        }
         done.push(key);
         continue;
       }
@@ -770,6 +778,7 @@ export class SessionManager extends EventEmitter {
         cwd,
         name: it.name || undefined,
         group: typeof it.group === 'string' && it.group.trim() ? it.group.trim().slice(0, 80) : undefined,
+        groupAt: typeof it.groupAt === 'number' ? it.groupAt : undefined,
         aiTitle: it.aiTitle,
         firstPrompt: it.firstPrompt,
         status: 'ended',
@@ -808,6 +817,7 @@ export class SessionManager extends EventEmitter {
       const e = this.entries.get(id);
       if (!e || !e.meta.managed || e.meta.group === g) continue;
       e.meta.group = g;
+      e.meta.groupAt = Date.now();
       any = true;
     }
     if (any) this.changed();

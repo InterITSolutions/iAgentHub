@@ -1,6 +1,15 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.3.6',
+    date: '2 Dec 2026',
+    items: [
+      'Groups stay when another computer sends its copy of the instance list: only a group changed there later than here is taken over',
+      'Server access: when Claude sends several commands at once, allowing one for 30 minutes, 2 hours or 8 hours allows the others waiting for that server too, and the window no longer asks again for each one',
+      'Server access: saying no answers all the commands waiting for that server at once',
+    ],
+  },
+  {
     version: '1.3.5',
     date: '1 Dec 2026',
     items: [

@@ -14,6 +14,8 @@ export interface HubSession {
   name?: string;
   /** Group the user put it in (any instances, Claude Code or Codex, open or closed). */
   group?: string;
+  /** When the group was last set or taken away, so another computer's older list does not undo it. */
+  groupAt?: number;
   /** Title Claude Code generated for the conversation. */
   aiTitle?: string;
   firstPrompt?: string;

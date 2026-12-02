@@ -261,6 +261,16 @@ export class AccessManager extends EventEmitter {
       });
       for (const w of p.waiters) w('allow');
     }
+    // Other questions already waiting from the same instance for the same server (Claude often sends several commands at once):
+    // an approval for a set time covers them, and a no answers them too, so the window does not ask again for each one.
+    if (choice !== 'once') {
+      const same = this.pending.filter((x) => x.hubId === p.hubId && x.entryId === p.entryId);
+      this.pending = this.pending.filter((x) => !same.includes(x));
+      for (const q of same) {
+        if (choice === 'deny') this.addLog({ instance: q.instance, entryName: q.entryName, kind: q.kind, detail: q.detail, result: 'denied' });
+        for (const w of q.waiters) w(choice === 'deny' ? 'deny' : 'allow');
+      }
+    }
     this.changed();
     return this.state();
   }
