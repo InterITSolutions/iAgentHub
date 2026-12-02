@@ -661,8 +661,8 @@ export interface HubApi {
   undoStep(id: string, step: string): Promise<UndoStep[]>;
   /** Folder for conversations without a project. */
   chatFolder(): Promise<string>;
-  /** Makes a new project folder and gives its path. */
-  newProject(name: string): Promise<string>;
+  /** Makes a new project folder, in the projects folder or in the given one, and gives its path. */
+  newProject(name: string, parent?: string): Promise<string>;
   snapshot(id: string): Promise<Snapshot>;
   write(id: string, data: string): void;
   resize(id: string, cols: number, rows: number): void;

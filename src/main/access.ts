@@ -674,7 +674,7 @@ function touches(tool: string, input: Record<string, unknown>, cwd: string, file
       if (!named) continue;
       // Run in that folder, or a name only iAgentHub uses.
       if ((cwd && sameFile(cwd, dir)) || base.startsWith('access-')) return 'yes';
-      if (base === 'access.json') maybe = true;
+      if (base === 'access.json' || base === 'telegram.json') maybe = true;
     }
     return maybe ? 'maybe' : null;
   }
@@ -704,7 +704,7 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
   const flat = slashes(text).toLowerCase();
   const hitsFile = hit === 'yes' || protectedFiles.some((f) => flat.includes(slashes(f).toLowerCase()));
   if (!hitsFile && hit === 'maybe')
-    return { decision: 'ask', reason: 'iAgentHub: this command names a file called access.json. Allow it only if it is not the one that says which servers Claude may use.' };
+    return { decision: 'ask', reason: 'iAgentHub: this command names a file called access.json or telegram.json. Allow it only if it is not the one of iAgentHub that says who may approve server access.' };
   if (hitsFile || BLOCKED.some((r) => r.test(text)))
     return {
       decision: 'deny',

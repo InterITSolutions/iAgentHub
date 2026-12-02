@@ -1023,11 +1023,13 @@ function registerIpc() {
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   });
-  ipcMain.handle('hub:newProject', (_e, raw: string) => {
+  ipcMain.handle('hub:newProject', (_e, raw: string, where?: string) => {
     const name = String(raw ?? '').trim();
     if (!name) throw new Error('Give the project a name.');
     if (name.length > 80 || /[<>:"/\\|?*\x00-\x1f]/.test(name) || /^\.|[. ]$/.test(name) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)) throw new Error('This name can not be used for a folder.');
-    const dir = path.join(fullPrefs().projectsRoot!, name);
+    const parent = String(where ?? '').trim();
+    if (parent && (!path.isAbsolute(parent) || !fs.statSync(parent, { throwIfNoEntry: false })?.isDirectory())) throw new Error('The folder to create it in was not found.');
+    const dir = path.join(parent || fullPrefs().projectsRoot!, name);
     if (fs.existsSync(dir)) throw new Error(`"${name}" is already there. Choose it under Project.`);
     fs.mkdirSync(dir, { recursive: true });
     return dir;

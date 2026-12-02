@@ -54,6 +54,7 @@ export function NewSessionModal({
   const [codex] = useCodexState();
   const [kind, setKind] = useState<'project' | 'new' | 'none'>('project');
   const [newName, setNewName] = useState('');
+  const [newIn, setNewIn] = useState('');
   const [cwd, setCwd] = useState(initialCwd ?? '');
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
@@ -123,6 +124,11 @@ export function NewSessionModal({
     if (p) setCwd(p);
   };
 
+  const pickNewIn = async () => {
+    const p = await hub.pickFolder(newIn.trim() || root || undefined, 'Choose where to create the project');
+    if (p) setNewIn(p);
+  };
+
   const enableGit = async () => {
     setGitBusy(true);
     setError('');
@@ -143,7 +149,7 @@ export function NewSessionModal({
     setError('');
     try {
       if (agent === 'codex' && codex && !codex.installed) throw new Error('Codex is not installed yet. Install it in Settings → Claude and Codex, then start the instance.');
-      const dir = kind === 'none' ? await hub.chatFolder() : kind === 'new' ? await hub.newProject(newName) : cwd.trim();
+      const dir = kind === 'none' ? await hub.chatFolder() : kind === 'new' ? await hub.newProject(newName, newIn.trim() || undefined) : cwd.trim();
       // Made now: if starting fails, the next try uses the same folder.
       if (kind === 'new') {
         setCwd(dir);
@@ -190,11 +196,25 @@ export function NewSessionModal({
         </div>
 
         {kind === 'new' && (
+          <>
           <label className="field">
             <span>Project name</span>
             <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="E.g. Website" spellCheck={false} maxLength={80} />
-            <small className="muted">A new folder in {root || 'the projects folder'}.</small>
           </label>
+          <label className="field">
+            <span>Create it in</span>
+            <div className="folder-row">
+              <input value={newIn} onChange={(e) => setNewIn(e.target.value)} placeholder={root || 'The projects folder'} spellCheck={false} />
+              <button type="button" className="btn" onClick={() => void pickNewIn()}>
+                Browse…
+              </button>
+            </div>
+            <small className="muted">
+              A new folder is made there when the instance starts.
+              {newIn.trim() && !sameFolder(newIn.trim(), root) ? ' Outside the projects folder it is not in the project list; choose it with Browse next time.' : ''}
+            </small>
+          </label>
+          </>
         )}
 
         {kind === 'project' && (
@@ -211,6 +231,20 @@ export function NewSessionModal({
             <p className="muted small">
               No projects in {root || 'the projects folder'}. Pick a folder below, or change the projects folder in Settings.
             </p>
+          )}
+          {projects !== null && projects.length > 0 && shown.length === 0 && (
+            <div className="folder-row">
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => {
+                  setNewName(find.trim());
+                  setKind('new');
+                }}
+              >
+                Create project “{find.trim()}”
+              </button>
+            </div>
           )}
           {shown.length > 0 && (
             <div className="projects">

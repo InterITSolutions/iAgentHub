@@ -25,6 +25,8 @@ interface Saved {
   allowReplies?: boolean;
   /** Server requests come to the chat and can be answered there. Off unless the user turned it on. */
   approvals?: boolean;
+  /** The same, sealed by the operating system together with the chat it counts for. Only this one counts. */
+  approvalsKey?: string;
   /** Which instance each sent message was about (message id, instance id), newest last. */
   sent?: [number, string][];
   /** The instance last written to from Telegram; plain messages go there. */
@@ -130,7 +132,7 @@ export class TelegramManager extends EventEmitter {
       events: { ...DEFAULT_EVENTS, ...(this.data.events ?? {}) },
       onlyAway: this.data.onlyAway !== false,
       allowReplies: this.data.allowReplies !== false,
-      approvals: this.data.approvals === true,
+      approvals: this.approvalsOn(),
       secure: safeStorage.isEncryptionAvailable(),
       error: this.lastError,
       lastSent: this.lastSent,
@@ -152,6 +154,17 @@ export class TelegramManager extends EventEmitter {
       console.error('[telegram] save failed', e);
     }
     this.emit('changed', this.state());
+  }
+
+  /** Allowed by the user here, for the chat linked now: text written into the file by something else does not count. */
+  private approvalsOn(): boolean {
+    if (!this.data.approvalsKey || !this.data.chatId || !safeStorage.isEncryptionAvailable()) return false;
+    try {
+      const k = JSON.parse(safeStorage.decryptString(Buffer.from(this.data.approvalsKey, 'base64'))) as { approvals?: boolean; chat?: number };
+      return k.approvals === true && k.chat === this.data.chatId;
+    } catch {
+      return false;
+    }
   }
 
   private token(): string | undefined {
@@ -180,6 +193,7 @@ export class TelegramManager extends EventEmitter {
       chatName: undefined,
       // A new bot or chat never inherits the right to approve.
       approvals: undefined,
+      approvalsKey: undefined,
       linkCode: newLinkCode(),
       linkCodeAt: Date.now(),
       enabled: true,
@@ -192,7 +206,10 @@ export class TelegramManager extends EventEmitter {
 
   set(patch: Partial<Pick<TelegramState, 'enabled' | 'events' | 'onlyAway' | 'allowReplies' | 'approvals'>>): TelegramState {
     if (typeof patch.approvals === 'boolean') {
-      this.data.approvals = patch.approvals;
+      if (patch.approvals && !safeStorage.isEncryptionAvailable()) throw new Error('This system can not seal the setting, so server access can not be approved from Telegram here.');
+      this.data.approvals = undefined;
+      this.data.approvalsKey =
+        patch.approvals && this.data.chatId ? safeStorage.encryptString(JSON.stringify({ approvals: true, chat: this.data.chatId })).toString('base64') : undefined;
       // Buttons sent before stop working.
       if (!patch.approvals) for (const id of [...this.asked.keys()]) void this.closeApproval(id, 'Answer it in iAgentHub.');
     }
@@ -292,7 +309,7 @@ export class TelegramManager extends EventEmitter {
   // ---------- server requests ----------
 
   /** Requests shown in the chat: which message, and its text. */
-  private asked = new Map<string, { messageId: number; text: string }>();
+  private asked = new Map<string, { messageId: number; text: string; entities: unknown[] }>();
 
   /** A server request, with buttons, when the user allowed that. */
   async askApproval(r: AccessRequest, appFocused: boolean) {
@@ -300,18 +317,23 @@ export class TelegramManager extends EventEmitter {
     const token = this.token();
     if (!st.enabled || !st.approvals || !token || !this.data.chatId || (st.onlyAway && appFocused)) return;
     const cmd = visible(r.detail);
-    const head = `${r.instance} wants to ${r.kind === 'ssh' ? 'run a command on' : 'call the web API of'} ${r.entryName} (${r.host})`;
-    if (head.length + cmd.length > MAX_APPROVAL) return this.send(`${head}.\n\nThe command is too long to show here whole (${cmd.length} characters). Answer it in iAgentHub.`);
-    const text = `${head}:\n\n${cmd}\n\n30 min allows any command of this instance on this server.`;
+    // One line each: a title the agent made up can not look like another line of this message.
+    const line = (s: string, max: number) => visible(String(s)).replace(/\s+/g, ' ').trim().slice(0, max);
+    const head = `Server: ${line(r.entryName, 80)} (${line(r.host, 120)})\n${r.kind === 'ssh' ? 'Runs a command' : 'Calls the web API'}. Asked by: ${line(r.instance, 60)}`;
+    if (head.length + cmd.length > MAX_APPROVAL) return this.send(`${head}\n\nThe command is too long to show here whole (${cmd.length} characters). Answer it in iAgentHub.`);
+    const start = `${head}\n\n`;
+    const entities = [{ type: 'pre', offset: start.length, length: cmd.length }];
+    const text = `${start}${cmd}\n\n30 min allows any command of this instance on this server.`;
     try {
       const m = (await this.call(token, 'sendMessage', {
         chat_id: this.data.chatId,
         text,
+        entities,
         disable_web_page_preview: true,
         reply_markup: { inline_keyboard: [PHONE_CHOICES.slice(0, 2), PHONE_CHOICES.slice(2)].map((row) => row.map((c) => ({ text: c.label, callback_data: `a:${r.id}:${c.id}` }))) },
       })) as { message_id?: number };
       if (!m.message_id) return;
-      this.asked.set(r.id, { messageId: m.message_id, text });
+      this.asked.set(r.id, { messageId: m.message_id, text, entities });
       // Answered while the message was on its way.
       if (!this.h.waits(r.id)) void this.closeApproval(r.id, 'It no longer waits.');
       this.lastSent = Date.now();
@@ -331,7 +353,7 @@ export class TelegramManager extends EventEmitter {
     const words: Record<string, string> = { '2h': 'Allowed for 2 hours', '8h': 'Allowed for 8 hours' };
     const done = PHONE_CHOICES.find((c) => c.id === how)?.done ?? words[how] ?? how;
     try {
-      await this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: a.messageId, text: `${a.text}\n\n${done}`, disable_web_page_preview: true });
+      await this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: a.messageId, text: `${a.text}\n\n${done}`, entities: a.entities, disable_web_page_preview: true });
     } catch {
       /* the message stays as it was; its buttons do nothing any more */
     }
@@ -456,7 +478,7 @@ export class TelegramManager extends EventEmitter {
     if (/^[0-9a-zA-Z]$/.test(body)) this.h.write(s.id, body);
     else {
       this.h.write(s.id, asPaste(body));
-      setTimeout(() => this.h.write(s.id, '\r'), 150);
+      setTimeout(() => !this.h.atShell(s.id) && this.h.write(s.id, '\r'), 150);
     }
     // Its answer comes back here as a reply to this message.
     this.awaiting.set(s.id, { messageId: m.message_id, at: Date.now() });

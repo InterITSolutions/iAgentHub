@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { AgentKind, CreateOptions, HubSession, ResumeOptions, SessionStatus, Snapshot } from '../shared/types';
 import { CodexFollower, codexTitles, findCodexRollout, findNewRollout, parseCodexLine, readCodexInfo, type CodexEvent } from './codex';
@@ -52,6 +53,8 @@ interface Entry {
   draft?: boolean;
   /** Context window Claude Code reported. */
   window?: number;
+  /** The agent has ended and left a shell in its terminal. */
+  agentEnded?: boolean;
   /** Claude Code's status line reported this conversation since it was started, so it is running. */
   reported?: boolean;
 }
@@ -74,6 +77,20 @@ function escapeForLegacyPowerShell(s: string): string {
   return r;
 }
 
+/** Written to the terminal, unseen, when the agent has ended and a shell follows, whatever its prompt looks like. */
+const ENDED = ']7791;iagenthub-agent-ended';
+const PS_ENDED = ` } finally { [Console]::Write([char]27 + '${ENDED}' + [char]7) }`;
+const SH_ENDED = `; printf '\\033${ENDED}\\007'`;
+
+/** A text for an agent that can not be put on a command line. */
+function promptFile(text: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'iagenthub-'));
+  const file = path.join(dir, 'task.txt');
+  fs.writeFileSync(file, text, { encoding: 'utf8', mode: 0o600 });
+  setTimeout(() => fs.rm(dir, { recursive: true, force: true }, () => {}), 15 * 60_000).unref();
+  return file;
+}
+
 /**
  * Codex gets iAgentHub's instructions as a one-run setting (-c developer_instructions=...); its own settings file is not touched.
  * The value is TOML, and a JSON string is a valid TOML string.
@@ -86,28 +103,31 @@ function buildCodexLaunch(codexArgs: string[], prompt: string | undefined, serve
   if (process.platform === 'win32') {
     const pwsh = findOnPath('pwsh.exe');
     // The program's full path: winget does not always put a "codex" command on the PATH.
-    let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; ' + (found && !viaCmd ? '& $env:IAGENTHUB_CODEX_EXE' : 'codex');
+    let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; try { ' + (found && !viaCmd ? '& $env:IAGENTHUB_CODEX_EXE' : 'codex');
     if (!viaCmd) cmd += ' -c $env:IAGENTHUB_SYSTEM';
     if (codexArgs.length) cmd += ' ' + codexArgs.join(' ');
     let promptEnv: string | undefined;
     if (prompt) {
+      // cmd.exe would take signs in the text as commands, so such a text goes in a file.
+      if (viaCmd && /[&|<>^%"!()\r\n]/.test(prompt)) prompt = `Read the file ${promptFile(prompt)} and do what it says.`;
       cmd += ' $env:IAGENTHUB_PROMPT';
       promptEnv = pwsh ? prompt : escapeForLegacyPowerShell(prompt);
     }
+    cmd += PS_ENDED;
     return { file: pwsh ?? 'powershell.exe', args: ['-NoLogo', '-NoExit', '-Command', cmd], promptEnv, sysEnv: pwsh ? sys : escapeForLegacyPowerShell(sys), exe: found?.file };
   }
   const sh = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
   let cmd = (found ? '"$IAGENTHUB_CODEX_EXE"' : 'codex') + ' -c "$IAGENTHUB_SYSTEM"';
   if (codexArgs.length) cmd += ' ' + codexArgs.join(' ');
   if (prompt) cmd += ' "$IAGENTHUB_PROMPT"';
-  cmd += `; exec '${sh}' -l -i`;
+  cmd += `${SH_ENDED}; exec '${sh}' -l -i`;
   return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: prompt, sysEnv: sys, exe: found?.file };
 }
 
 function buildLaunch(claudeArgs: string[], prompt?: string): { file: string; args: string[]; promptEnv?: string; sysEnv: string } {
   if (process.platform === 'win32') {
     const pwsh = findOnPath('pwsh.exe');
-    let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; claude ' + claudeArgs.join(' ') + ' --append-system-prompt $env:IAGENTHUB_SYSTEM';
+    let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; try { claude ' + claudeArgs.join(' ') + ' --append-system-prompt $env:IAGENTHUB_SYSTEM';
     // The status line that reports plan usage to the app (see usage.ts).
     if (process.env.IAGENTHUB_SETTINGS) cmd += ' --settings $env:IAGENTHUB_SETTINGS';
     const sysEnv = pwsh ? HUB_SYSTEM_PROMPT : escapeForLegacyPowerShell(HUB_SYSTEM_PROMPT);
@@ -116,13 +136,14 @@ function buildLaunch(claudeArgs: string[], prompt?: string): { file: string; arg
       cmd += ' $env:IAGENTHUB_PROMPT';
       promptEnv = pwsh ? prompt : escapeForLegacyPowerShell(prompt);
     }
+    cmd += PS_ENDED;
     return { file: pwsh ?? 'powershell.exe', args: ['-NoLogo', '-NoExit', '-Command', cmd], promptEnv, sysEnv };
   }
   const sh = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
   let cmd = 'claude ' + claudeArgs.join(' ') + ' --append-system-prompt "$IAGENTHUB_SYSTEM"';
   if (process.env.IAGENTHUB_SETTINGS) cmd += ' --settings "$IAGENTHUB_SETTINGS"';
   if (prompt) cmd += ' "$IAGENTHUB_PROMPT"';
-  cmd += `; exec '${sh}' -l -i`;
+  cmd += `${SH_ENDED}; exec '${sh}' -l -i`;
   return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: prompt, sysEnv: HUB_SYSTEM_PROMPT };
 }
 
@@ -533,6 +554,7 @@ export class SessionManager extends EventEmitter {
     e.trustWaiting = false;
     e.draft = false;
     e.reported = false;
+    e.agentEnded = false;
     e.meta.alive = true;
     this.setStatus(e, 'starting', { activity: undefined, waitingReason: undefined });
 
@@ -669,6 +691,7 @@ export class SessionManager extends EventEmitter {
   // ---------- terminal I/O ----------
 
   private pushData(e: Entry, d: string) {
+    if ((e.buffer.slice(-ENDED.length) + d).includes(ENDED)) e.agentEnded = true;
     if (agentOf(e.meta) === 'codex') this.codexScreen(e, d);
     else this.claudeScreen(e, d);
     e.buffer += d;
@@ -742,13 +765,13 @@ export class SessionManager extends EventEmitter {
     const e = this.entries.get(id);
     if (!e?.proc || e.meta.status === 'ended' || e.meta.status === 'starting') return false;
     if (agentOf(e.meta) === 'codex' ? !e.codexFollower : !e.sawHook && !e.reported) return false;
-    return !atShellPrompt(e.buffer);
+    return !this.atShell(id);
   }
 
   /** A shell stands in its terminal instead of the agent: what is typed there runs as a command. */
   atShell(id: string): boolean {
     const e = this.entries.get(id);
-    return !e?.proc || e.meta.status === 'ended' || atShellPrompt(e.buffer);
+    return !e?.proc || !!e.agentEnded || e.meta.status === 'ended' || atShellPrompt(e.buffer);
   }
 
   /**
@@ -775,7 +798,7 @@ export class SessionManager extends EventEmitter {
       if (seen.includes(want) || /\[Pasted(text|content)/i.test(seen)) {
         await wait(200);
         // Something asked in the meantime.
-        if (e.proc !== proc || e.meta.status === 'waiting') return false;
+        if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id)) return false;
         proc.write('\r');
         e.draft = false;
         return true;
@@ -1113,6 +1136,8 @@ export class SessionManager extends EventEmitter {
       case 'UserPromptSubmit': {
         const prompt = typeof p.prompt === 'string' ? p.prompt.trim() : '';
         e.draft = false;
+        // Started again by hand in its terminal.
+        e.agentEnded = false;
         if (e.meta.managed) this.undo?.begin(e.meta.id, prompt);
         const extra: Partial<HubSession> = { activity: 'Thinking…', waitingReason: undefined };
         if (prompt) {

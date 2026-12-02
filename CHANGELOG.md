@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.1 (2 Dec 2026)
+
+- New instance: a new project can be created in any folder, and a search that finds no project offers to create it
+- Messages typed by iAgentHub (Queue, Telegram) are held back when the agent has ended, whatever the shell prompt looks like
+- Telegram: the server comes first in an approval, and an instance title can not look like it
+- Telegram: the right to approve is sealed by the operating system for your chat; turn it on again if you used it
+- Codex started through codex.cmd: text with command signs is passed in a file
+
 ## 1.4.0 (2 Dec 2026)
 
 - New instance: choose Project, New project or No project, so a plain question needs no project folder
