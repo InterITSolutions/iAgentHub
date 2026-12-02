@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.7 (2 Dec 2026)
+
+- Server access: the approval window shows the whole command; hidden characters show as codes, and a command too long to read is refused
+- Server access: which agents may use servers is decided on each computer and no longer comes from another one
+- Server access: the files that hold the approvals are recognised also through relative paths, links and other spellings
+- Scheduled tasks from another computer are checked like your own, find the project folder here, never start twice, and a notification says when one arrives
+- Text pasted into a terminal from prompts, files or Telegram can no longer press keys of its own
+- Devices: before a computer has proved it is paired, only small messages are read from it
+- Paths to other computers (network shares) named by a tool call or a hook are not looked at
+
 ## 1.3.6 (2 Dec 2026)
 
 - Groups stay when another computer sends its copy of the instance list: only a group changed there later than here is taken over

@@ -277,9 +277,17 @@ const CHOICES: { id: AccessChoice; label: string }[] = [
   { id: '8h', label: '8 hours' },
 ];
 
+/** Characters that hide or reorder text show as their code, so the command reads as it will run. */
+function visible(text: string): string {
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, (c) => `⟨U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`);
+}
+
 /** Shown over everything when an instance asks to use a server. Later hides it; the request keeps waiting behind a button in the header. */
 export function AccessPrompt({ req, more, onDone, onLater }: { req: AccessRequest; more: number; onDone: (s: AccessState) => void; onLater?: () => void }) {
   const [busy, setBusy] = useState(false);
+  const lines = req.detail.split('\n').length;
   const decide = async (c: AccessChoice) => {
     setBusy(true);
     try {
@@ -299,7 +307,12 @@ export function AccessPrompt({ req, more, onDone, onLater }: { req: AccessReques
           <span className="ap-host">{req.host}</span>
         </div>
         <div className="ap-label">{req.kind === 'ssh' ? 'First command' : 'First request'}</div>
-        <pre className="ap-cmd">{req.detail}</pre>
+        <pre className="ap-cmd">{visible(req.detail)}</pre>
+        {(lines > 8 || req.detail.length > 900) && (
+          <p className="set-desc ap-long">
+            {lines} {lines === 1 ? 'line' : 'lines'}, {req.detail.length.toLocaleString('en-GB')} characters. Scroll to read all of it.
+          </p>
+        )}
         <p className="set-desc">
           The password stays in Remote Desktop Manager; Claude only sees the output. While allowed, this instance can run any command on this server, and each one is written to Settings → Server
           access.

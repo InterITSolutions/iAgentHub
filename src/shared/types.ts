@@ -392,6 +392,9 @@ export interface AccessLogItem {
   detail: string;
   result: 'ok' | 'denied' | 'error' | 'blocked' | 'approved' | 'revoked';
   note?: string;
+  /** For a command cut short in the list: how long it was, and its SHA-256. */
+  length?: number;
+  sha256?: string;
 }
 
 export interface AccessPin {
@@ -502,6 +505,8 @@ export interface Schedule {
   nextRun?: number;
   /** Device id of the computer it runs on (Settings → Devices). Missing: this computer. */
   device?: string;
+  /** The project's folder on this computer, when the task was written on another one. Not synced. */
+  localCwd?: string;
 }
 
 /** One instance's work on its own branch, for review and merge. */

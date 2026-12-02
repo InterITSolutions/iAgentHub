@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { safeStorage } from 'electron';
+import { asPaste } from '../shared/paste';
 import type { HubSession, TelegramState } from '../shared/types';
 
 type Kind = 'waiting' | 'done' | 'error' | 'scheduled';
@@ -361,7 +362,7 @@ export class TelegramManager extends EventEmitter {
     // A single key (a menu choice) is pressed as it is; text is pasted and sent.
     if (/^[0-9a-zA-Z]$/.test(body)) this.h.write(s.id, body);
     else {
-      this.h.write(s.id, '\x1b[200~' + body + '\x1b[201~');
+      this.h.write(s.id, asPaste(body));
       setTimeout(() => this.h.write(s.id, '\r'), 150);
     }
     // Its answer comes back here as a reply to this message.

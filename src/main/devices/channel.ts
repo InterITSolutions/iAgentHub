@@ -13,6 +13,8 @@ import net from 'node:net';
  */
 
 const MAX_FRAME = 48 * 1024 * 1024;
+/** Before the other side has proved it is paired, only small messages are read. */
+const MAX_HANDSHAKE_FRAME = 8 * 1024;
 const HANDSHAKE_TIMEOUT = 10_000;
 const X25519_SPKI = Buffer.from('302a300506032b656e032100', 'hex');
 
@@ -42,6 +44,10 @@ const sameMac = (a: Buffer, b: Buffer) => a.length === b.length && timingSafeEqu
 class FrameReader {
   private chunks: Buffer[] = [];
   private total = 0;
+  /** Largest frame accepted now. */
+  max = MAX_HANDSHAKE_FRAME;
+  /** Whether the next frame may be read; during the handshake one at a time, so a limit raised in between counts for the next. */
+  ready: () => boolean = () => true;
   constructor(
     private onFrame: (f: Buffer) => void,
     private onError: (e: Error) => void,
@@ -49,11 +55,14 @@ class FrameReader {
   push(chunk: Buffer) {
     this.chunks.push(chunk);
     this.total += chunk.length;
-    for (;;) {
+    this.pump();
+  }
+  pump() {
+    while (this.ready()) {
       if (this.total < 4) return;
       const head = this.chunks[0].length >= 4 ? this.chunks[0] : Buffer.concat(this.chunks);
       const n = head.readUInt32BE(0);
-      if (n > MAX_FRAME) return this.onError(new Error('A message from the other computer was too large.'));
+      if (n > this.max) return this.onError(new Error('A message from the other computer was too large.'));
       if (this.total < 4 + n) return;
       const all = this.chunks.length === 1 ? this.chunks[0] : Buffer.concat(this.chunks);
       const frame = all.subarray(4, 4 + n);
@@ -141,7 +150,6 @@ export class Channel extends EventEmitter {
 
 /** Reads plain frames during the handshake, then hands the stream to the channel. */
 function handshakeReader(socket: net.Socket) {
-  const queue: Buffer[] = [];
   const waiters: ((f: Buffer) => void)[] = [];
   let sink: ((f: Buffer) => void) | null = null;
   let failed: Error | null = null;
@@ -152,13 +160,13 @@ function handshakeReader(socket: net.Socket) {
       const w = waiters.shift();
       failWaiters.shift();
       if (w) w(f);
-      else queue.push(f);
     },
     (e) => {
       failed = e;
       socket.destroy();
     },
   );
+  r.ready = () => !!sink || waiters.length > 0;
   socket.on('data', (c: Buffer) => r.push(c));
   const onGone = () => {
     failed ??= new Error('The other computer closed the connection.');
@@ -171,14 +179,15 @@ function handshakeReader(socket: net.Socket) {
     next: () =>
       new Promise<Buffer>((resolve, reject) => {
         if (failed) return reject(failed);
-        const q = queue.shift();
-        if (q) return resolve(q);
         waiters.push(resolve);
         failWaiters.push(reject);
+        r.pump();
       }),
     set: (fn: (f: Buffer) => void) => {
       sink = fn;
-      for (const q of queue.splice(0)) fn(q);
+      r.max = MAX_FRAME;
+      // After the caller has attached its listeners, so nothing that came right behind the handshake is lost.
+      setImmediate(() => r.pump());
     },
   };
 }

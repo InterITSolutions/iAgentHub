@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Schedule } from '../shared/types';
+import { isNetworkPath } from './media';
 
 /** A run that was due while the app was closed still starts if it is at most this late. */
 const GRACE = 60 * 60_000;
@@ -89,7 +90,8 @@ export class ScheduleManager extends EventEmitter {
     this.emit('changed', this.all());
   }
 
-  saveOne(input: Schedule): Schedule[] {
+  /** One task with only valid values, whether it was typed here or comes from another computer. */
+  private clean(input: Schedule): Schedule {
     const time = /^\d{1,2}:\d{2}$/.test(input.when?.time ?? '') ? input.when.time : '09:00';
     const kind = input.when?.kind === 'weekly' || input.when?.kind === 'once' ? input.when.kind : 'daily';
     if (!String(input.cwd ?? '').trim()) throw new Error('Choose the project folder.');
@@ -105,10 +107,17 @@ export class ScheduleManager extends EventEmitter {
       worktree: !!input.worktree,
       enabled: input.enabled !== false,
       when: { kind, time, days: kind === 'weekly' ? [...new Set(input.when.days)].filter((d) => d >= 0 && d <= 6).sort() : undefined, date: kind === 'once' ? input.when.date : undefined },
-      lastRun: this.list.find((x) => x.id === input.id)?.lastRun,
-      lastResult: this.list.find((x) => x.id === input.id)?.lastResult,
-      device: typeof input.device === 'string' && input.device ? input.device : this.list.find((x) => x.id === input.id)?.device || this.device || undefined,
     };
+    return s;
+  }
+
+  saveOne(input: Schedule): Schedule[] {
+    const old = this.list.find((x) => x.id === input.id);
+    const s = this.clean(input);
+    s.lastRun = old?.lastRun;
+    s.lastResult = old?.lastResult;
+    s.device = typeof input.device === 'string' && input.device ? input.device : old?.device || this.device || undefined;
+    if (old?.localCwd && old.cwd === s.cwd) s.localCwd = old.localCwd;
     // A changed time should not count as missed right away.
     if (!input.id) s.lastRun = Date.now();
     const i = this.list.findIndex((x) => x.id === s.id);
@@ -128,22 +137,44 @@ export class ScheduleManager extends EventEmitter {
   syncItems(): { items: Record<string, unknown> } {
     const items: Record<string, unknown> = {};
     for (const s of this.list) {
-      const { nextRun: _n, ...rest } = s;
+      const { nextRun: _n, localCwd: _l, ...rest } = s;
       items[s.id] = { ...rest, device: s.device || this.device };
     }
     return { items };
   }
 
-  /** Tasks from another computer. */
-  applySynced(set: Record<string, Schedule>, del: string[]): string[] {
+  /** Tasks from another computer, checked the same way as one typed here. */
+  applySynced(set: Record<string, Schedule>, del: string[], ctx?: { mapCwd(cwd: string): string | null; peerName: string }): string[] {
     const done: string[] = [];
     for (const [id, s] of Object.entries(set)) {
       if (!s || typeof s.task !== 'string' || !s.when) continue;
-      const clean: Schedule = { ...s, id, agent: s.agent === 'codex' ? 'codex' : 'claude', nextRun: undefined };
       const i = this.list.findIndex((x) => x.id === id);
-      if (i >= 0) this.list[i] = clean;
+      const old = i >= 0 ? this.list[i] : undefined;
+      // It runs only on the computer it names; one that names none would run everywhere.
+      const device = typeof s.device === 'string' && s.device ? s.device : old?.device;
+      if (!device) continue;
+      let clean: Schedule;
+      try {
+        clean = this.clean({ ...s, id });
+      } catch {
+        continue;
+      }
+      clean.device = device;
+      // A run noted here is never forgotten, so the task does not start a second time.
+      const run = Math.max(old?.lastRun ?? 0, typeof s.lastRun === 'number' && s.lastRun <= Date.now() ? s.lastRun : 0);
+      clean.lastRun = run || undefined;
+      clean.lastResult = run && run === old?.lastRun ? old.lastResult : typeof s.lastResult === 'string' ? s.lastResult.slice(0, 500) : undefined;
+      const here = !!this.device && device === this.device;
+      if (here) {
+        // Never due for a time before it came here.
+        if (!old && !clean.lastRun) clean.lastRun = Date.now();
+        // Written on another computer: the same project's folder here.
+        if (!isNetworkPath(clean.cwd) && !fs.existsSync(clean.cwd)) clean.localCwd = ctx?.mapCwd(clean.cwd) || undefined;
+      }
+      if (old) this.list[i] = clean;
       else this.list.push(clean);
       done.push(id);
+      if (here && clean.enabled && old?.device !== this.device) this.emit('arrived', clean, ctx?.peerName ?? 'another computer');
     }
     for (const id of del) {
       this.list = this.list.filter((x) => x.id !== id);

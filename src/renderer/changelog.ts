@@ -1,6 +1,19 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.3.7',
+    date: '2 Dec 2026',
+    items: [
+      'Server access: the approval window shows the whole command; hidden characters show as codes, and a command too long to read is refused',
+      'Server access: which agents may use servers is decided on each computer and no longer comes from another one',
+      'Server access: the files that hold the approvals are recognised also through relative paths, links and other spellings',
+      'Scheduled tasks from another computer are checked like your own, find the project folder here, never start twice, and a notification says when one arrives',
+      'Text pasted into a terminal from prompts, files or Telegram can no longer press keys of its own',
+      'Devices: before a computer has proved it is paired, only small messages are read from it',
+      'Paths to other computers (network shares) named by a tool call or a hook are not looked at',
+    ],
+  },
+  {
     version: '1.3.6',
     date: '2 Dec 2026',
     items: [

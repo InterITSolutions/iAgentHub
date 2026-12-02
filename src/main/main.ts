@@ -103,8 +103,28 @@ function sessionsForWindow(): HubSession[] {
   return manager.list().map((s) => (s.alive || !devices ? s : { ...s, openOn: devices.openOn(s.claudeSessionId) }));
 }
 
-/** Settings that are the same on every computer of the user (not folders or sign-ins of this one). */
-const SYNCED_PREFS: (keyof Prefs)[] = ['notifications', 'fontSize', 'restoreMode', 'defaultAgent', 'checkUpdates', 'accessAgents'];
+/** Settings that are the same on every computer of the user (not folders, sign-ins or server access of this one). */
+const SYNCED_PREFS: (keyof Prefs)[] = ['notifications', 'fontSize', 'restoreMode', 'defaultAgent', 'checkUpdates'];
+/** Was synced before 1.3.7. Each computer decides for itself which agents may use servers. */
+const LOCAL_PREFS = new Set(['accessAgents']);
+
+/** Only values the app understands, from the window or from another computer. */
+function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Prefs> {
+  const c: Record<string, unknown> = {};
+  for (const k of allowed) if (k in patch) c[k] = patch[k];
+  for (const k of ['notifications', 'checkUpdates', 'setupSeen']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
+  if ('projectsRoot' in c && c.projectsRoot !== undefined && typeof c.projectsRoot !== 'string') delete c.projectsRoot;
+  if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
+  if ('defaultAgent' in c) c.defaultAgent = c.defaultAgent === 'codex' ? 'codex' : 'claude';
+  if ('fontSize' in c) {
+    const n = Math.round(Number(c.fontSize));
+    if (Number.isFinite(n)) c.fontSize = Math.min(20, Math.max(10, n));
+    else delete c.fontSize;
+  }
+  if ('accessAgents' in c) c.accessAgents = Array.isArray(c.accessAgents) ? c.accessAgents.filter((x) => x === 'claude' || x === 'codex') : ['claude'];
+  if ('collapsedGroups' in c) c.collapsedGroups = Array.isArray(c.collapsedGroups) ? c.collapsedGroups.map(String).slice(0, 200) : [];
+  return c as Partial<Prefs>;
+}
 
 const mtimeOf = (f: string) => {
   try {
@@ -133,24 +153,23 @@ function syncCollections(hubDir: string): Record<string, Collection> {
         return { items, times };
       },
       apply: (set, del) => {
-        const patch: Partial<Prefs> = {};
+        const patch = cleanPrefs(set as Partial<Prefs>, SYNCED_PREFS);
         const done: string[] = [];
-        for (const [k, v] of Object.entries(set)) {
-          if (!SYNCED_PREFS.includes(k as keyof Prefs)) continue;
-          (patch as Record<string, unknown>)[k] = v;
-          done.push(k);
-        }
+        // A setting from an older version that is decided here is noted, not taken over.
+        for (const k of Object.keys(set)) if (SYNCED_PREFS.includes(k as keyof Prefs) || LOCAL_PREFS.has(k)) done.push(k);
         for (const k of del) {
           if (!SYNCED_PREFS.includes(k as keyof Prefs)) continue;
           (patch as Record<string, unknown>)[k] = undefined;
           done.push(k);
         }
-        if (done.length) {
+        if (Object.keys(patch).length) {
           prefs.set(patch);
           send('hub:prefs', fullPrefs());
         }
         return done;
       },
+      // No deletion goes out for it: an older version would take that as "back to the default".
+      keep: (id) => LOCAL_PREFS.has(id),
     },
     prompts: {
       group: 'settings',
@@ -185,7 +204,7 @@ function syncCollections(hubDir: string): Record<string, Collection> {
     schedules: {
       group: 'settings',
       read: () => schedules.syncItems(),
-      apply: (set, del) => schedules.applySynced(set as Record<string, Schedule>, del),
+      apply: (set, del, ctx) => schedules.applySynced(set as Record<string, Schedule>, del, ctx),
     },
     signature: {
       group: 'settings',
@@ -333,9 +352,12 @@ async function init() {
   updates = new UpdateChecker(() => prefs.data.checkUpdates !== false);
   updates.on('changed', (u) => send('hub:update', u));
   schedules = new ScheduleManager(path.join(hubDir, 'schedules.json'), (s: Schedule) =>
-    manager.create({ cwd: s.cwd, agent: s.agent, prompt: s.task, name: s.name, worktree: s.worktree, cols: 140, rows: 38 }),
+    manager.create({ cwd: s.localCwd || s.cwd, agent: s.agent, prompt: s.task, name: s.name, worktree: s.worktree, cols: 140, rows: 38 }),
   );
   schedules.on('changed', (l: Schedule[]) => send('hub:schedules', l));
+  schedules.on('arrived', (s: Schedule, from: string) => {
+    if (Notification.isSupported()) new Notification({ title: 'New scheduled task on this computer', body: `${s.name || s.task.slice(0, 60)}, added on ${from}. See Settings → Scheduled tasks.` }).show();
+  });
   schedules.on('started', (s: Schedule, id: string) => {
     const inst = manager.list().find((x) => x.id === id);
     if (inst) telegram.notify(inst, 'scheduled', `Scheduled task started: ${s.name}`, s.task, !!win?.isFocused());
@@ -424,7 +446,7 @@ async function init() {
           reason: /create_draft$/i.test(tool) ? 'iAgentHub: this saves a Gmail draft with your signature.' : 'iAgentHub: this sends an email with your signature. Check the recipients, subject and text first.',
           updatedInput: mail,
         };
-      return guardToolUse(p, access.protectedFiles());
+      return guardToolUse(p, access.protectedFiles(), [path.join(storage.hubDataDir, 'prefs.json')]);
     },
     onAccess: (c) => handleAccess(c),
     onStatusLine: (body) => usage.report(body),
@@ -690,6 +712,16 @@ function buildMenu() {
   Menu.setApplicationMenu(menu);
 }
 
+/** A folder the user picked: a project of an instance, the projects folder, or the data folder and what is in it. */
+function isKnownFolder(p: string): boolean {
+  const low = (x: string) => path.resolve(x).toLowerCase();
+  const full = low(String(p));
+  const data = low(storage.dataDir);
+  if (full === data || full.startsWith(data + path.sep)) return true;
+  const picked = manager.list().filter((s) => s.managed).map((s) => s.cwd);
+  return [...picked, fullPrefs().projectsRoot ?? ''].some((f) => !!f && low(f) === full);
+}
+
 function registerIpc() {
   ipcMain.handle('hub:info', () => ({
     platform: process.platform,
@@ -701,12 +733,7 @@ function registerIpc() {
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
     const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups'];
-    const clean: Partial<Prefs> = {};
-    for (const k of allowed) if (k in patch) (clean as Record<string, unknown>)[k] = patch[k];
-    if ('collapsedGroups' in clean) clean.collapsedGroups = Array.isArray(clean.collapsedGroups) ? clean.collapsedGroups.map(String).slice(0, 200) : [];
-    if ('defaultAgent' in clean) clean.defaultAgent = clean.defaultAgent === 'codex' ? 'codex' : 'claude';
-    if (typeof clean.fontSize === 'number') clean.fontSize = Math.min(20, Math.max(10, Math.round(clean.fontSize)));
-    prefs.set(clean);
+    prefs.set(cleanPrefs(patch ?? {}, allowed));
     const p = fullPrefs();
     send('hub:prefs', p);
     return p;
@@ -747,6 +774,7 @@ function registerIpc() {
     }
   });
   ipcMain.handle('hub:writeFile', async (_e, p: string, content: string, expectedMtime?: number) => {
+    if (isNetworkPath(p)) throw new Error('Files on other computers (\\\\server\\share) can be changed only outside iAgentHub.');
     const f = path.resolve(String(p));
     let cur = 0;
     try {
@@ -760,6 +788,7 @@ function registerIpc() {
     return readFileFor(f);
   });
   ipcMain.handle('hub:fileBase', async (_e, id: string, p: string) => {
+    if (isNetworkPath(p)) return null;
     const f = path.resolve(String(p));
     const orig = manager.originalOf(String(id), f);
     if (orig !== undefined) return orig ?? '';
@@ -947,6 +976,9 @@ function registerIpc() {
     return hooksState();
   });
   ipcMain.handle('hub:openFolder', async (_e, p: string) => {
+    // A folder the user chose may be on another computer; any other such path is not opened.
+    if (isNetworkPath(p) && !isKnownFolder(p))
+      throw new Error('Files on other computers (\\\\server\\share) open only outside iAgentHub.');
     const err = await shell.openPath(p);
     if (err) throw new Error(err);
   });

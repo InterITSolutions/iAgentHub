@@ -71,6 +71,7 @@ It syncs every few minutes (you choose how often, or only with **Sync now**), an
 
 How it stays safe:
 
+- Which agents may use servers is decided on each computer, and a scheduled task that arrives for this computer is announced.
 - The computers talk only to each other, directly, with no account or server in between. Pairing takes a one-time code that is valid for 5 minutes; after that each computer accepts only the ones it was paired with.
 - Everything between them is encrypted (X25519 and AES-256-GCM, with new keys for every connection). The pairing keys are encrypted by the operating system.
 - Sign-ins and passwords never leave a computer: Claude, Codex, GitHub, Google and Telegram are set up on each computer, and so is Server access.
@@ -87,6 +88,7 @@ How it stays safe:
 
 - iAgentHub takes the user name and password from Remote Desktop Manager and passes them straight to the connection. The agent only receives the command output.
 - Each server's key (SSH) or certificate (Proxmox) is remembered the first time. If it changes later, the connection stops before any password is sent.
+- The window shows the whole command. One too long to show is refused.
 - Approvals end when their time is up or when the instance closes. You can end them at any time.
 - Claude Code is stopped from reading Remote Desktop Manager passwords itself. Codex has no hooks, so iAgentHub can not stop it the same way; it is told not to, and every server still needs your approval.
 

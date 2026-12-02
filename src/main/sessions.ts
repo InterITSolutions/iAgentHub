@@ -8,6 +8,8 @@ import type { AgentKind, CreateOptions, HubSession, ResumeOptions, SessionStatus
 import { CodexFollower, codexTitles, findCodexRollout, findNewRollout, parseCodexLine, readCodexInfo, type CodexEvent } from './codex';
 import { describeTool } from './describe';
 import type { HookPayload } from './hookServer';
+import { isNetworkPath } from './media';
+import { PROJECTS_DIR } from './paths';
 import { codexCommand } from './setup';
 import { findTranscript, readTranscriptInfo, UsageTracker } from './transcripts';
 
@@ -137,6 +139,33 @@ function toolFile(p: HookPayload): string | undefined {
   if (!f) return undefined;
   const base = typeof p.cwd === 'string' && p.cwd ? p.cwd : process.cwd();
   return path.resolve(base, f);
+}
+
+/**
+ * A file a tool call names, if it may be looked at: not one on another computer, unless the instance itself was
+ * started in a folder there. (Looking at such a path offers the user's sign-in to that computer.)
+ */
+function localToolFile(p: HookPayload, e: Entry): string | undefined {
+  const f = toolFile(p);
+  if (!f || !isNetworkPath(f)) return f;
+  const home = e.meta.managed && isNetworkPath(e.meta.cwd) ? path.resolve(e.meta.cwd).toLowerCase() + path.sep : '';
+  return home && f.toLowerCase().startsWith(home) ? f : undefined;
+}
+
+/** A conversation file named by a hook: only one inside Claude's conversations folder. */
+function isTranscript(f: string): boolean {
+  if (isNetworkPath(f) || !/\.jsonl$/i.test(f)) return false;
+  const full = path.resolve(f);
+  const roots = [PROJECTS_DIR];
+  try {
+    roots.push(fs.realpathSync(PROJECTS_DIR));
+  } catch {
+    /* not there yet */
+  }
+  return roots.some((r) => {
+    const rel = path.relative(r, full);
+    return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+  });
 }
 
 function samePath(a: string, b: string) {
@@ -946,7 +975,7 @@ export class SessionManager extends EventEmitter {
       isNew = true;
     }
     if (sid && e.meta.claudeSessionId !== sid) e.meta.claudeSessionId = sid;
-    if (typeof p.transcript_path === 'string' && p.transcript_path) e.meta.transcriptPath = p.transcript_path;
+    if (typeof p.transcript_path === 'string' && isTranscript(p.transcript_path)) e.meta.transcriptPath = p.transcript_path;
     if (!e.meta.managed && typeof p.cwd === 'string' && p.cwd) e.meta.cwd = p.cwd;
     if (e.meta.managed && e.meta.worktree && typeof p.cwd === 'string' && p.cwd && p.cwd !== e.meta.worktreePath && p.cwd.includes(e.meta.worktree))
       e.meta.worktreePath = p.cwd;
@@ -974,11 +1003,11 @@ export class SessionManager extends EventEmitter {
         if (!p.agent_id && tool === 'AskUserQuestion') this.setStatus(e, 'waiting', { waitingReason: 'Asking you a question' });
         else if (!p.agent_id && tool === 'ExitPlanMode') this.setStatus(e, 'waiting', { waitingReason: 'The plan is ready for your approval' });
         else this.setStatus(e, 'working', { activity: sub + describeTool(tool, p.tool_input), waitingReason: undefined });
-        if (EDIT_TOOLS.has(tool)) this.rememberOriginal(e, toolFile(p));
+        if (EDIT_TOOLS.has(tool)) this.rememberOriginal(e, localToolFile(p, e));
         break;
       }
       case 'PostToolUse':
-        if (EDIT_TOOLS.has(String(p.tool_name ?? ''))) this.noteChanged(e, toolFile(p));
+        if (EDIT_TOOLS.has(String(p.tool_name ?? ''))) this.noteChanged(e, localToolFile(p, e));
         if (status !== 'working' && status !== 'ended') this.setStatus(e, 'working', { waitingReason: undefined, activity: e.meta.activity ?? 'Thinking…' });
         break;
       case 'PermissionRequest':

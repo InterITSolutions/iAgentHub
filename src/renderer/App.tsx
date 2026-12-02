@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentKind, HooksState, HubSession, Prefs, SavedPrompt } from '../shared/types';
+import { asPaste } from '../shared/paste';
 import { errorText, hub, isMac } from './api';
 import { GitModal } from './GitPanel';
 import { AccessPrompt, useAccess } from './Access';
@@ -736,7 +737,7 @@ export function App() {
   };
   /** A saved prompt or a request into one instance: pasted, and sent when it should be. */
   const typeInto = (id: string, text: string, send: boolean) => {
-    hub.write(id, '\x1b[200~' + text + '\x1b[201~');
+    hub.write(id, asPaste(text));
     if (send) setTimeout(() => hub.write(id, '\r'), 150);
     focusTerminalSoon();
   };
@@ -747,7 +748,7 @@ export function App() {
   const sendToAll = (text: string) => {
     for (const p of panes) {
       if (!p.alive) continue;
-      hub.write(p.id, '\x1b[200~' + text + '\x1b[201~');
+      hub.write(p.id, asPaste(text));
       setTimeout(() => hub.write(p.id, '\r'), 150);
     }
   };
@@ -855,7 +856,7 @@ export function App() {
       void Promise.all(files.map(async (f) => hub.pathForFile(f) || (await hub.saveDropped(f.name, new Uint8Array(await f.arrayBuffer())))))
         .then((paths) => {
           const text = paths.filter(Boolean).map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ');
-          if (text) hub.write(target, '\x1b[200~' + text + ' \x1b[201~');
+          if (text) hub.write(target, asPaste(text + ' '));
           showAttached(target, paths);
           focusTerminalSoon();
         })
@@ -906,7 +907,7 @@ export function App() {
     });
   // Text goes into the terminal as a paste, so new lines don't send it; the user adds the request and presses Enter.
   const askClaude = selected?.managed && selected.alive ? (text: string) => {
-    hub.write(selected.id, '\x1b[200~' + text + '\x1b[201~');
+    hub.write(selected.id, asPaste(text));
     focusTerminalSoon();
   } : undefined;
   const restoreItems = restore.map((id) => sessions.find((s) => s.id === id)).filter((s): s is HubSession => !!s && !s.alive);

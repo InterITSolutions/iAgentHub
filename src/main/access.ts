@@ -6,9 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AccessChoice, AccessEntry, AccessGrant, AccessLogItem, AccessPin, AccessRequest, AccessState } from '../shared/types';
 import { isMailSend } from './google';
+import { isNetworkPath } from './media';
 import HELPER from './rdm-helper.ps1';
 
 const isWin = process.platform === 'win32';
+/** Longest command the approval window shows. A longer one is refused, so an approval never covers text the user could not read. */
+const MAX_DETAIL = 64_000;
 /** How long a request from Claude waits for the user before it answers "still waiting". */
 const WAIT_MS = 100_000;
 const DURATIONS: Record<Exclude<AccessChoice, 'deny' | 'once'>, number> = { '30m': 30 * 60_000, '2h': 2 * 3600_000, '8h': 8 * 3600_000 };
@@ -138,6 +141,8 @@ export class AccessManager extends EventEmitter {
 
   private addLog(item: Omit<AccessLogItem, 'at'>) {
     const full: AccessLogItem = { at: Date.now(), ...item, detail: short(item.detail) };
+    // A command too long for the list: its length and fingerprint tell exactly which one it was.
+    if (item.detail.length > 300) Object.assign(full, { length: item.detail.length, sha256: crypto.createHash('sha256').update(item.detail).digest('hex') });
     this.log.unshift(full);
     if (this.log.length > 300) this.log.length = 300;
     try {
@@ -353,6 +358,11 @@ export class AccessManager extends EventEmitter {
     const detail = kind === 'ssh' ? String(opts.command ?? '') : `${(opts.method ?? 'GET').toUpperCase()} ${opts.path ?? ''}${opts.body ? ' ' + opts.body : ''}`;
     if (kind === 'ssh' && !detail.trim()) return { status: 400, text: 'Send the command as the request body.' };
     if (kind === 'api' && !opts.path) return { status: 400, text: 'Add the header X-Path, for example /nodes.' };
+    if (detail.length > MAX_DETAIL) {
+      this.addLog({ instance, entryName: e.name, kind, detail, result: 'blocked', note: 'too long to show' });
+      this.changed();
+      return { status: 413, text: `This is ${detail.length} characters long. The user approves what they can read, so at most ${MAX_DETAIL} are allowed. Split it into smaller steps.` };
+    }
 
     const deniedUntil = this.denied.get(`${hubId}|${e.id}`);
     if (deniedUntil && deniedUntil > Date.now()) return { status: 403, text: `The user said no to ${e.name}. Do not ask again unless the user asks you to.` };
@@ -360,7 +370,7 @@ export class AccessManager extends EventEmitter {
     const match = crypto.createHash('sha256').update(`${kind}\n${detail}`).digest('hex');
     let grant = this.activeGrant(hubId, e.id, match);
     if (!grant) {
-      const r = await this.waitForUser({ hubId, instance, entryId: e.id, entryName: e.name, host: e.host, kind, detail: detail.length > 4000 ? detail.slice(0, 4000) + '\n[…longer; shown in part]' : detail }, match);
+      const r = await this.waitForUser({ hubId, instance, entryId: e.id, entryName: e.name, host: e.host, kind, detail }, match);
       if (r === 'timeout') return { status: 202, text: `Waiting for the user to approve ${e.name} in iAgentHub. Run the same request again to keep waiting.` };
       if (r === 'deny') return { status: 403, text: `The user said no to ${e.name}. Do not ask again unless the user asks you to.` };
       grant = this.activeGrant(hubId, e.id, match);
@@ -612,7 +622,65 @@ const BLOCKED = [
 
 export type GuardResult = { decision: 'deny' | 'ask'; reason: string } | null;
 
-export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[] = []): GuardResult {
+const slashes = (x: string) => x.replace(/[\\/]+/g, '/');
+const fold = (x: string) => (process.platform === 'linux' ? x : x.toLowerCase());
+
+/** One spelling for a path: no \\?\ in front, no stream name (file.json::$DATA) and no dots or spaces at the end (Windows ignores them). */
+function plainPath(p: string, cwd: string): string {
+  let x = p.trim().replace(/^(\\\\|\/\/)\?[\\/]/, '');
+  if (isWin) {
+    const drive = /^[a-z]:/i.test(x) ? x.slice(0, 2) : '';
+    x = drive + x.slice(drive.length).split(':')[0].replace(/[. ]+$/, '') || x;
+  }
+  return isNetworkPath(x) ? x : path.resolve(cwd || process.cwd(), x);
+}
+
+/** The same file, also through a link, a short name or another spelling. */
+function sameFile(a: string, b: string): boolean {
+  if (fold(slashes(a)) === fold(slashes(b))) return true;
+  if (isNetworkPath(a)) return false;
+  try {
+    const x = fs.statSync(a, { bigint: true });
+    const y = fs.statSync(b, { bigint: true });
+    if (x.ino !== 0n && x.ino === y.ino && x.dev === y.dev) return true;
+  } catch {
+    /* one of them is not there: compare where it would be */
+  }
+  try {
+    const at = (f: string) => fold(slashes(path.join(fs.realpathSync.native(path.dirname(f)), path.basename(f))));
+    return at(a) === at(b);
+  } catch {
+    return false;
+  }
+}
+
+/** What a tool call on a file or a shell command does with the protected files. */
+function touches(tool: string, input: Record<string, unknown>, cwd: string, files: string[]): 'yes' | 'maybe' | null {
+  if (tool === 'Bash' || tool === 'PowerShell') {
+    const flat = slashes(String(input.command ?? '')).toLowerCase();
+    let maybe = false;
+    for (const f of files) {
+      const base = path.basename(f).toLowerCase();
+      const dir = path.dirname(f);
+      if (flat.includes(slashes(f).toLowerCase()) || flat.includes(`${path.basename(dir).toLowerCase()}/${base}`)) return 'yes';
+      const named = new RegExp(`(^|[^\\w.-])${base.replace(/[.]/g, '\\.')}(?![\\w-])`).test(flat);
+      if (!named) continue;
+      // Run in that folder, or a name only iAgentHub uses.
+      if ((cwd && sameFile(cwd, dir)) || base.startsWith('access-')) return 'yes';
+      if (base === 'access.json') maybe = true;
+    }
+    return maybe ? 'maybe' : null;
+  }
+  for (const v of [input.file_path, input.path, input.notebook_path]) {
+    if (typeof v !== 'string' || !v) continue;
+    const full = plainPath(v, cwd);
+    if (files.some((f) => sameFile(full, f) || (tool === 'Grep' && sameFile(full, path.dirname(f))))) return 'yes';
+  }
+  if (tool === 'Grep' && !input.path && cwd && files.some((f) => sameFile(cwd, path.dirname(f)))) return 'yes';
+  return null;
+}
+
+export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[] = [], writeProtected: string[] = []): GuardResult {
   const tool = String(p.tool_name ?? '');
   if (isMailSend(tool))
     return { decision: 'ask', reason: 'iAgentHub: this sends an email. Check the recipients, subject and text, then allow it only if it is right.' };
@@ -622,9 +690,14 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
   else if (['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'].includes(tool)) text = [input.file_path, input.path, input.pattern, input.notebook_path].filter(Boolean).join(' ');
   else return null;
   if (!text) return null;
-  const norm = (x: string) => x.replace(/[\\/]+/g, '/').toLowerCase();
-  const flat = norm(text);
-  const hitsFile = protectedFiles.some((f) => flat.includes(norm(f)));
+  const cwd = typeof p.cwd === 'string' ? p.cwd : '';
+  const reads = ['Read', 'Grep', 'Glob'].includes(tool);
+  const hit = touches(tool, input, cwd, reads ? protectedFiles : [...protectedFiles, ...writeProtected]);
+  // Any mention of a protected path, also in a search pattern, stays refused.
+  const flat = slashes(text).toLowerCase();
+  const hitsFile = hit === 'yes' || protectedFiles.some((f) => flat.includes(slashes(f).toLowerCase()));
+  if (!hitsFile && hit === 'maybe')
+    return { decision: 'ask', reason: 'iAgentHub: this command names a file called access.json. Allow it only if it is not the one that says which servers Claude may use.' };
   if (hitsFile || BLOCKED.some((r) => r.test(text)))
     return {
       decision: 'deny',
