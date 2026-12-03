@@ -100,6 +100,54 @@ export interface HubSession {
   openOn?: string;
   /** Came from another computer: its name. */
   syncedFrom?: string;
+  /** Model it was started with; empty means the agent's own default. */
+  model?: string;
+  /** Its place in a team led by a manager. */
+  team?: TeamRef;
+}
+
+export interface TeamRef {
+  /** The team's id. */
+  id: string;
+  role: 'manager' | 'worker';
+  /** Its name in the team, e.g. "Dev API". */
+  name: string;
+  /** What it does, e.g. developer or tester. */
+  job?: string;
+}
+
+/** An agent and model a team may use. */
+export interface TeamModel {
+  agent: AgentKind;
+  /** Empty: the agent's own default model. */
+  model: string;
+  label: string;
+  /** What it is good for, for the manager and the user. */
+  note: string;
+}
+
+export interface TeamWorker {
+  name: string;
+  /** developer, tester, reviewer… */
+  role: string;
+  agent: AgentKind;
+  model: string;
+  /** The files or folders it owns. */
+  area: string;
+  task: string;
+}
+
+export interface Team {
+  id: string;
+  name: string;
+  /** The project folder (the top of its Git repository). */
+  cwd: string;
+  managerId: string;
+  createdAt: number;
+  /** A plan from the manager that waits for the user. */
+  plan?: { at: number; summary: string; workers: TeamWorker[] };
+  /** The manager says everything is done. */
+  ready?: { at: number; summary: string };
 }
 
 export interface QueuedMessage {
@@ -391,6 +439,10 @@ export interface CreateOptions {
   prompt?: string;
   /** Run in its own git worktree so parallel instances don't touch each other's files. */
   worktree?: boolean;
+  /** Model to start with; empty means the agent's own default. */
+  model?: string;
+  /** Set by iAgentHub for team instances only. */
+  team?: TeamRef;
   cols: number;
   rows: number;
 }
@@ -761,6 +813,18 @@ export interface HubApi {
   openOn(id: string): Promise<string | null>;
   onDevices(cb: (s: DevicesState) => void): () => void;
   branches(ids: string[]): Promise<BranchInfo[]>;
+  /** Agents and models a team may use. */
+  teamModels(): Promise<TeamModel[]>;
+  teams(): Promise<Team[]>;
+  onTeams(cb: (t: Team[]) => void): () => void;
+  /** Starts a team's manager; gives its instance id. */
+  teamCreate(o: { cwd: string; name: string; agent: AgentKind; model: string; prompt: string; cols: number; rows: number }): Promise<string>;
+  /** Starts the workers of the plan as the user left it. */
+  teamAccept(teamId: string, workers: TeamWorker[], size: { cols: number; rows: number }): Promise<string[]>;
+  /** Sends the plan back to the manager with the user's words. */
+  teamReject(teamId: string, comment: string): Promise<void>;
+  /** The user saw that the team is ready and merged or put it aside. */
+  teamDone(teamId: string, note: string): Promise<void>;
   mergeBranch(id: string): Promise<BranchInfo>;
   removeCopy(id: string, force: boolean): Promise<void>;
   github(): Promise<GithubState>;

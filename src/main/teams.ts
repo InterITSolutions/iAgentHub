@@ -1,0 +1,415 @@
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { AgentKind, CreateOptions, HubSession, Team, TeamModel, TeamWorker, UsageState } from '../shared/types';
+import { git } from './git';
+import { HOOK_PORT } from './hooks';
+
+/** Workers one plan may start. */
+export const MAX_WORKERS = 8;
+const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,39}$/u;
+
+/** Codex's own list of models (its models_cache.json): the current ones it shows, not the hidden or older ones. */
+export function codexModels(file: string): { slug: string; name: string; note: string }[] {
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8')) as { models?: { slug?: string; display_name?: string; description?: string; visibility?: string; priority?: number }[] };
+    return (Array.isArray(j.models) ? j.models : [])
+      .filter((m) => m.visibility === 'list' && typeof m.slug === 'string' && /^[A-Za-z0-9._:-]{1,80}$/.test(m.slug) && !/^(previous|legacy)\b/i.test(m.description ?? ''))
+      .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99))
+      .slice(0, 6)
+      .map((m) => ({ slug: m.slug!, name: String(m.display_name || m.slug).slice(0, 40), note: String(m.description ?? '').slice(0, 160) }));
+  } catch {
+    return [];
+  }
+}
+
+/** The agents and models a team may use. New ones (other providers) are added here. */
+export function teamModels(codexInstalled: boolean, codexList: { slug: string; name: string; note: string }[] = []): TeamModel[] {
+  const list: TeamModel[] = [
+    { agent: 'claude', model: 'claude-opus-5-5', label: 'Claude Opus 5.5', note: 'The strongest: planning, hard changes, reviews. Uses the plan limits the fastest.' },
+    { agent: 'claude', model: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', note: 'Fast and strong: most coding work.' },
+    { agent: 'claude', model: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', note: 'The quickest and lightest: small, clear tasks such as tests, docs and simple fixes.' },
+  ];
+  if (codexInstalled) {
+    list.push({ agent: 'codex', model: '', label: 'Codex (its default model)', note: "OpenAI's agent, with plan limits of its own: a second, independent view, good for parts that stand alone." });
+    for (const m of codexList) list.push({ agent: 'codex', model: m.slug, label: `Codex ${m.name}`, note: m.note });
+  }
+  return list;
+}
+
+export const modelLabel = (models: TeamModel[], agent: AgentKind, model: string) =>
+  models.find((m) => m.agent === agent && m.model === model)?.label ?? (model ? `${agent === 'codex' ? 'Codex' : 'Claude'} ${model}` : agent === 'codex' ? 'Codex' : 'Claude');
+
+/** What a team's manager is told, besides iAgentHub's own instructions. */
+export function managerPrompt(): string {
+  const win = process.platform === 'win32';
+  const c = win ? 'curl.exe -s' : 'curl -s';
+  const h = win
+    ? '-H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Team: $env:IAGENTHUB_TEAM_TOKEN"'
+    : '-H "X-iAgentHub-Id: $IAGENTHUB_ID" -H "X-iAgentHub-Team: $IAGENTHUB_TEAM_TOKEN"';
+  const u = `http://127.0.0.1:${HOOK_PORT}/team`;
+  return (
+    'You are the manager of a team of AI agents in iAgentHub. You organize the work; you do not write or change the project code yourself. ' +
+    '1) Talk with the user until the goal is clear. Read the project as much as you need, without changing it. ' +
+    '2) Propose a team: how many workers, and for each its name, role (developer, tester, reviewer and so on), agent and model, the part of the code it owns, and its task. ' +
+    'Give each worker its own files or folders, so no two change the same files at the same time. Choose the model by the work, the strongest only where it is needed: several strong models at once use the user\'s plan limits quickly. ' +
+    `At most ${MAX_WORKERS} workers in one plan. The agents and models you may choose: ${c} ${u}/models ${h} ` +
+    `Send the plan as JSON: write it to a file, then ${c} -X POST ${u}/plan ${h} --data-binary "@<file>". ` +
+    'Format: {"summary":"what the team will do","workers":[{"name":"Dev API","role":"developer","agent":"claude","model":"claude-sonnet-5-5","area":"src/api","task":"the whole task, as you would write it to a colleague"}]}. ' +
+    'The user reads the plan, may change it, and starts the team. Their answer comes to you as a message with each worker\'s name and Git branch. A later plan adds more workers. ' +
+    '3) Each worker works in its own Git worktree on its own branch, commits there and reports to you. Reports come to you as messages that start with "Report from". ' +
+    `Send a worker its next task, a fix or an answer: write the text to a file, then ${c} -X POST ${u}/send ${h} -H "X-To: <worker name>" --data-binary "@<file>". It gets it when it is ready. ` +
+    `See all workers, their branches, what they do, how long they have been at it and the tokens they used, your own branch, and how much of the plan limits is used: ${c} ${u}/status ${h} ` +
+    'Watch the team: iAgentHub tells you when a worker works unusually long, waits for the user, stopped, or has a nearly full conversation. ' +
+    `When a worker seems stuck or goes the wrong way, stop its current step: ${c} -X POST ${u}/interrupt ${h} -H "X-To: <worker name>" --data-binary "why", then ask it with /team/send what it is doing and what is unclear. ` +
+    'A worker that has a question or can not go on ends its turn with the question; it reaches you as its report. Answer it with /team/send, and ask the user only what only the user can decide. ' +
+    'A worker that waits for the user (a permission question in its terminal) can only be answered by the user: tell the user which worker and why. ' +
+    'When the plan limits get high (over about 80%), send no new big tasks, and tell the user. '+
+    '4) Bring the work together in your own folder: when a worker\'s part is done, merge its branch into your branch (git merge <branch>) and solve conflicts there. ' +
+    'Have a tester check your branch: tell it to merge your branch into its own first. ' +
+    `5) When everything is done and checked, and your branch has it all committed, tell iAgentHub: ${c} -X POST ${u}/ready ${h} --data-binary "<what was done, in a few lines>". The user then merges your branch into the project. ` +
+    'Keep the user up to date in a few short lines, and ask them when a decision is theirs.'
+  );
+}
+
+/** The first message of a worker. */
+export function workerPrompt(teamName: string, w: TeamWorker): string {
+  return (
+    `You are "${w.name}" (${w.role}) in the team "${teamName}" in iAgentHub. A manager agent leads the team and gave you this task.\n\n` +
+    (w.area ? `Your part of the code: ${w.area}. Change only that unless the task says otherwise; other workers change the rest at the same time.\n` : '') +
+    'You work in your own Git worktree on your own branch. When the task is done, commit your changes there (git add -A, then git commit) and end with a short report: what you did, which files, how to check it, and what is open. ' +
+    'If something is unclear, you are stuck, or a part can not be done, do not guess: stop and end your turn with your question. It goes to the manager, and the answer comes back to you. ' +
+    'The report goes to the manager, and the next messages to you come from the manager.\n\n' +
+    `Task:\n${w.task}`
+  );
+}
+
+type Sessions = {
+  create(o: CreateOptions): string;
+  list(): HubSession[];
+  setGroup(ids: string[], group: string): void;
+  teamTokenMatches(id: string, token: string): boolean;
+};
+
+export type TeamDeps = {
+  sessions: Sessions;
+  /** Lines a message up for an instance; it gets it when it is ready. */
+  queue: (id: string, text: string, from: string) => void;
+  codexInstalled: () => boolean;
+  /** Codex's model list file. */
+  codexModelsFile: string;
+  /** Plan limits used so far. */
+  usage: () => UsageState;
+  /** Stops what an instance is doing right now; false when the agent is not running in it. */
+  interrupt: (id: string) => boolean;
+  /** Something for the user to look at: a plan, or a team that is done. */
+  notice: (title: string, body: string, id: string) => void;
+};
+
+const branchOf = (s?: HubSession) => (s?.worktree ? `worktree-${s.worktree}` : '');
+
+const tokens = (s: HubSession) => (s.usage ? `${Math.round(s.usage.totalIn / 1000)}k in, ${Math.round(s.usage.totalOut / 1000)}k out` : 'not known yet');
+
+/** Plan limits in use, in percent. */
+function limits(u: UsageState) {
+  const pct = (w?: { used: number; resetsAt: number }) => (w && w.resetsAt > Date.now() ? `${Math.round(w.used)}%` : undefined);
+  return {
+    claude: { fiveHours: pct(u.fiveHour), week: pct(u.week) },
+    codex: u.codex ? { fiveHours: pct(u.codex.fiveHour), week: pct(u.codex.week) } : undefined,
+  };
+}
+
+/** Teams led by a manager agent. Kept in <hub data>/teams.json. */
+export class TeamManager extends EventEmitter {
+  private teams: Team[] = [];
+  /** Things already told to a manager, so each is told once. */
+  private told = new Set<string>();
+
+  constructor(
+    private file: string,
+    private d: TeamDeps,
+  ) {
+    super();
+    try {
+      const t = JSON.parse(fs.readFileSync(file, 'utf8')) as { teams?: Team[] };
+      this.teams = Array.isArray(t.teams) ? t.teams : [];
+    } catch {
+      this.teams = [];
+    }
+    setInterval(() => this.watch(), 60_000).unref();
+  }
+
+  /** Tells managers about workers that work very long, wait for the user, stopped, or have a nearly full conversation. */
+  watch(now = Date.now()) {
+    for (const t of this.teams) {
+      for (const s of this.members(t)) {
+        const name = s.team!.name;
+        const min = Math.floor((now - s.statusSince) / 60_000);
+        const tell = (key: string, text: string) => {
+          const k = `${s.id}:${key}`;
+          if (this.told.has(k)) return;
+          this.told.add(k);
+          this.d.queue(t.managerId, text, 'iAgentHub');
+        };
+        if (s.alive && s.status === 'working' && min >= 20)
+          tell(`long:${s.statusSince}:${Math.floor(min / 20)}`, `${name} has been working for ${min} minutes${s.activity ? `; now: ${s.activity.slice(0, 200)}` : ''}. Tokens so far: ${tokens(s)}. If it seems stuck, stop it with /team/interrupt and ask it what it is doing.`);
+        if (s.alive && s.status === 'waiting' && min >= 3)
+          tell(`wait:${s.statusSince}`, `${name} has been waiting for the user for ${min} minutes: ${(s.waitingReason || 'a question in its terminal').slice(0, 300)}. Only the user can answer it there; tell them if it holds up the work.`);
+        if (!s.alive && s.status !== 'idle')
+          tell(`closed:${s.statusSince}`, `${name} is closed (${s.status}). Its work so far is on its branch ${branchOf(s)}.`);
+        const ctx = s.usage?.context ? s.usage.context / (s.usage.compactAt ?? s.usage.contextMax) : 0;
+        if (ctx >= 0.85) tell(`ctx:${Math.floor(ctx * 10)}`, `${name}'s conversation is ${Math.round(ctx * 100)}% full and will be compacted soon. Give it short, clear next steps.`);
+      }
+    }
+  }
+
+  all(): Team[] {
+    return this.teams.map((t) => ({ ...t }));
+  }
+
+  models(): TeamModel[] {
+    return teamModels(this.d.codexInstalled(), codexModels(this.d.codexModelsFile));
+  }
+
+  private save() {
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      const tmp = `${this.file}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ teams: this.teams }, null, 2), 'utf8');
+      fs.renameSync(tmp, this.file);
+    } catch (e) {
+      console.error('[teams] save failed', e);
+    }
+    this.emit('changed', this.all());
+  }
+
+  private get(id: string): Team {
+    const t = this.teams.find((x) => x.id === id);
+    if (!t) throw new Error('That team is not there any more.');
+    return t;
+  }
+
+  private members(t: Team): HubSession[] {
+    return this.d.sessions.list().filter((s) => s.managed && s.team?.id === t.id && s.team.role === 'worker');
+  }
+
+  /** Starts the manager of a new team, in its own worktree of the project. */
+  async create(o: { cwd: string; name: string; agent?: AgentKind; model: string; prompt: string; cols: number; rows: number }): Promise<string> {
+    const name = String(o.name ?? '').trim();
+    if (!NAME_RE.test(name)) throw new Error('Give the team a short name (letters, numbers, spaces, . _ -).');
+    const agent: AgentKind = o.agent === 'codex' ? 'codex' : 'claude';
+    const model = String(o.model ?? '');
+    if (!this.models().some((m) => m.agent === agent && m.model === model)) throw new Error('Choose the manager from the list.');
+    let root = '';
+    try {
+      root = (await git(path.resolve(String(o.cwd)), ['rev-parse', '--show-toplevel'])).trim();
+    } catch {
+      throw new Error('A team needs Git in the project, so each one works on its own branch. Turn on Git in New instance, or pick another project.');
+    }
+    root = path.resolve(root);
+    try {
+      await git(root, ['rev-parse', '--verify', 'HEAD']);
+    } catch {
+      throw new Error('The project has no commit yet. Make a first commit, so the team has something to branch from.');
+    }
+    const id = randomUUID();
+    const prompt = String(o.prompt ?? '').trim();
+    const managerId = this.d.sessions.create({
+      agent,
+      cwd: root,
+      name: `${name} · Manager`,
+      prompt: prompt || undefined,
+      worktree: true,
+      model: model || undefined,
+      team: { id, role: 'manager', name: 'Manager', job: 'manager' },
+      cols: o.cols,
+      rows: o.rows,
+    });
+    this.d.sessions.setGroup([managerId], name);
+    this.teams.push({ id, name, cwd: root, managerId, createdAt: Date.now() });
+    this.save();
+    return managerId;
+  }
+
+  /** Checks a plan from the manager; gives the reason when it can not be used. */
+  checkPlan(raw: unknown, existing: string[]): { summary: string; workers: TeamWorker[] } {
+    const p = (raw ?? {}) as { summary?: unknown; workers?: unknown };
+    if (!Array.isArray(p.workers) || !p.workers.length) throw new Error('The plan needs "workers": a list with at least one worker.');
+    if (p.workers.length > MAX_WORKERS) throw new Error(`At most ${MAX_WORKERS} workers in one plan.`);
+    const models = this.models();
+    const names = new Set(existing.map((n) => n.toLowerCase()));
+    const workers = p.workers.map((x, i): TeamWorker => {
+      const w = (x ?? {}) as Record<string, unknown>;
+      const name = String(w.name ?? '').trim();
+      if (!NAME_RE.test(name)) throw new Error(`Worker ${i + 1}: "name" must be 1 to 40 letters, numbers, spaces, . _ -.`);
+      if (names.has(name.toLowerCase())) throw new Error(`Worker ${i + 1}: the name "${name}" is taken in this team.`);
+      names.add(name.toLowerCase());
+      const agent: AgentKind = w.agent === 'codex' ? 'codex' : w.agent === 'claude' || w.agent === undefined ? 'claude' : ('' as AgentKind);
+      const model = String(w.model ?? '');
+      if (!agent || !models.some((m) => m.agent === agent && m.model === model))
+        throw new Error(`Worker "${name}": agent "${String(w.agent)}" with model "${model}" is not on the list. See /team/models.`);
+      const task = String(w.task ?? '').trim();
+      if (!task) throw new Error(`Worker "${name}": "task" is empty.`);
+      return {
+        name,
+        role: String(w.role ?? 'developer').trim().slice(0, 40) || 'developer',
+        agent,
+        model,
+        area: String(w.area ?? '').trim().slice(0, 300),
+        task: task.slice(0, 20_000),
+      };
+    });
+    return { summary: String(p.summary ?? '').trim().slice(0, 4000), workers };
+  }
+
+  /** The user starts the workers of the plan, as they left it. */
+  accept(teamId: string, raw: TeamWorker[], size: { cols: number; rows: number }): string[] {
+    const t = this.get(teamId);
+    const proposed = t.plan;
+    const plan = this.checkPlan({ summary: proposed?.summary, workers: raw }, this.members(t).map((s) => s.team!.name));
+    const models = this.models();
+    const ids: string[] = [];
+    const lines: string[] = [];
+    const failed: string[] = [];
+    for (const w of plan.workers) {
+      try {
+        const id = this.d.sessions.create({
+          agent: w.agent,
+          cwd: t.cwd,
+          name: `${t.name} · ${w.name}`,
+          prompt: workerPrompt(t.name, w),
+          worktree: true,
+          model: w.model || undefined,
+          team: { id: t.id, role: 'worker', name: w.name, job: w.role },
+          cols: Math.floor(size?.cols) || 140,
+          rows: Math.floor(size?.rows) || 38,
+        });
+        ids.push(id);
+        const s = this.d.sessions.list().find((x) => x.id === id);
+        lines.push(`- ${w.name} (${w.role}, ${modelLabel(models, w.agent, w.model)}), branch ${branchOf(s) || 'not known yet'}`);
+      } catch (e) {
+        failed.push(`- ${w.name}: ${(e as Error).message}`);
+      }
+    }
+    if (ids.length) this.d.sessions.setGroup(ids, t.name);
+    t.plan = undefined;
+    this.save();
+    const changed = proposed && JSON.stringify(proposed.workers) !== JSON.stringify(plan.workers);
+    this.d.queue(
+      t.managerId,
+      `The user ${changed ? 'changed the plan and ' : ''}started the team.` +
+        (lines.length ? `\nWorking now:\n${lines.join('\n')}` : '') +
+        (failed.length ? `\nThese did not start:\n${failed.join('\n')}` : '') +
+        (changed ? `\nThe tasks as they run now:\n${plan.workers.map((w) => `- ${w.name}: ${w.task.slice(0, 600)}`).join('\n')}` : ''),
+      'iAgentHub',
+    );
+    if (!ids.length) throw new Error(`No worker started.\n${failed.join('\n')}`);
+    return ids;
+  }
+
+  reject(teamId: string, comment: string) {
+    const t = this.get(teamId);
+    if (!t.plan) throw new Error('There is no plan waiting.');
+    t.plan = undefined;
+    this.save();
+    const c = String(comment ?? '').trim().slice(0, 8000);
+    this.d.queue(t.managerId, `The user did not start the plan.${c ? ` Their words:\n${c}` : ''}\nChange it and send it again.`, 'iAgentHub');
+  }
+
+  /** The user merged the team's branch, or put the team aside. */
+  done(teamId: string, note: string) {
+    const t = this.get(teamId);
+    t.ready = undefined;
+    this.save();
+    const n = String(note ?? '').trim().slice(0, 2000);
+    if (n) this.d.queue(t.managerId, n, 'iAgentHub');
+  }
+
+  /** A worker finished its turn: its answer goes to the manager. */
+  onStatus(s: HubSession, prev: string) {
+    if (!s.managed || s.team?.role !== 'worker') return;
+    const t = this.teams.find((x) => x.id === s.team!.id);
+    if (!t) return;
+    if (prev === 'working' && s.status === 'idle') {
+      const answer = (s.lastAssistant || '').trim();
+      this.d.queue(t.managerId, `Report from ${s.team.name} (${s.team.job ?? 'worker'}), branch ${branchOf(s)}:\n${answer ? answer.slice(0, 8000) : '(It ended its turn without a written answer.)'}`, s.team.name);
+    } else if (s.status === 'error' && prev !== 'error') {
+      this.d.queue(t.managerId, `${s.team.name} stopped: ${(s.waitingReason || 'an error').slice(0, 600)}`, s.team.name);
+    }
+  }
+
+  /** A request from a manager's terminal to /team/... */
+  async handle(c: { route: string; method: string; hubId: string; token: string; to: string; body: string }): Promise<{ status: number; text: string }> {
+    const t = this.teams.find((x) => x.managerId === c.hubId);
+    if (!t || !this.d.sessions.teamTokenMatches(c.hubId, c.token))
+      return { status: 403, text: 'Only the manager of a team started in iAgentHub can use /team. Send the headers X-iAgentHub-Id and X-iAgentHub-Team.' };
+    const json = (o: unknown) => ({ status: 200, text: JSON.stringify(o, null, 2) });
+    const me = this.d.sessions.list().find((s) => s.id === t.managerId);
+    if (c.route === '/team/models') return json(this.models());
+    if (c.route === '/team/status') {
+      const models = this.models();
+      return json({
+        team: t.name,
+        project: t.cwd,
+        yourBranch: branchOf(me),
+        planWaitsForTheUser: !!t.plan,
+        planLimitsUsed: limits(this.d.usage()),
+        workers: this.members(t).map((s) => ({
+          name: s.team!.name,
+          role: s.team!.job,
+          agent: modelLabel(models, s.agent ?? 'claude', s.model ?? ''),
+          branch: branchOf(s),
+          status: s.alive ? s.status : 'closed',
+          minutesInThisState: Math.floor((Date.now() - s.statusSince) / 60_000),
+          now: s.status === 'working' ? s.activity : undefined,
+          waitsFor: s.status === 'waiting' ? s.waitingReason : undefined,
+          tokens: tokens(s),
+          conversationFull: s.usage?.context ? `${Math.round((100 * s.usage.context) / (s.usage.compactAt ?? s.usage.contextMax))}%` : undefined,
+          messagesLinedUp: s.queue?.length ?? 0,
+          lastAnswer: (s.lastAssistant || '').slice(0, 1500) || undefined,
+        })),
+      });
+    }
+    if (c.method !== 'POST') return { status: 405, text: 'Use POST.' };
+    if (c.route === '/team/plan') {
+      let raw: unknown;
+      try {
+        raw = JSON.parse(c.body);
+      } catch {
+        return { status: 400, text: 'The plan is not valid JSON. Write it to a file and send it with --data-binary "@<file>".' };
+      }
+      try {
+        const plan = this.checkPlan(raw, this.members(t).map((s) => s.team!.name));
+        t.plan = { at: Date.now(), ...plan };
+        this.save();
+        this.d.notice(`${t.name}: the manager proposes a team`, `${plan.workers.length} worker${plan.workers.length === 1 ? '' : 's'}. Open it to check, change and start it.`, t.managerId);
+        return { status: 200, text: 'The plan is with the user now. Wait: their answer comes to you as a message.' };
+      } catch (e) {
+        return { status: 400, text: `${(e as Error).message} Nothing was started; fix the plan and send it again.` };
+      }
+    }
+    if (c.route === '/team/send') {
+      const w = this.members(t).find((s) => s.team!.name.toLowerCase() === c.to.trim().toLowerCase());
+      if (!w) return { status: 404, text: `No worker called "${c.to}" in this team. See /team/status for the names.` };
+      if (!w.alive) return { status: 409, text: `${w.team!.name} is closed. Tell the user; they can open it again.` };
+      const text = c.body.trim();
+      if (!text) return { status: 400, text: 'The message is empty.' };
+      this.d.queue(w.id, text.slice(0, 20_000), 'Manager');
+      return { status: 200, text: `Lined up for ${w.team!.name}; it gets it when it is ready.` };
+    }
+    if (c.route === '/team/interrupt') {
+      const w = this.members(t).find((s) => s.team!.name.toLowerCase() === c.to.trim().toLowerCase());
+      if (!w) return { status: 404, text: `No worker called "${c.to}" in this team. See /team/status for the names.` };
+      if (!this.d.interrupt(w.id)) return { status: 409, text: `${w.team!.name} is not running its agent right now, so there is nothing to stop.` };
+      return { status: 200, text: `Stopped the current step of ${w.team!.name}. Ask it now with /team/send what it was doing and what is unclear.` };
+    }
+    if (c.route === '/team/ready') {
+      t.ready = { at: Date.now(), summary: c.body.trim().slice(0, 4000) };
+      this.save();
+      this.d.notice(`${t.name} is done`, 'The manager says the work is ready. Open it to review and merge.', t.managerId);
+      return { status: 200, text: 'The user is told. They review your branch and merge it into the project.' };
+    }
+    return { status: 404, text: 'Use /team/models, /team/status, /team/plan, /team/send, /team/interrupt or /team/ready.' };
+  }
+}

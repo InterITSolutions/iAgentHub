@@ -35,7 +35,8 @@ import { TelegramManager } from './telegram';
 import { UpdateChecker } from './updates';
 import { ScheduleManager } from './schedules';
 import { branchInfo, mergeBranch, removeCopy } from './team';
-import type { AgentKind, SavedPrompt, Schedule, TelegramState } from '../shared/types';
+import { managerPrompt, TeamManager } from './teams';
+import type { AgentKind, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
 import { defaultDataDir, defaultProjectsRoot } from './paths';
 import { PrefsStore } from './prefs';
@@ -66,6 +67,9 @@ let schedules: ScheduleManager;
 let prefs: PrefsStore;
 let storage: StorageManager;
 let devices: DeviceManager;
+let teams: TeamManager;
+/** Last known: Codex is installed, so a team may use it. */
+let codexInstalled = false;
 let locationFile = '';
 let selectedId: string | null = null;
 let hookServerError: string | undefined;
@@ -350,6 +354,7 @@ async function init() {
   prefs = new PrefsStore(path.join(hubDir, 'prefs.json'));
   manager = new SessionManager(path.join(hubDir, 'sessions.json'));
   manager.mayUseServers = (agent) => serverAgents().includes(agent);
+  manager.managerPrompt = managerPrompt;
 
   refreshPath();
   prompts = new PromptStore(path.join(hubDir, 'prompts.json'));
@@ -437,6 +442,36 @@ async function init() {
       n.show();
     },
   });
+  teams = new TeamManager(path.join(hubDir, 'teams.json'), {
+    sessions: manager,
+    queue: (id, text, from) => {
+      try {
+        autopilot.add(id, { text, from });
+      } catch (e) {
+        console.error('[teams] could not line up a message', e);
+      }
+    },
+    codexInstalled: () => codexInstalled,
+    codexModelsFile: path.join(CODEX_HOME, 'models_cache.json'),
+    usage: () => usage.state(),
+    interrupt: (id) => manager.interrupt(id),
+    notice: (title, body, id) => {
+      if (prefs.data.notifications === false || !Notification.isSupported()) return;
+      const n = new Notification({ title, body });
+      liveNotifications.add(n);
+      n.on('click', () => {
+        focusWindow();
+        send('hub:select', id);
+        liveNotifications.delete(n);
+      });
+      n.on('close', () => liveNotifications.delete(n));
+      n.show();
+    },
+  });
+  teams.on('changed', (t) => send('hub:teams', t));
+  void codexState()
+    .then((c) => (codexInstalled = c.installed))
+    .catch(() => {});
   usage.on('available', () => {
     if (prefs.data.notifications === false || !Notification.isSupported()) return;
     const n = new Notification({ title: 'Claude is available again', body: 'The usage limit has reset. You can continue.' });
@@ -493,6 +528,13 @@ async function init() {
       return guardToolUse(p, access.protectedFiles(), [path.join(storage.hubDataDir, 'prefs.json'), path.join(storage.hubDataDir, 'telegram.json')]);
     },
     onAccess: (c) => handleAccess(c),
+    onTeam: (c) => {
+      const h = (k: string) => {
+        const v = c.headers[k];
+        return String((Array.isArray(v) ? v[0] : v) ?? '').trim();
+      };
+      return teams.handle({ route: c.route, method: c.method, hubId: c.hubId, token: h('x-iagenthub-team'), to: h('x-to'), body: c.body });
+    },
     onStatusLine: (body) => usage.report(body),
   });
   if (!srv.ok) hookServerError = srv.error;
@@ -693,6 +735,7 @@ async function handleAccess(c: AccessCall): Promise<{ status: number; text: stri
 }
 
 function onStatus(s: HubSession, prev: string) {
+  teams?.onStatus(s, prev);
   const waiting = manager.list().filter((x) => x.status === 'waiting').length;
   if (isMac) app.dock?.setBadge(waiting ? String(waiting) : '');
 
@@ -873,6 +916,15 @@ function registerIpc() {
     if (!s) throw new Error('This instance is not in the list any more.');
     return s;
   };
+  ipcMain.handle('hub:teamModels', async () => {
+    codexInstalled = (await codexState().catch(() => ({ installed: codexInstalled }))).installed;
+    return teams.models();
+  });
+  ipcMain.handle('hub:teams', () => teams.all());
+  ipcMain.handle('hub:teamCreate', (_e, o: { cwd: string; name: string; agent?: AgentKind; model: string; prompt: string; cols: number; rows: number }) => teams.create(o));
+  ipcMain.handle('hub:teamAccept', (_e, id: string, workers: TeamWorker[], size: { cols: number; rows: number }) => teams.accept(String(id), Array.isArray(workers) ? workers : [], size));
+  ipcMain.handle('hub:teamReject', (_e, id: string, comment: string) => teams.reject(String(id), String(comment ?? '')));
+  ipcMain.handle('hub:teamDone', (_e, id: string, note: string) => teams.done(String(id), String(note ?? '')));
   ipcMain.handle('hub:branches', (_e, ids: string[]) => Promise.all((Array.isArray(ids) ? ids : []).map((id) => branchInfo(inst(id)))));
   ipcMain.handle('hub:mergeBranch', (_e, id: string) => mergeBranch(inst(id)));
   ipcMain.handle('hub:removeCopy', (_e, id: string, force: boolean) => removeCopy(inst(id), !!force));
@@ -983,7 +1035,8 @@ function registerIpc() {
   ipcMain.handle('hub:takeOver', (_e, agent: AgentKind, id: string) => devices.takeOver(agent === 'codex' ? 'codex' : 'claude', String(id ?? '')));
   ipcMain.handle('hub:openOn', (_e, id: string) => devices.openOn(String(id ?? '')) ?? null);
   ipcMain.handle('hub:create', (_e, o: CreateOptions) => {
-    const id = manager.create(o);
+    // Team instances start only from a team's plan.
+    const id = manager.create({ ...o, team: undefined });
     prefs.set({ lastCwd: path.resolve(o.cwd) });
     return id;
   });

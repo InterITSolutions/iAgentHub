@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt } from '../shared/types';
+import type { AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt, Team } from '../shared/types';
+import { TeamBar, TeamPlanModal } from './TeamPlan';
 import { asPaste } from '../shared/paste';
 import { errorText, hub, isMac } from './api';
 import { GitModal } from './GitPanel';
@@ -616,6 +617,18 @@ export function App() {
   const accessOpen = pendingAccess.some((p) => !laterIds.includes(p.id));
   const [, setTick] = useState(0);
   const sizeRef = useRef({ cols: 120, rows: 34 });
+  const [teams, setTeams] = useState<Team[]>([]);
+  /** The team whose plan is open. */
+  const [planTeam, setPlanTeam] = useState<string | null>(null);
+  /** A team's manager whose branch is being reviewed. */
+  const [reviewOne, setReviewOne] = useState<string | null>(null);
+  useEffect(() => {
+    void hub
+      .teams()
+      .then(setTeams)
+      .catch(() => {});
+    return hub.onTeams(setTeams);
+  }, []);
   const restoreChecked = useRef(false);
 
   useEffect(() => {
@@ -1297,6 +1310,11 @@ export function App() {
               onManagePrompts={managePrompts}
             />
           )}
+          {selected?.team?.role === 'manager' &&
+            (() => {
+              const t = teams.find((x) => x.id === selected.team!.id);
+              return t ? <TeamBar team={t} onPlan={() => setPlanTeam(t.id)} onReview={() => setReviewOne(t.managerId)} onError={setToast} /> : null;
+            })()}
           {restoreItems.length > 0 && (
             <div className="restore-bar">
               <span>
@@ -1479,8 +1497,50 @@ export function App() {
           onAsk={(id, text) => typeInto(id, text, true)}
         />
       )}
+      {planTeam &&
+        (() => {
+          const t = teams.find((x) => x.id === planTeam);
+          if (!t) return null;
+          return (
+            <TeamPlanModal
+              team={t}
+              size={sizeRef.current}
+              onClose={() => {
+                setPlanTeam(null);
+                focusTerminalSoon();
+              }}
+              onStarted={(ids) => {
+                setPlanTeam(null);
+                setView([t.managerId, ...ids].slice(0, MAX_PANES));
+                focusTerminalSoon();
+              }}
+            />
+          );
+        })()}
+      {reviewOne &&
+        (() => {
+          const m = sessions.find((x) => x.id === reviewOne);
+          if (!m) return null;
+          return (
+            <ReviewModal
+              panes={[m]}
+              onClose={() => {
+                setReviewOne(null);
+                focusTerminalSoon();
+              }}
+              onAsk={(id, text) => typeInto(id, text, true)}
+            />
+          );
+        })()}
       {modal === 'team' && (
         <TeamModal
+          onStartManaged={async (o) => {
+            const id = await hub.teamCreate({ ...o, ...sizeRef.current });
+            setModal(null);
+            setSelectedId(id);
+            setView([]);
+            focusTerminalSoon();
+          }}
           initialCwd={selected?.cwd}
           onClose={() => {
             setModal(null);

@@ -1,0 +1,13 @@
+.modal.wide.team-plan-modal { width: min(900px, calc(100vw - 48px)); }
+.plan-summary { margin: 0; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.plan-rows { display: flex; flex-direction: column; gap: 12px; max-height: calc(100vh - 340px); overflow-y: auto; }
+.plan-row { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--ink-1); }
+.plan-row-head { display: grid; grid-template-columns: 18px minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1.1fr) 24px; gap: 8px; align-items: center; }
+.plan-row textarea { min-height: 64px; resize: vertical; }
+.team-select { color: var(--text); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); padding: 6px 8px; font: inherit; min-width: 0; }
+.team-bar { display: flex; align-items: center; gap: 10px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--ink-1); font-size: 12.5px; }
+.team-bar > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-row input, .plan-row textarea { width: 100%; min-width: 0; padding: 6px 9px; color: var(--text); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); outline: none; }
+.plan-row input:focus, .plan-row textarea:focus, .team-select:focus { border-color: var(--focus); outline: none; }
+.plan-row textarea { line-height: 1.5; }
+.team-mode .segmented { align-self: flex-start; }

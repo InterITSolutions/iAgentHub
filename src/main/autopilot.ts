@@ -72,12 +72,12 @@ export class Autopilot {
 
   // ---------- queue ----------
 
-  add(id: string, q: { text: string; to?: string; withAnswer?: boolean }) {
+  add(id: string, q: { text: string; to?: string; withAnswer?: boolean; from?: string }) {
     const s = this.get(id);
     const text = String(q.text ?? '').trim().slice(0, 20_000);
     if (!text) throw new Error('Write the message first.');
     const to = q.to && q.to !== id ? this.get(q.to).id : undefined;
-    const item: QueuedMessage = { id: randomUUID(), text, to, withAnswer: !!to && !!q.withAnswer, at: Date.now() };
+    const item: QueuedMessage = { id: randomUUID(), text, to, withAnswer: !!to && !!q.withAnswer, at: Date.now(), from: q.from?.slice(0, 80) || undefined };
     this.m.patch(id, { queue: [...(s.queue ?? []), item].slice(0, 50) });
     this.failed.delete(id);
     setTimeout(() => void this.tick(), 300);

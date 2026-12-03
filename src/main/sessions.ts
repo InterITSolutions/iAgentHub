@@ -40,6 +40,8 @@ interface Entry {
   originals?: Map<string, string | null>;
   /** Secret given only to this run's terminal; server access requests must carry it. Never saved. */
   token?: string;
+  /** The same for a team's manager: requests to /team must carry it. Never saved. */
+  teamToken?: string;
   // Codex: no hooks, so its conversation file is followed instead.
   codexSince?: number;
   codexFollower?: CodexFollower;
@@ -96,11 +98,13 @@ function promptFile(text: string): string {
  * Codex gets iAgentHub's instructions as a one-run setting (-c developer_instructions=...); its own settings file is not touched.
  * The value is TOML, and a JSON string is a valid TOML string.
  */
-function buildCodexLaunch(codexArgs: string[], prompt: string | undefined, servers: boolean): { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string } {
-  const sys = 'developer_instructions=' + JSON.stringify(CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : ''));
+function buildCodexLaunch(codexArgs: string[], prompt: string | undefined, servers: boolean, extraSystem = ''): { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string } {
+  const sys = 'developer_instructions=' + JSON.stringify(CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : '') + (extraSystem ? ` ${extraSystem}` : ''));
   const found = codexCommand();
   // codex.cmd (npm) runs through cmd.exe, which can not pass that text safely; it then starts without the instructions.
   const viaCmd = found?.shell ?? false;
+  // Without them, a manager's instructions go at the top of its first message.
+  if (viaCmd && extraSystem && prompt !== undefined) prompt = `${extraSystem}\n\n${prompt}`;
   if (process.platform === 'win32') {
     const pwsh = findOnPath('pwsh.exe');
     // The program's full path: winget does not always put a "codex" command on the PATH.
@@ -125,13 +129,14 @@ function buildCodexLaunch(codexArgs: string[], prompt: string | undefined, serve
   return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: prompt, sysEnv: sys, exe: found?.file };
 }
 
-function buildLaunch(claudeArgs: string[], prompt?: string): { file: string; args: string[]; promptEnv?: string; sysEnv: string } {
+function buildLaunch(claudeArgs: string[], prompt?: string, extraSystem = ''): { file: string; args: string[]; promptEnv?: string; sysEnv: string } {
+  const system = extraSystem ? `${HUB_SYSTEM_PROMPT} ${extraSystem}` : HUB_SYSTEM_PROMPT;
   if (process.platform === 'win32') {
     const pwsh = findOnPath('pwsh.exe');
     let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; try { claude ' + claudeArgs.join(' ') + ' --append-system-prompt $env:IAGENTHUB_SYSTEM';
     // The status line that reports plan usage to the app (see usage.ts).
     if (process.env.IAGENTHUB_SETTINGS) cmd += ' --settings $env:IAGENTHUB_SETTINGS';
-    const sysEnv = pwsh ? HUB_SYSTEM_PROMPT : escapeForLegacyPowerShell(HUB_SYSTEM_PROMPT);
+    const sysEnv = pwsh ? system : escapeForLegacyPowerShell(system);
     let promptEnv: string | undefined;
     if (prompt) {
       cmd += ' $env:IAGENTHUB_PROMPT';
@@ -145,10 +150,13 @@ function buildLaunch(claudeArgs: string[], prompt?: string): { file: string; arg
   if (process.env.IAGENTHUB_SETTINGS) cmd += ' --settings "$IAGENTHUB_SETTINGS"';
   if (prompt) cmd += ' "$IAGENTHUB_PROMPT"';
   cmd += `${SH_ENDED}; exec '${sh}' -l -i`;
-  return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: prompt, sysEnv: HUB_SYSTEM_PROMPT };
+  return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: prompt, sysEnv: system };
 }
 
 /** A short, safe worktree name from the instance's name or first task. */
+/** A model name that is safe on a command line. */
+export const MODEL_RE = /^[A-Za-z0-9._:-]{1,80}$/;
+
 function worktreeName(from: string): string {
   const slug = from
     .normalize('NFD')
@@ -296,6 +304,8 @@ export class SessionManager extends EventEmitter {
 
   /** Whether an agent may use Server access; set by the app from the user's choice. */
   mayUseServers: (agent: AgentKind) => boolean = (a) => a === 'claude';
+  /** Extra instructions for a team's manager. */
+  managerPrompt: () => string = () => '';
 
   constructor(private storeFile: string) {
     super();
@@ -390,6 +400,8 @@ export class SessionManager extends EventEmitter {
     const now = Date.now();
     const prompt = o.prompt?.trim() || undefined;
     const agent: AgentKind = o.agent === 'codex' ? 'codex' : 'claude';
+    const model = String(o.model ?? '').trim();
+    if (model && !MODEL_RE.test(model)) throw new Error(`This model can not be used here: ${model.slice(0, 80)}`);
     if (agent === 'codex') return this.createCodex(o, cwd, id, prompt);
     const meta: HubSession = {
       id,
@@ -406,12 +418,15 @@ export class SessionManager extends EventEmitter {
       managed: true,
       alive: false,
       ranThisRun: true,
+      model: model || undefined,
+      team: o.team,
     };
     const args = ['--session-id', id];
     if (o.worktree) {
       meta.worktree = worktreeName(o.name || prompt || path.basename(cwd));
       args.push('--worktree', meta.worktree);
     }
+    if (meta.model) args.push('--model', meta.model);
     const e = this.newEntry(meta);
     this.entries.set(id, e);
     this.spawn(e, args, prompt, o.cols, o.rows);
@@ -436,6 +451,8 @@ export class SessionManager extends EventEmitter {
       managed: true,
       alive: false,
       ranThisRun: true,
+      model: String(o.model ?? '').trim() || undefined,
+      team: o.team,
     };
     if (o.worktree) {
       // Codex has no worktree option of its own, so the app makes one the same way Claude Code does.
@@ -448,7 +465,7 @@ export class SessionManager extends EventEmitter {
     }
     const e = this.newEntry(meta);
     this.entries.set(id, e);
-    this.spawn(e, [], prompt, o.cols, o.rows);
+    this.spawn(e, meta.model ? ['-m', meta.model] : [], prompt ?? (meta.team?.role === 'manager' ? '' : undefined), o.cols, o.rows);
     return id;
   }
 
@@ -504,10 +521,12 @@ export class SessionManager extends EventEmitter {
       // A Codex instance that never got a conversation starts a new one.
       if (!sessionId) return [];
       if (!UUID_RE.test(sessionId)) throw new Error('Invalid conversation id.');
-      return findCodexRollout(sessionId) ? ['resume', sessionId] : [];
+      const model = m.model && MODEL_RE.test(m.model) ? ['-m', m.model] : [];
+      return findCodexRollout(sessionId) ? ['resume', sessionId, ...model] : model;
     }
     if (!UUID_RE.test(sessionId)) throw new Error('Invalid conversation id.');
-    return findTranscript(sessionId) ? ['--resume', sessionId] : ['--session-id', sessionId];
+    const model = m.model && MODEL_RE.test(m.model) ? ['--model', m.model] : [];
+    return [...(findTranscript(sessionId) ? ['--resume', sessionId] : ['--session-id', sessionId]), ...model];
   }
 
   /** A worktree instance continues inside its worktree folder; its conversation is saved there. */
@@ -530,11 +549,18 @@ export class SessionManager extends EventEmitter {
 
   private spawn(e: Entry, claudeArgs: string[], prompt: string | undefined, cols: number, rows: number) {
     const codex = agentOf(e.meta) === 'codex';
-    const servers = this.mayUseServers(codex ? 'codex' : 'claude');
-    const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string } = codex ? buildCodexLaunch(claudeArgs, prompt, servers) : buildLaunch(claudeArgs, prompt);
+    // Team instances are started by the manager's plan, not by the user one by one: no servers for them.
+    const servers = this.mayUseServers(codex ? 'codex' : 'claude') && !e.meta.team;
+    const manager = e.meta.team?.role === 'manager';
+    const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string } = codex
+      ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '')
+      : buildLaunch(claudeArgs, prompt, manager ? this.managerPrompt() : '');
     // The key for server access goes only to agents the user allowed it.
     e.token = servers ? randomBytes(32).toString('hex') : undefined;
+    e.teamToken = manager ? randomBytes(32).toString('hex') : undefined;
     const env = childEnv(e.meta.id, e.token ?? '', spec.promptEnv, spec.sysEnv);
+    if (e.teamToken) env.IAGENTHUB_TEAM_TOKEN = e.teamToken;
+    else delete env.IAGENTHUB_TEAM_TOKEN;
     if (spec.exe) env.IAGENTHUB_CODEX_EXE = spec.exe;
     else delete env.IAGENTHUB_CODEX_EXE;
     let proc: pty.IPty;
@@ -1085,6 +1111,21 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Whether a request really comes from this instance's terminal: it must carry the secret of its current run. */
+  /** Stops what the agent is doing right now (Esc), only while it runs, so nothing reaches a shell. */
+  interrupt(id: string): boolean {
+    const e = this.entries.get(id);
+    if (!e?.proc || !this.running(id)) return false;
+    e.proc.write('\x1b');
+    return true;
+  }
+
+  /** A request to /team comes from the manager's own terminal. */
+  teamTokenMatches(id: string, token: string): boolean {
+    const t = this.entries.get(id)?.teamToken;
+    if (!t || !token || token.length !== t.length) return false;
+    return timingSafeEqual(Buffer.from(token), Buffer.from(t));
+  }
+
   tokenMatches(id: string, token: string): boolean {
     const t = this.entries.get(id)?.token;
     if (!t || !token || token.length !== t.length) return false;

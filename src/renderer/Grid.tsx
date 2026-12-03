@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import type { AgentKind, GitState, HubSession, ProjectInfo } from '../shared/types';
+import type { AgentKind, GitState, HubSession, ProjectInfo, TeamModel } from '../shared/types';
 import { AgentBadge, AgentPicker, AGENT_LABEL, useCodexState } from './Agents';
 import { errorText, hub, isMac } from './api';
 import { Modal } from './Modals';
@@ -220,13 +220,20 @@ export function TeamModal({
   initialCwd,
   onClose,
   onStart,
+  onStartManaged,
 }: {
   initialCwd?: string;
   onClose: () => void;
   onStart: (o: { cwd: string; name?: string; worktree: boolean; members: { agent: AgentKind; task: string; name?: string }[] }) => Promise<void>;
+  /** A manager agent that plans the team with the user and then leads it. */
+  onStartManaged: (o: { cwd: string; name: string; agent: AgentKind; model: string; prompt: string }) => Promise<void>;
 }) {
-  /** Different tasks, or one task done by Claude and by Codex to compare. */
-  const [mode, setMode] = useState<'tasks' | 'compare'>('tasks');
+  /** Different tasks, or one task done by Claude and by Codex to compare, or a team led by a manager. */
+  const [mode, setMode] = useState<'tasks' | 'compare' | 'manager'>('tasks');
+  const [models, setModels] = useState<TeamModel[]>([]);
+  /** agent|model of the manager. */
+  const [managerModel, setManagerModel] = useState('claude|claude-opus-5-5');
+  const [goal, setGoal] = useState('');
   const [same, setSame] = useState('');
   const [rivals, setRivals] = useState<AgentKind[]>(['claude', 'codex']);
   const [cwd, setCwd] = useState(initialCwd ?? '');
@@ -244,6 +251,10 @@ export function TeamModal({
   const firstRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
+    void hub
+      .teamModels()
+      .then(setModels)
+      .catch(() => setModels([]));
     void hub.info().then((i) => setCwd((c) => c || i.lastCwd || i.projectsRoot || i.home));
     void hub.projects().then(setProjects);
     void hub.prefs().then((p) => {
@@ -263,6 +274,7 @@ export function TeamModal({
   const recent = useMemo(() => (projects ?? []).slice(0, 12), [projects]);
   const set = (key: number, patch: Partial<Member>) => setMembers((m) => m.map((x) => (x.key === key ? { ...x, ...patch } : x)));
   const compare = mode === 'compare';
+  const managed = mode === 'manager';
   const ready: { agent: AgentKind; task: string; name?: string }[] = compare
     ? same.trim()
       ? rivals.map((a, i) => ({ agent: a, task: same.trim(), name: `${name.trim() || 'Compare'} · ${AGENT_LABEL[a]}${rivals.filter((x) => x === a).length > 1 ? ` ${rivals.slice(0, i + 1).filter((x) => x === a).length}` : ''}` }))
@@ -271,6 +283,21 @@ export function TeamModal({
   const codexMissing = ready.some((m) => m.agent === 'codex') && codex && !codex.installed;
 
   const start = async () => {
+    if (managed) {
+      if (busy || !cwd.trim()) return;
+      if (!name.trim()) return setError('Give the team a name.');
+      if (git && !git.isRepo) return setError('A team with a manager needs Git in this project, so each one works on its own branch. Turn on Git in New instance, or pick another project.');
+      setBusy(true);
+      setError('');
+      try {
+        const [a, ...m] = managerModel.split('|');
+        await onStartManaged({ cwd: cwd.trim(), name: name.trim(), agent: a === 'codex' ? 'codex' : 'claude', model: m.join('|'), prompt: goal.trim() });
+      } catch (e) {
+        setError(errorText(e));
+        setBusy(false);
+      }
+      return;
+    }
     if (busy || !cwd.trim() || !ready.length) return;
     if (codexMissing) {
       setError('Codex is not installed yet. Install it in Settings → Claude and Codex, or pick Claude for those tasks.');
@@ -301,15 +328,20 @@ export function TeamModal({
       >
         <div className="team-mode">
           <div className="segmented" role="radiogroup" aria-label="Kind of team">
-            <button type="button" role="radio" aria-checked={!compare} className={!compare ? 'on' : ''} onClick={() => setMode('tasks')}>
+            <button type="button" role="radio" aria-checked={mode === 'tasks'} className={mode === 'tasks' ? 'on' : ''} onClick={() => setMode('tasks')}>
               Different tasks
             </button>
             <button type="button" role="radio" aria-checked={compare} className={compare ? 'on' : ''} onClick={() => setMode('compare')}>
               One task, compare
             </button>
+            <button type="button" role="radio" aria-checked={managed} className={managed ? 'on' : ''} onClick={() => setMode('manager')}>
+              With a manager
+            </button>
           </div>
           <p className="set-desc">
-            {compare
+            {managed
+              ? 'You talk the work through with a manager agent. It proposes the team: who does what, with which agent and model. You change the plan or accept it, and the whole team starts. Each one works on its own branch and reports to the manager, which brings the work together; you merge it at the end.'
+              : compare
               ? 'The same task goes to Claude and Codex, each in its own copy of the project. They work side by side; you look at both results and merge the better one.'
               : 'Several instances work on the same project at once, each on its own task. They open side by side, so you can follow all of them and send them one message together.'}
           </p>
@@ -375,7 +407,43 @@ export function TeamModal({
             </div>
           </div>
         )}
-        {!compare && (
+        {managed && (
+          <>
+            <div className="field">
+              <span>Manager</span>
+              <select className="team-select" value={managerModel} onChange={(e) => setManagerModel(e.target.value)}>
+                {(models.length ? models : [{ agent: 'claude' as const, model: 'claude-opus-5-5', label: 'Claude Opus 5.5', note: '' }]).map((m) => (
+                  <option key={`${m.agent}|${m.model}`} value={`${m.agent}|${m.model}`}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+              <small className="muted">
+                {models.find((m) => `${m.agent}|${m.model}` === managerModel)?.note ?? ''} The manager plans and organizes; it does not write the code.
+                {managerModel.startsWith('codex|') ? ' Codex may ask you to allow its calls to iAgentHub.' : ''}
+              </small>
+            </div>
+            <label className="field">
+              <span>What should the team do?</span>
+              <textarea
+                autoFocus
+                rows={4}
+                value={goal}
+                placeholder="E.g. Add online payment to the shop. You can leave this empty and tell the manager in its terminal."
+                onChange={(e) => setGoal(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    void start();
+                  }
+                }}
+              />
+              <small className="muted">The manager talks it through with you first. Nothing else starts until you accept its plan.</small>
+            </label>
+            {git && !git.isRepo && <div className="warn">A team with a manager needs Git in this project, so each one works on its own branch. Pick a project with Git, or turn Git on in New instance.</div>}
+          </>
+        )}
+        {mode === 'tasks' && (
         <div className="field">
           <span>Tasks, one per instance</span>
           <div className="members">
@@ -412,7 +480,7 @@ export function TeamModal({
         </div>
         )}
 
-        {!compare && (
+        {mode === 'tasks' && (
         <div className="option">
           <label className={`check ${git?.isRepo ? '' : 'disabled'}`}>
             <input type="checkbox" checked={worktree && !!git?.isRepo} disabled={!git?.isRepo} onChange={(e) => setWorktree(e.target.checked)} />
@@ -430,18 +498,18 @@ export function TeamModal({
         {compare && git && !git.isRepo && <div className="warn">Comparing needs Git in this project, so each one gets its own copy. Pick a project with Git, or turn Git on in New instance.</div>}
         <label className="field">
           <span>Team name</span>
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder={`Optional. E.g. "${folderName(cwd || 'Login')}" names them ${folderName(cwd || 'Login')} 1, ${folderName(cwd || 'Login')} 2…; empty names each one after its task`} />
+          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} placeholder={managed ? 'E.g. Shop payments. The instances are named after it.' : `Optional. E.g. "${folderName(cwd || 'Login')}" names them ${folderName(cwd || 'Login')} 1, ${folderName(cwd || 'Login')} 2…; empty names each one after its task`} />
         </label>
         {error && <p className="form-error">{error}</p>}
         <div className="form-actions">
           <span className="hint">
-            {ready.length === 0 ? 'Write at least one task' : `${ready.length} ${ready.length === 1 ? 'instance' : 'instances'}: ${ready.map((m) => AGENT_LABEL[m.agent]).join(', ')}`}
+            {managed ? 'Starts the manager only' : ready.length === 0 ? 'Write at least one task' : `${ready.length} ${ready.length === 1 ? 'instance' : 'instances'}: ${ready.map((m) => AGENT_LABEL[m.agent]).join(', ')}`}
           </span>
           <button type="button" className="btn ghost" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn primary" disabled={!cwd.trim() || !ready.length || busy}>
-            {busy ? 'Starting…' : `Start ${ready.length || ''} side by side`.replace('  ', ' ')}
+          <button type="submit" className="btn primary" disabled={!cwd.trim() || (managed ? !name.trim() : !ready.length) || busy}>
+            {busy ? 'Starting…' : managed ? 'Start the manager' : `Start ${ready.length || ''} side by side`.replace('  ', ' ')}
           </button>
         </div>
       </form>

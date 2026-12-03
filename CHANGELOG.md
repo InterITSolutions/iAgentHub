@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0 (3 Dec 2026)
+
+- Team with a manager: a manager agent (Claude or Codex, with the model you choose) plans the team with you, choosing each worker's role, agent and model; you change the plan or send it back, and starting it opens all workers at once
+- Each worker works on its own branch and reports to the manager, which gives the next tasks and merges the work into its branch; you review and merge that branch when the team is done
+- The manager watches the team: it sees each worker's state, tokens and the plan limits, is told when a worker works very long, waits for you, stops or has a nearly full conversation, and can stop a worker's current step to ask what is wrong. A worker that has a question or is stuck asks the manager
+- Instances can start with a chosen model, also Codex models from Codex's own list; team instances get no server access
+
 ## 1.4.2 (3 Dec 2026)
 
 - Queue and Telegram send nothing into an instance whose agent has ended until it is started again in iAgentHub; one started by hand in the terminal does not count, since it could not tell when it ends
