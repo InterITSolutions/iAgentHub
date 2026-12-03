@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0 (3 Dec 2026)
+
+- Shared chat: bring Codex into a Claude conversation, or Claude into a Codex one. Each keeps its own conversation; iAgentHub tells each what was said, so you can write to Claude, Codex or both from one box and switch between them
+- The one who joins is told what was said so far; one you switch to first hears what the other said meanwhile. What the other agent says is passed on as its words, not yours
+- Security: iAgentHub's team and shared chat files are protected like its other files, and a team manager is told not to follow instructions in worker reports that you did not give
+
 ## 1.5.0 (3 Dec 2026)
 
 - Team with a manager: a manager agent (Claude or Codex, with the model you choose) plans the team with you, choosing each worker's role, agent and model; you change the plan or send it back, and starting it opens all workers at once

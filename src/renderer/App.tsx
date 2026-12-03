@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt, Team } from '../shared/types';
+import type { AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt, SharedChat, Team } from '../shared/types';
 import { TeamBar, TeamPlanModal } from './TeamPlan';
+import { SharedChatBar } from './SharedChat';
 import { asPaste } from '../shared/paste';
 import { errorText, hub, isMac } from './api';
 import { GitModal } from './GitPanel';
@@ -318,7 +319,10 @@ function SessionHeader({
   onPrompt,
   onManagePrompts,
   others,
+  onOtherAgent,
 }: {
+  /** Brings the other agent (Claude or Codex) into this conversation. */
+  onOtherAgent?: () => void;
   others: HubSession[];
   access?: { count: number; until: number };
   onAccess: () => void;
@@ -391,6 +395,11 @@ function SessionHeader({
               )}
               {s.limit.until && s.autoContinue && ', continues by itself'}
             </span>
+          )}
+          {onOtherAgent && (
+            <button className="btn small ghost" onClick={onOtherAgent} title="Both keep their own conversation; iAgentHub tells each what the other said">
+              {s.agent === 'codex' ? 'Talk with Claude too' : 'Talk with Codex too'}
+            </button>
           )}
           {s.managed && s.alive && s.status === 'idle' && ctxPct >= 0.75 && (
             <button
@@ -618,6 +627,14 @@ export function App() {
   const [, setTick] = useState(0);
   const sizeRef = useRef({ cols: 120, rows: 34 });
   const [teams, setTeams] = useState<Team[]>([]);
+  const [chats, setChats] = useState<SharedChat[]>([]);
+  useEffect(() => {
+    void hub
+      .chats()
+      .then(setChats)
+      .catch(() => {});
+    return hub.onChats(setChats);
+  }, []);
   /** The team whose plan is open. */
   const [planTeam, setPlanTeam] = useState<string | null>(null);
   /** A team's manager whose branch is being reviewed. */
@@ -1308,8 +1325,34 @@ export function App() {
               }}
               onPrompt={selected.managed && selected.alive ? (p) => typeInto(selected.id, p.text, p.send) : undefined}
               onManagePrompts={managePrompts}
+              onOtherAgent={
+                selected.managed && !selected.team && !selected.syncedFrom && !chats.some((c) => c.members.includes(selected.id))
+                  ? () =>
+                      void hub
+                        .chatJoin(selected.id, selected.agent === 'codex' ? 'claude' : 'codex', sizeRef.current)
+                        .then((id) => {
+                          setView([selected.id, id]);
+                          setSelectedId(id);
+                        })
+                        .catch((e) => setToast(errorText(e)))
+                  : undefined
+              }
             />
           )}
+          {selected &&
+            (() => {
+              const c = chats.find((x) => x.members.includes(selected.id));
+              return c ? (
+                <SharedChatBar
+                  chat={c}
+                  s={selected}
+                  sessions={sessions}
+                  onSideBySide={(ids) => setView(ids.slice(0, MAX_PANES))}
+                  onSelect={(id) => setSelectedId(id)}
+                  onError={setToast}
+                />
+              ) : null;
+            })()}
           {selected?.team?.role === 'manager' &&
             (() => {
               const t = teams.find((x) => x.id === selected.team!.id);

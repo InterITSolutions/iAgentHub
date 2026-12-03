@@ -36,6 +36,7 @@ import { UpdateChecker } from './updates';
 import { ScheduleManager } from './schedules';
 import { branchInfo, mergeBranch, removeCopy } from './team';
 import { managerPrompt, TeamManager } from './teams';
+import { ChatManager } from './chats';
 import type { AgentKind, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
 import { defaultDataDir, defaultProjectsRoot } from './paths';
@@ -68,6 +69,7 @@ let prefs: PrefsStore;
 let storage: StorageManager;
 let devices: DeviceManager;
 let teams: TeamManager;
+let chats: ChatManager;
 /** Last known: Codex is installed, so a team may use it. */
 let codexInstalled = false;
 let locationFile = '';
@@ -469,6 +471,18 @@ async function init() {
     },
   });
   teams.on('changed', (t) => send('hub:teams', t));
+  chats = new ChatManager(path.join(hubDir, 'chats.json'), {
+    sessions: manager,
+    queue: (id, text, from) => {
+      try {
+        autopilot.add(id, { text, from });
+      } catch (e) {
+        console.error('[chats] could not line up a message', e);
+      }
+    },
+    name: displayName,
+  });
+  chats.on('changed', (c) => send('hub:chats', c));
   void codexState()
     .then((c) => (codexInstalled = c.installed))
     .catch(() => {});
@@ -525,7 +539,7 @@ async function init() {
           reason: /create_draft$/i.test(tool) ? 'iAgentHub: this saves a Gmail draft with your signature.' : 'iAgentHub: this sends an email with your signature. Check the recipients, subject and text first.',
           updatedInput: mail,
         };
-      return guardToolUse(p, access.protectedFiles(), [path.join(storage.hubDataDir, 'prefs.json'), path.join(storage.hubDataDir, 'telegram.json')]);
+      return guardToolUse(p, access.protectedFiles(), ['prefs.json', 'telegram.json', 'teams.json', 'chats.json'].map((f) => path.join(storage.hubDataDir, f)));
     },
     onAccess: (c) => handleAccess(c),
     onTeam: (c) => {
@@ -736,6 +750,7 @@ async function handleAccess(c: AccessCall): Promise<{ status: number; text: stri
 
 function onStatus(s: HubSession, prev: string) {
   teams?.onStatus(s, prev);
+  chats?.onStatus(s, prev);
   const waiting = manager.list().filter((x) => x.status === 'waiting').length;
   if (isMac) app.dock?.setBadge(waiting ? String(waiting) : '');
 
@@ -916,6 +931,10 @@ function registerIpc() {
     if (!s) throw new Error('This instance is not in the list any more.');
     return s;
   };
+  ipcMain.handle('hub:chats', () => chats.all());
+  ipcMain.handle('hub:chatJoin', (_e, id: string, agent: AgentKind, size: { cols: number; rows: number }) => chats.join(String(id), agent === 'codex' ? 'codex' : 'claude', size ?? { cols: 140, rows: 38 }));
+  ipcMain.handle('hub:chatSay', (_e, chatId: string, to: string, text: string) => chats.say(String(chatId), to === 'codex' || to === 'both' ? to : 'claude', String(text ?? '')));
+  ipcMain.handle('hub:chatLeave', (_e, id: string) => chats.leave(String(id)));
   ipcMain.handle('hub:teamModels', async () => {
     codexInstalled = (await codexState().catch(() => ({ installed: codexInstalled }))).installed;
     return teams.models();
@@ -1043,7 +1062,11 @@ function registerIpc() {
   ipcMain.handle('hub:resume', (_e, o: ResumeOptions) => manager.resume(o));
   ipcMain.handle('hub:restart', (_e, id: string, cols: number, rows: number) => manager.restart(id, cols, rows));
   ipcMain.handle('hub:kill', (_e, id: string) => manager.kill(id));
-  ipcMain.handle('hub:remove', (_e, id: string) => manager.remove(id));
+  ipcMain.handle('hub:remove', (_e, id: string) => {
+    const r = manager.remove(id);
+    chats.leave(String(id));
+    return r;
+  });
   ipcMain.handle('hub:rename', (_e, id: string, name: string) => manager.rename(id, String(name ?? '')));
   ipcMain.handle('hub:setGroup', (_e, ids: string[], group: string) => manager.setGroup(Array.isArray(ids) ? ids.map(String) : [], String(group ?? '')));
   registerStats((channel, handler) => ipcMain.handle(channel, handler), () => ({
@@ -1095,6 +1118,8 @@ function registerIpc() {
   ipcMain.on('hub:resize', (_e, id: string, cols: number, rows: number) => manager.resize(id, cols, rows));
   ipcMain.on('hub:selected', (_e, id: string | null) => {
     selectedId = id;
+    // Switching to an agent of a shared chat: it hears what the other said meanwhile.
+    if (id) chats?.catchUp(String(id));
   });
   ipcMain.handle('hub:pickFolder', async (_e, defaultPath?: string, title?: string) => {
     if (!win) return null;

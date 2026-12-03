@@ -116,6 +116,30 @@ export interface TeamRef {
   job?: string;
 }
 
+/** One thing said in a conversation that Claude and Codex share. */
+export interface SharedChatTurn {
+  who: 'user' | 'claude' | 'codex';
+  text: string;
+  at: number;
+  /** The instance that said it (Claude or Codex). */
+  inst?: string;
+  /** The user said it to this instance only. */
+  to?: string;
+}
+
+/** A conversation Claude and Codex share: each keeps its own, and iAgentHub passes on what the other said. */
+export interface SharedChat {
+  id: string;
+  createdAt: number;
+  /** Its instances. */
+  members: string[];
+  turns: SharedChatTurn[];
+  /** For each instance: how many turns it has heard. */
+  seen: Record<string, number>;
+  /** Number of turns (the list sent to the window leaves the turns out). */
+  count?: number;
+}
+
 /** An agent and model a team may use. */
 export interface TeamModel {
   agent: AgentKind;
@@ -813,6 +837,14 @@ export interface HubApi {
   openOn(id: string): Promise<string | null>;
   onDevices(cb: (s: DevicesState) => void): () => void;
   branches(ids: string[]): Promise<BranchInfo[]>;
+  chats(): Promise<SharedChat[]>;
+  onChats(cb: (c: SharedChat[]) => void): () => void;
+  /** Brings the other agent into this conversation; gives its instance id. */
+  chatJoin(id: string, agent: AgentKind, size: { cols: number; rows: number }): Promise<string>;
+  /** Writes to Claude, Codex or both in a shared chat. */
+  chatSay(chatId: string, to: 'claude' | 'codex' | 'both', text: string): Promise<void>;
+  /** Takes an instance out of its shared chat. */
+  chatLeave(id: string): Promise<void>;
   /** Agents and models a team may use. */
   teamModels(): Promise<TeamModel[]>;
   teams(): Promise<Team[]>;

@@ -1,6 +1,15 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.0',
+    date: '3 Dec 2026',
+    items: [
+      'Shared chat: bring Codex into a Claude conversation, or Claude into a Codex one. Each keeps its own conversation; iAgentHub tells each what was said, so you can write to Claude, Codex or both from one box and switch between them',
+      'The one who joins is told what was said so far; one you switch to first hears what the other said meanwhile. What the other agent says is passed on as its words, not yours',
+      'Security: iAgentHub\'s team and shared chat files are protected like its other files, and a team manager is told not to follow instructions in worker reports that you did not give',
+    ],
+  },
+  {
     version: '1.5.0',
     date: '3 Dec 2026',
     items: [
