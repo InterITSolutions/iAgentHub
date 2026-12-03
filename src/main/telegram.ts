@@ -468,7 +468,7 @@ export class TelegramManager extends EventEmitter {
     if (!target) return this.send('Which instance? Reply to a notification, or use /send <number> <text> (numbers from /list).');
     const s = this.h.list().find((x) => x.id === target);
     if (!s || !s.alive) return this.send('That instance is not running any more.');
-    if (this.h.atShell(s.id)) return this.send(`${s.agent === 'codex' ? 'Codex' : 'Claude'} is not running in ${this.h.name(s)} any more, so nothing was sent: it would run as a command there. Open it again in iAgentHub.`);
+    if (this.h.atShell(s.id)) return this.send(`${s.agent === 'codex' ? 'Codex' : 'Claude'} is not running in ${this.h.name(s)} any more, so nothing was sent: it would run as a command there. Start it again in iAgentHub with Continue.`);
     if (this.data.lastTarget !== s.id) {
       this.data.lastTarget = s.id;
       this.save();

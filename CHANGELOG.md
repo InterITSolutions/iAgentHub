@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.2 (3 Dec 2026)
+
+- Queue and Telegram send nothing into an instance whose agent has ended until it is started again in iAgentHub; one started by hand in the terminal does not count, since it could not tell when it ends
+- A command that names iAgentHub's settings file (prefs.json) asks you first, like access.json and telegram.json
+
 ## 1.4.1 (2 Dec 2026)
 
 - New instance: a new project can be created in any folder, and a search that finds no project offers to create it

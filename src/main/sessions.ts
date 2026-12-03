@@ -79,6 +79,7 @@ function escapeForLegacyPowerShell(s: string): string {
 
 /** Written to the terminal, unseen, when the agent has ended and a shell follows, whatever its prompt looks like. */
 const ENDED = ']7791;iagenthub-agent-ended';
+const ENDED_SEQ = '\x1b' + ENDED + '\x07';
 const PS_ENDED = ` } finally { [Console]::Write([char]27 + '${ENDED}' + [char]7) }`;
 const SH_ENDED = `; printf '\\033${ENDED}\\007'`;
 
@@ -691,7 +692,8 @@ export class SessionManager extends EventEmitter {
   // ---------- terminal I/O ----------
 
   private pushData(e: Entry, d: string) {
-    if ((e.buffer.slice(-ENDED.length) + d).includes(ENDED)) e.agentEnded = true;
+    // With its escape and end characters: the bare words shown in a file or an answer do not count.
+    if ((e.buffer.slice(-ENDED_SEQ.length) + d).includes(ENDED_SEQ)) e.agentEnded = true;
     if (agentOf(e.meta) === 'codex') this.codexScreen(e, d);
     else this.claudeScreen(e, d);
     e.buffer += d;
@@ -766,6 +768,11 @@ export class SessionManager extends EventEmitter {
     if (!e?.proc || e.meta.status === 'ended' || e.meta.status === 'starting') return false;
     if (agentOf(e.meta) === 'codex' ? !e.codexFollower : !e.sawHook && !e.reported) return false;
     return !this.atShell(id);
+  }
+
+  /** The agent in this terminal ended; it counts as ended until it is started again from iAgentHub. */
+  agentEnded(id: string): boolean {
+    return !!this.entries.get(id)?.agentEnded;
   }
 
   /** A shell stands in its terminal instead of the agent: what is typed there runs as a command. */
@@ -1136,8 +1143,8 @@ export class SessionManager extends EventEmitter {
       case 'UserPromptSubmit': {
         const prompt = typeof p.prompt === 'string' ? p.prompt.trim() : '';
         e.draft = false;
-        // Started again by hand in its terminal.
-        e.agentEnded = false;
+        // An agent started again by hand in that terminal does not clear agentEnded: it would not say when it ends.
+        // Only a start from iAgentHub does.
         if (e.meta.managed) this.undo?.begin(e.meta.id, prompt);
         const extra: Partial<HubSession> = { activity: 'Thinking…', waitingReason: undefined };
         if (prompt) {

@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.4.2',
+    date: '3 Dec 2026',
+    items: [
+      'Queue and Telegram send nothing into an instance whose agent has ended until it is started again in iAgentHub; one started by hand in the terminal does not count, since it could not tell when it ends',
+      'A command that names iAgentHub\'s settings file (prefs.json) asks you first, like access.json and telegram.json',
+    ],
+  },
+  {
     version: '1.4.1',
     date: '2 Dec 2026',
     items: [

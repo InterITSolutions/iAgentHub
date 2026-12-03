@@ -661,11 +661,18 @@ function sameFile(a: string, b: string): boolean {
   }
 }
 
+/** The protected file names a shell command names, for the question to the user. */
+function named(input: Record<string, unknown>, files: string[]): string {
+  const flat = slashes(String(input.command ?? '')).toLowerCase();
+  const names = [...new Set(files.map((f) => path.basename(f).toLowerCase()))].filter((b) => new RegExp(`(^|[^\\w.-])${b.replace(/[.]/g, '\\.')}(?![\\w-])`).test(flat));
+  return names.join(' or ') || 'a file iAgentHub protects';
+}
+
 /** What a tool call on a file or a shell command does with the protected files. */
 function touches(tool: string, input: Record<string, unknown>, cwd: string, files: string[]): 'yes' | 'maybe' | null {
   if (tool === 'Bash' || tool === 'PowerShell') {
     const flat = slashes(String(input.command ?? '')).toLowerCase();
-    let maybe = false;
+    let maybe = '';
     for (const f of files) {
       const base = path.basename(f).toLowerCase();
       const dir = path.dirname(f);
@@ -674,7 +681,8 @@ function touches(tool: string, input: Record<string, unknown>, cwd: string, file
       if (!named) continue;
       // Run in that folder, or a name only iAgentHub uses.
       if ((cwd && sameFile(cwd, dir)) || base.startsWith('access-')) return 'yes';
-      if (base === 'access.json' || base === 'telegram.json') maybe = true;
+      // Named alone, it may be a file of the same name in a project: the user decides.
+      maybe = base;
     }
     return maybe ? 'maybe' : null;
   }
@@ -704,7 +712,7 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
   const flat = slashes(text).toLowerCase();
   const hitsFile = hit === 'yes' || protectedFiles.some((f) => flat.includes(slashes(f).toLowerCase()));
   if (!hitsFile && hit === 'maybe')
-    return { decision: 'ask', reason: 'iAgentHub: this command names a file called access.json or telegram.json. Allow it only if it is not the one of iAgentHub that says who may approve server access.' };
+    return { decision: 'ask', reason: `iAgentHub: this command names a file called ${named(input, reads ? protectedFiles : [...protectedFiles, ...writeProtected])}. Allow it only if it is not iAgentHub's own file of that name, which says who may use servers or approve them.` };
   if (hitsFile || BLOCKED.some((r) => r.test(text)))
     return {
       decision: 'deny',

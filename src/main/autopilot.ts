@@ -8,6 +8,7 @@ const HANDOVER =
   'Write a handover for a new conversation that continues this work. Include the goal, what is done, the decisions and rules I gave you, the files that matter, what is open and the next step. ' +
   'Change nothing and run nothing; reply only with the handover.';
 const NOT_RUNNING = 'Waits: it is not known yet that the agent runs in this terminal. It goes on after its next answer.';
+const ENDED = 'Waits: the agent in this terminal has ended. Start it again in iAgentHub (Continue); a start typed by hand in the terminal does not count.';
 /** Automatic continues per instance and day, so an instance that keeps hitting a limit does not go on forever. */
 const MAX_TRIES = 8;
 
@@ -117,7 +118,7 @@ export class Autopilot {
   async handover(id: string) {
     const s = this.get(id);
     if (!s.alive || s.status !== 'idle') throw new Error('Wait until it is ready.');
-    if (!this.m.running(id)) throw new Error(NOT_RUNNING);
+    if (!this.m.running(id)) throw new Error(this.m.agentEnded(id) ? ENDED : NOT_RUNNING);
     if (this.m.hasDraft(id)) throw new Error('There is text in its terminal that was not sent yet.');
     this.handing.set(id, Date.now());
     if (!(await this.m.say(id, HANDOVER))) {
@@ -206,7 +207,7 @@ export class Autopilot {
       setTimeout(() => void this.tick(), 300);
       return;
     }
-    if (!this.m.running(s.id)) return this.note(s, NOT_RUNNING);
+    if (!this.m.running(s.id)) return this.note(s, this.m.agentEnded(s.id) ? ENDED : NOT_RUNNING);
     if (this.m.hasDraft(s.id)) return this.note(s, 'Waits: there is text in the terminal that was not sent yet.');
     if (await this.m.say(s.id, item.text)) {
       this.said.set(s.id, Date.now());
