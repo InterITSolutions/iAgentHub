@@ -387,6 +387,17 @@ function AboutSection({ version }: { version: string }) {
   return (
     <>
       <Row title="iAgentHub" desc={`Version ${version}`} />
+      <div className="set-row">
+        <div className="set-text">
+          <div className="set-title">Log</div>
+          <div className="set-desc">What iAgentHub noted on this computer: errors, and when it stopped responding, for how long and what it did then. No conversation text.</div>
+        </div>
+        <div className="set-ctl">
+          <button className="btn small" onClick={() => void hub.openLogs()}>
+            Open log folder
+          </button>
+        </div>
+      </div>
       <h4 className="set-sub">What’s new</h4>
       <div className="changelog">
         {CHANGELOG.map((r) => (

@@ -136,6 +136,8 @@ export interface SharedChat {
   turns: SharedChatTurn[];
   /** For each instance: how many turns it has heard. */
   seen: Record<string, number>;
+  /** Instances that joined and have not said yet that they are up to date: told everything again when they start. */
+  brief?: string[];
   /** Number of turns (the list sent to the window leaves the turns out). */
   count?: number;
 }
@@ -340,6 +342,8 @@ export interface Prefs {
   accessAgents?: AgentKind[];
   /** Claude instances start with Claude in Chrome turned on (this computer only). */
   claudeChrome?: boolean;
+  /** iAgentHub answers Claude's "trust this folder" question with Yes (this computer only). */
+  claudeTrust?: boolean;
   /** Sidebar groups shown folded on this computer. */
   collapsedGroups?: string[];
 }
@@ -539,6 +543,8 @@ export interface AccessRequest {
   kind: 'ssh' | 'api';
   detail: string;
   at: number;
+  /** The agent of the instance that asks (iAgentHub's own record, not what the request says). */
+  agent?: AgentKind;
 }
 
 export interface AccessLogItem {
@@ -787,6 +793,10 @@ export interface HubApi {
   uninstallHooks(): Promise<HooksState>;
   openFolder(p: string): Promise<void>;
   openExternal(url: string): Promise<void>;
+  /** Notes in iAgentHub's log that the window froze or failed. */
+  logReport(kind: string, text: string): void;
+  /** Opens the folder with iAgentHub's log. */
+  openLogs(): Promise<void>;
   clipboardRead(): Promise<string>;
   clipboardWrite(text: string): Promise<void>;
   clipboardHasImage(): Promise<boolean>;

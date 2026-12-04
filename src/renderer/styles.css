@@ -17,6 +17,7 @@
   --focus: #8fa2ff;
 
   --sidebar-w: 312px;
+  --rail-w: 52px;
   --titlebar-h: 40px;
   --radius-s: 5px;
   --radius-m: 8px;
@@ -60,8 +61,8 @@ input, textarea { font: inherit; }
 .app.win .titlebar { padding-right: 148px; }
 .app.mac .titlebar { padding-left: 84px; }
 .titlebar button { -webkit-app-region: no-drag; }
-.brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: 0.01em; width: calc(var(--sidebar-w) - 24px); flex: none; }
-.app.mac .brand { width: calc(var(--sidebar-w) - 94px); }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: 0.01em; width: calc(var(--rail-w) + var(--sidebar-w) - 24px); flex: none; }
+.app.mac .brand { width: calc(var(--rail-w) + var(--sidebar-w) - 94px); }
 .drag-space { flex: 1; }
 .counts { display: flex; gap: 8px; }
 .count {

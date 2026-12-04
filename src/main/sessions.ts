@@ -1,4 +1,4 @@
-import * as pty from '@lydell/node-pty';
+import * as pty from './ptyclient';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -16,6 +16,11 @@ import { codexCommand } from './setup';
 import { withCompact } from './compact';
 import { findTranscript, readTranscriptInfo, UsageTracker } from './transcripts';
 import type { UndoStore } from './undo';
+
+/** Claude's question whether it may work in a folder (its answer, what it shows in a short window), or that of older versions. */
+/** The question as a choice that Enter answers with Yes. */
+const TRUST_CHOICE = /Yes,?\s*I\s*trust\s*this\s*folder|Yes,?\s*proceed/i;
+const TRUST_QUESTION = /Yes,?\s*I\s*trust\s*this\s*folder|To\s*trust\s*this\s*folder,?\s*first\s*make|Do\s*you\s*trust\s*the\s*files\s*in\s*this\s*folder|Quick\s*safety\s*check/i;
 
 const MAX_BUFFER = 768 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -35,6 +40,8 @@ interface Entry {
   /** A hook arrived since the process started. */
   sawHook?: boolean;
   trustWaiting?: boolean;
+  /** iAgentHub answered the trust question of this run itself. */
+  trustAnswered?: boolean;
   usage?: UsageTracker;
   /** File content before Claude first changed it in this run (null: the file did not exist). */
   originals?: Map<string, string | null>;
@@ -306,6 +313,8 @@ export class SessionManager extends EventEmitter {
   mayUseServers: (agent: AgentKind) => boolean = (a) => a === 'claude';
   /** Set by the app: Claude starts with Claude in Chrome turned on (Settings → Browser). */
   claudeChrome: () => boolean = () => false;
+  /** Whether iAgentHub answers Claude's "trust this folder" question with Yes. */
+  claudeTrust: () => boolean = () => false;
   /** Extra instructions for a team's manager. */
   managerPrompt: () => string = () => '';
 
@@ -581,6 +590,7 @@ export class SessionManager extends EventEmitter {
     e.proc = proc;
     e.sawHook = false;
     e.trustWaiting = false;
+    e.trustAnswered = false;
     e.draft = false;
     e.reported = false;
     e.agentEnded = false;
@@ -739,8 +749,22 @@ export class SessionManager extends EventEmitter {
 
   private claudeScreen(e: Entry, d: string) {
     // Before the first hook, the folder-trust question is the one thing Claude can wait on; hooks don't report it.
-    if (!e.sawHook && !e.trustWaiting && (e.meta.status === 'starting' || e.meta.status === 'idle') && /trust\s*this\s*folder/i.test(stripAnsi(e.buffer.slice(-6000) + d))) {
+    // Only the question itself: Claude also writes "if you trust this folder" in notes that ask nothing.
+    if (!e.sawHook && !e.trustWaiting && !e.trustAnswered && (e.meta.status === 'starting' || e.meta.status === 'idle') && TRUST_QUESTION.test(stripAnsi(e.buffer.slice(-6000) + d))) {
       clearTimeout(e.startTimer);
+      // Answered with Yes (the choice it shows first), as the user set; not when the window is too short to show it.
+      if (this.claudeTrust() && TRUST_CHOICE.test(stripAnsi(e.buffer.slice(-6000) + d))) {
+        e.trustAnswered = true;
+        const proc = e.proc;
+        setTimeout(() => {
+          if (e.proc !== proc || !proc) return;
+          proc.write('\r');
+          e.startTimer = setTimeout(() => {
+            if (e.proc === proc && e.meta.status === 'starting') this.setStatus(e, 'idle');
+          }, 6000);
+        }, 500);
+        return;
+      }
       e.trustWaiting = true;
       this.setStatus(e, 'waiting', { waitingReason: 'Asks whether you trust this folder' });
     }

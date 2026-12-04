@@ -46,6 +46,8 @@ import { defaultDataDir, defaultProjectsRoot } from './paths';
 import { PrefsStore } from './prefs';
 import { listProjects } from './projects';
 import { SessionManager } from './sessions';
+import { onHostGone, recentOutput } from './ptyclient';
+import { logDir, startLog, windowReport } from './applog';
 import { StorageManager } from './storage';
 import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, searchTranscripts } from './transcripts';
 import { CLAUDE_DIR, PROJECTS_DIR } from './paths';
@@ -132,7 +134,7 @@ const LOCAL_PREFS = new Set(['accessAgents']);
 function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Prefs> {
   const c: Record<string, unknown> = {};
   for (const k of allowed) if (k in patch) c[k] = patch[k];
-  for (const k of ['notifications', 'checkUpdates', 'setupSeen', 'claudeChrome']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
+  for (const k of ['notifications', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
   if ('projectsRoot' in c && c.projectsRoot !== undefined && typeof c.projectsRoot !== 'string') delete c.projectsRoot;
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
   if ('defaultAgent' in c) c.defaultAgent = c.defaultAgent === 'codex' ? 'codex' : 'claude';
@@ -322,6 +324,11 @@ function dailyOf(day: string) {
 }
 
 async function init() {
+  // First, so every call from the window is timed and a freeze is noted with what ran then.
+  startLog(() => {
+    const all = manager?.list() ?? [];
+    return `Instances: ${all.filter((s) => s.alive).length} running, ${all.filter((s) => s.status === 'working').length} working. Terminal output in the last 10 s: ${Math.round(recentOutput() / 1024)} KB.`;
+  });
   app.setAppUserModelId(APP_ID);
   keepPortableShortcut();
   // Electron may write its own shortcut to the unpacked copy (for notifications); put ours back.
@@ -360,10 +367,12 @@ async function init() {
   storage.startBackups();
   prefs = new PrefsStore(path.join(hubDir, 'prefs.json'));
   manager = new SessionManager(path.join(hubDir, 'sessions.json'));
+  onHostGone((code) => console.error('[terminals] the terminal process ended by itself, code', code));
   // An agent gets the key for servers only when at least one server is allowed for it.
   manager.mayUseServers = (agent) => access.usable(agent);
   manager.managerPrompt = managerPrompt;
   manager.claudeChrome = () => !!prefs.data.claudeChrome;
+  manager.claudeTrust = () => !!prefs.data.claudeTrust;
 
   refreshPath();
   prompts = new PromptStore(path.join(hubDir, 'prompts.json'));
@@ -535,7 +544,7 @@ async function init() {
     if (r.id) void telegram.askApproval(r, !!win?.isFocused());
     if (!win?.isFocused()) win?.flashFrame(true);
     if (Notification.isSupported()) {
-      const n = new Notification({ title: `${manager.list().find((x) => x.id === r.hubId)?.agent === 'codex' ? 'Codex' : 'Claude'} asks to use a server`, body: `${r.instance} wants to use ${r.entryName}. Open iAgentHub to answer.` });
+      const n = new Notification({ title: `${(r.agent ?? manager.list().find((x) => x.id === r.hubId)?.agent) === 'codex' ? 'Codex' : 'Claude'} asks to use a server`, body: `${r.instance} wants to use ${r.entryName}. Open iAgentHub to answer.` });
       liveNotifications.add(n);
       n.on('click', () => {
         focusWindow();
@@ -671,11 +680,29 @@ function createWindow() {
     },
   });
   win.once('ready-to-show', () => win?.show());
-  if (debug) {
-    win.webContents.on('console-message', (e) => console.log('[renderer]', e.level, e.message));
-    win.webContents.on('render-process-gone', (_e, d) => console.log('[renderer gone]', d.reason));
-  }
+  if (debug) win.webContents.on('console-message', (e) => console.log('[renderer]', e.level, e.message));
+  // The window's page failed: load it again (the instances run on), but not over and over.
+  const reloads: number[] = [];
+  win.webContents.on('render-process-gone', (_e, d) => {
+    console.log('[renderer gone]', d.reason);
+    const now = Date.now();
+    while (reloads.length && now - reloads[0] > 60_000) reloads.shift();
+    if (d.reason === 'clean-exit' || reloads.length >= 3) return;
+    reloads.push(now);
+    setTimeout(() => {
+      if (win && !win.isDestroyed()) win.webContents.reload();
+    }, 400);
+  });
   win.on('focus', () => win?.flashFrame(false));
+  let hungAt = 0;
+  win.on('unresponsive', () => {
+    hungAt = Date.now();
+    windowReport('freeze', 'The window stopped responding.');
+  });
+  win.on('responsive', () => {
+    if (hungAt) windowReport('freeze', `The window responds again after ${Math.round((Date.now() - hungAt) / 1000)} s.`);
+    hungAt = 0;
+  });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
@@ -864,7 +891,7 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust'];
     prefs.set(cleanPrefs(patch ?? {}, allowed));
     const p = fullPrefs();
     send('hub:prefs', p);
@@ -1221,6 +1248,11 @@ function registerIpc() {
     if (isNetworkPath(p) && !isKnownFolder(p))
       throw new Error('Files on other computers (\\\\server\\share) open only outside iAgentHub.');
     const err = await shell.openPath(p);
+    if (err) throw new Error(err);
+  });
+  ipcMain.on('hub:logReport', (_e, kind: string, text: string) => windowReport(String(kind), String(text)));
+  ipcMain.handle('hub:openLogs', async () => {
+    const err = await shell.openPath(logDir());
     if (err) throw new Error(err);
   });
   ipcMain.handle('hub:openExternal', async (_e, url: string) => {

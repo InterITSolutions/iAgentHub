@@ -6,6 +6,7 @@ A desktop app for Windows and Mac that runs several [Claude Code](https://docs.a
 
 ## What it does
 
+- **A bar on the far left.** Instances, Groups, Teams and Projects change what the list next to it shows: groups as cards with what their instances do, teams with their manager and workers, and your projects as a folder tree with what runs in each. Past conversations, Today, Board and Settings open from there too. Drag the line between the list and the terminal to make the list wider or narrower.
 - **Many instances, one window.** Every instance gets its own terminal. The list shows its topic, project, Git branch, how full its context is, and its status: **Working**, **Needs you**, **Ready** or **Closed**. When one finishes or needs you while you look at another, a notification appears.
 - **Groups.** Right-click an instance to put it in a group, for example all the chats of one project, Claude and Codex mixed, open or closed. Fold a group away until you need it; double-click its name to rename it, right-click it to open or message all its instances, give it a colour, and keep notes and tasks. The search at the top finds instances by name, folder and branch, and by what was said in their conversations.
 - **Claude Code or Codex.** Pick the agent for each instance. Both show the same way: a Claude or Codex tag, status, task, last answer, token use and changed files. iAgentHub installs Codex and signs it in with your ChatGPT account.
@@ -131,6 +132,7 @@ iAgentHub has no account, no server and no tracking. It talks only to the progra
 | Undo copies | `undo` in the app folder, only on this computer: files as they were before each request, for up to 30 days and 500 MB. |
 | No project conversations | `<data folder>/No project` |
 | Claude sign-in | `~/.claude/.credentials.json`. It is never moved or copied. |
+| Log | `logs/iagenthub.log` in the app folder, only on this computer: errors, and when iAgentHub stopped responding, for how long and what it did then. No conversation text. Settings → About → Open log folder. |
 
 ## Live status
 
@@ -148,6 +150,7 @@ On first start the app adds `http` hooks to `~/.claude/settings.json` that repor
 | Next terminal side by side | Ctrl+Shift+arrow keys | ⌘+Shift+arrow keys |
 | Quick command | Ctrl+Shift+P | ⌘+Shift+P |
 | Team | Ctrl+Shift+T | ⌘+Shift+T |
+| Instances, Groups, Teams, Projects | Ctrl+Shift+1 … Ctrl+Shift+4 | ⌘+Shift+1 … ⌘+Shift+4 |
 | Paste an image into the agent | Ctrl+V | Ctrl+V |
 | Settings | Ctrl+, | ⌘+, |
 | Instance 1 to 9 | Ctrl+1 … Ctrl+9 | ⌘1 … ⌘9 |

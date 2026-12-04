@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.6.4 (4 Dec 2026)
+
+- The terminals run in a process of their own. When the Windows terminal layer fails, iAgentHub stays open: the instances show as ended and open again with a click. Before, iAgentHub closed
+- Shared chat: when Claude or Codex joins, the one already there is told so. One that joined but never heard what was said (iAgentHub closed first) is told everything when it starts again
+- Settings → Agents → Trust folders without asking: iAgentHub answers Claude's "trust this folder" question with Yes, also when an instance opens again
+- A log on this computer (Settings → About → Open log folder): errors, and each time iAgentHub or its window stopped responding, for how long, what it did then and how much the terminals wrote. No conversation text
+- Many instances at once: only the terminals you see are drawn by the graphics card. A window has about 16 of those; with 30 instances they were lost and made again all the time
+- Claude no longer shows as "Asks whether you trust this folder" when it does not: newer Claude Code versions write those words in notes that ask nothing
+
+## 1.6.3 (4 Dec 2026)
+
+- Drag the line between the list and the terminal to make the list wider or narrower; double-click it for the usual width. Projects is a folder tree: running projects first and open, each with its instances
+- Server access: the approval says which agent asks, Claude or Codex, in iAgentHub, in the notification and on Telegram. It always said Claude
+- A bar on the far left: Instances, Groups, Teams and Projects change what the list next to it shows (Ctrl+Shift+1 to 4, ⌘ on Mac); Past conversations, Today, Board and Settings open from there too. The title bar keeps plan usage and New instance
+- Groups: each group as a card with what its instances are doing, its colour, open tasks and notes; Notes, Message all and Open all are one click away
+- Teams: each team with its manager and workers, where each one stands, and the manager's plan when it waits for you. New team starts one
+
 ## 1.6.2 (4 Dec 2026)
 
 - Browser for the agents (Settings → Browser): Claude may use Chrome through Claude in Chrome, in your own Chrome, and Codex gets Playwright, which opens its own browser window; you watch both work. iAgentHub checks Chrome, the extension and Node.js, installs what is missing, and sets Playwright up in Codex with one click

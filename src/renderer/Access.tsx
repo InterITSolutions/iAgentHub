@@ -282,7 +282,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
         </>
       )}
 
-      <h3 className="setup-h">What Claude did</h3>
+      <h3 className="setup-h">What the agents did</h3>
       {st && st.log.length === 0 && <p className="set-desc">Nothing yet.</p>}
       {st && st.log.length > 0 && (
         <div className="access-log">
@@ -301,7 +301,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
       )}
 
       <p className="set-desc access-note">
-        This keeps Claude to what you approve. It is not a locked wall: any program running under your Windows account can open Remote Desktop Manager too. Every command is written to the list
+        This keeps Claude and Codex to what you approve. It is not a locked wall: any program running under your Windows account can open Remote Desktop Manager too. Every command is written to the list
         above.
       </p>
       {error && <div className="git-error">{error}</div>}
@@ -333,11 +333,12 @@ export function AccessPrompt({ req, more, onDone, onLater }: { req: AccessReques
       setBusy(false);
     }
   };
+  const who = req.agent === 'codex' ? 'Codex' : 'Claude';
   return (
-    <Modal title="Claude asks to use a server" onClose={() => (onLater ? onLater() : void decide('deny'))} className="access-prompt">
+    <Modal title={`${who} asks to use a server`} onClose={() => (onLater ? onLater() : void decide('deny'))} className="access-prompt">
       <div className="ap-body">
         <p className="ap-who">
-          <b>{req.instance}</b> wants to {req.kind === 'ssh' ? 'run a command over SSH on' : 'call the web API of'}
+          <b>{req.instance}</b> ({who}) wants to {req.kind === 'ssh' ? 'run a command over SSH on' : 'call the web API of'}
         </p>
         <div className="ap-server">
           <span className="ap-name">{req.entryName}</span>
@@ -351,11 +352,11 @@ export function AccessPrompt({ req, more, onDone, onLater }: { req: AccessReques
           </p>
         )}
         <p className="set-desc">
-          The password stays in Remote Desktop Manager; Claude only sees the output. While allowed, this instance can run any command on this server, and each one is written to Settings → Server
+          The password stays in Remote Desktop Manager; {who} only sees the output. While allowed, this instance can run any command on this server, and each one is written to Settings → Server
           access.
         </p>
         {more > 0 && <p className="set-desc">{more === 1 ? 'One more request is waiting.' : `${more} more requests are waiting.`}</p>}
-        {onLater && <p className="set-desc">Later keeps Claude waiting: answer it any time with Approval waiting at the top.</p>}
+        {onLater && <p className="set-desc">Later keeps {who} waiting: answer it any time with Approval waiting at the top.</p>}
       </div>
       <div className="ap-actions">
         <button className="btn danger" disabled={busy} onClick={() => void decide('deny')}>

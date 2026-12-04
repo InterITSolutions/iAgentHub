@@ -13,7 +13,28 @@ type DataHandler = (start: number, data: string) => void;
 const dataHandlers = new Map<string, DataHandler>();
 const resetHandlers = new Map<string, () => void>();
 
-hub.onData((c) => dataHandlers.get(c.id)?.(c.start, c.data));
+let dataBytes = 0;
+hub.onData((c) => {
+  dataBytes += c.data.length;
+  dataHandlers.get(c.id)?.(c.start, c.data);
+});
+
+// The window checks itself four times a second; when it was blocked for a second or more, iAgentHub's log notes it.
+{
+  let last = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    const late = Math.round(now - last - 250);
+    last = now;
+    const bytes = dataBytes;
+    dataBytes = 0;
+    if (late < 1000) return;
+    const terms = document.querySelectorAll('.term-host').length;
+    const shown = document.querySelectorAll('.term-host.is-visible').length;
+    const gl = document.querySelectorAll('.term-host canvas').length;
+    hub.logReport('freeze', `The window did not respond for ${late} ms. Terminals: ${terms}, shown: ${shown}, canvases: ${gl}. Output received meanwhile: ${Math.round(bytes / 1024)} KB.`);
+  }, 250);
+}
 hub.onReset((id) => resetHandlers.get(id)?.());
 
 export function subscribeTerminal(id: string, onData: DataHandler, onReset: () => void): () => void {

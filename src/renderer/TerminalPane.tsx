@@ -85,6 +85,10 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
   onAttachRef.current = onAttach;
   const fontRef = useRef(fontSize);
   fontRef.current = fontSize;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  /** Turns drawing by the graphics card on or off for this terminal. */
+  const glRef = useRef<((on: boolean) => void) | null>(null);
 
   useEffect(() => {
     let disposed = false;
@@ -126,14 +130,31 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
       term.unicode.activeVersion = '11';
       term.open(hostRef.current);
       termRef.current = term;
-      // Drawn by the graphics card: full-screen agents (Codex) redraw much more than Claude. Without it, the plain renderer is used.
-      try {
-        const gl = new WebglAddon();
-        gl.onContextLoss(() => gl.dispose());
-        term.loadAddon(gl);
-      } catch {
-        /* no WebGL here */
-      }
+      // Drawn by the graphics card while it is shown: full-screen agents (Codex) redraw much more than Claude.
+      // Hidden terminals give it up: a window has only about 16 of them, and with 30 instances the oldest
+      // would be lost and made again over and over. Without it, the plain renderer is used.
+      let gl: WebglAddon | null = null;
+      const setGl = (on: boolean) => {
+        if (on && !gl) {
+          try {
+            const a = new WebglAddon();
+            a.onContextLoss(() => {
+              if (gl === a) gl = null;
+              a.dispose();
+            });
+            term.loadAddon(a);
+            gl = a;
+          } catch {
+            gl = null;
+          }
+        } else if (!on && gl) {
+          const a = gl;
+          gl = null;
+          a.dispose();
+        }
+      };
+      glRef.current = setGl;
+      setGl(visibleRef.current);
 
       const doFit = () => {
         const el = hostRef.current;
@@ -267,6 +288,7 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
         hostRef.current?.removeEventListener('mouseup', onRightButton, true);
         hostRef.current?.removeEventListener('dragover', onDragOver, true);
         hostRef.current?.removeEventListener('drop', onDrop, true);
+        glRef.current = null;
         term.dispose();
         termRef.current = null;
         fitRef.current = null;
@@ -285,6 +307,16 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
     t.options.fontSize = fontSize;
     fitRef.current?.();
   }, [fontSize]);
+
+  // Shown: drawn by the graphics card. Hidden for a while: it gives that up (switching back and forth keeps it).
+  useEffect(() => {
+    if (visible) {
+      glRef.current?.(true);
+      return;
+    }
+    const t = setTimeout(() => glRef.current?.(false), 8000);
+    return () => clearTimeout(t);
+  }, [visible]);
 
   // Every pane refits when the layout changes.
   const boxKey = box ? JSON.stringify(box) : '';

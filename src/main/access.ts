@@ -452,7 +452,7 @@ export class AccessManager extends EventEmitter {
     const match = crypto.createHash('sha256').update(`${kind}\n${detail}`).digest('hex');
     let grant = this.activeGrant(hubId, e.id, match);
     if (!grant) {
-      const r = await this.waitForUser({ hubId, instance, entryId: e.id, entryName: e.name, host: e.host, kind, detail }, match);
+      const r = await this.waitForUser({ hubId, instance, entryId: e.id, entryName: e.name, host: e.host, kind, detail, agent }, match);
       if (r === 'timeout') return { status: 202, text: `Waiting for the user to approve ${e.name} in iAgentHub. Run the same request again to keep waiting.` };
       if (r === 'deny') return { status: 403, text: `The user said no to ${e.name}. Do not ask again unless the user asks you to.` };
       grant = this.activeGrant(hubId, e.id, match);

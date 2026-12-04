@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentKind, CodexState, Prefs, ToolState } from '../shared/types';
 import { errorText, hub } from './api';
 import { CodexUpdateButton, useCodexUpdates } from './Extras';
+import { Toggle } from './ui';
 
 export const AGENT_LABEL: Record<AgentKind, string> = { claude: 'Claude', codex: 'Codex' };
 
@@ -132,6 +133,18 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
             Claude Code {claude && (claude.installed ? <span className="badge ok">Installed</span> : <span className="badge warn">Missing</span>)}
           </div>
           <div className="set-desc">{claude?.installed ? `${claude.version}. Signs in with your Claude account the first time it starts.` : 'Install it in Settings → Programs.'}</div>
+        </div>
+      </div>
+      <div className="set-row">
+        <div className="set-text">
+          <div className="set-title">Trust folders without asking</div>
+          <div className="set-desc">
+            When Claude asks whether you trust a folder, iAgentHub answers Yes for you. A trusted folder's own Claude settings and hooks run, so turn this on only if
+            you open folders you know.
+          </div>
+        </div>
+        <div className="set-ctl">
+          <Toggle checked={!!prefs.claudeTrust} onChange={(v) => onPrefs({ claudeTrust: v })} label="Trust folders without asking" />
         </div>
       </div>
 

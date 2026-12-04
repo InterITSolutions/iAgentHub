@@ -23,6 +23,9 @@ import { focusTerminalSoon, TerminalPane } from './TerminalPane';
 import { ConfirmButton } from './ui';
 import { AgentBadge } from './Agents';
 import { CellHead, GridBar, gridBoxes, MAX_PANES, TeamModal, ViewMenu, type GridMode } from './Grid';
+import { GroupsPanel, ProjectsPanel, Rail, restoreSideWidth, SIDE_VIEWS, SideResizer, TeamsPanel, type SideView } from './Rail';
+
+restoreSideWidth();
 import { displayName, firstLine, folderName, modelName, projectOf, statusLabel, statusLine, timeAgo } from './util';
 
 const MOD = isMac ? '⌘' : 'Ctrl';
@@ -683,6 +686,15 @@ export function App() {
   }, []);
   /** The team whose plan is open. */
   const [planTeam, setPlanTeam] = useState<string | null>(null);
+  // What the list next to the rail shows; remembered on this computer.
+  const [sideView, setSideViewState] = useState<SideView>(() => {
+    const v = localStorage.getItem('iagenthub.sideView') as SideView | null;
+    return v && SIDE_VIEWS.includes(v) ? v : 'instances';
+  });
+  const setSideView = useCallback((v: SideView) => {
+    setSideViewState(v);
+    localStorage.setItem('iagenthub.sideView', v);
+  }, []);
   /** A team's manager whose branch is being reviewed. */
   const [reviewOne, setReviewOne] = useState<string | null>(null);
   useEffect(() => {
@@ -999,6 +1011,7 @@ export function App() {
       if (e.shiftKey && k === 'n') openNew();
       else if (e.shiftKey && k === 't') setModal('team');
       else if (e.shiftKey && k === 'h') setModal('history');
+      else if (e.shiftKey && /^Digit[1-4]$/.test(e.code)) setSideView(SIDE_VIEWS[Number(e.code.slice(5)) - 1]);
       else if (e.shiftKey && k === 'p') {
         // Not over another window: what is being written there would be in the way.
         if (!document.querySelector('.scrim')) openPalette();
@@ -1135,29 +1148,6 @@ export function App() {
         </div>
         <div className="drag-space" />
         <UsageMeter />
-        <button className="tb-btn" onClick={() => setModal('daily')} title="What was done today, by project">
-          Today
-        </button>
-        <button className="tb-btn" onClick={() => setModal('board')} title="All instances by what they are doing">
-          Board
-        </button>
-        <button className="tb-btn" onClick={() => setModal('history')} title={`${MOD}+Shift+H`}>
-          Past conversations
-        </button>
-        <button className="tb-btn icon" onClick={() => setModal('settings')} title={`Settings (${MOD}+,)`} aria-label="Settings">
-          <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
-            <path
-              d="M8 5.4a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2zm5.6 3.4.1-.8-.1-.8 1.5-1.2-1.5-2.6-1.8.7a5 5 0 0 0-1.4-.8L10.1 1.4H7l-.3 1.9a5 5 0 0 0-1.4.8l-1.8-.7L2 6l1.5 1.2-.1.8.1.8L2 10l1.5 2.6 1.8-.7c.4.3.9.6 1.4.8l.3 1.9h3.1l.3-1.9c.5-.2 1-.5 1.4-.8l1.8.7L15.2 10z"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.2"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </button>
-        <button className="tb-btn" onClick={() => setModal('team')} title={`Several instances at once, side by side (${MOD}+Shift+T)`}>
-          Team
-        </button>
         <button className="tb-btn primary" onClick={() => openNew()} title={`${MOD}+Shift+N`}>
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
           New instance
@@ -1177,7 +1167,38 @@ export function App() {
         }}
       />
       <div className="body">
+        <Rail
+          view={sideView}
+          onView={setSideView}
+          needsYou={attention.length}
+          plans={teams.filter((t) => t.plan && !t.ready).length}
+          onHistory={() => setModal('history')}
+          onToday={() => setModal('daily')}
+          onBoard={() => setModal('board')}
+          onSettings={() => setModal('settings')}
+        />
         <aside className="sidebar">
+          {sideView === 'groups' && (
+            <GroupsPanel
+              groups={userGroups}
+              info={groupInfo}
+              onShow={(name) => {
+                setSideView('instances');
+                if (collapsedSaved.has(name)) updatePrefs({ collapsedGroups: [...collapsedSaved].filter((n) => n !== name) });
+                const g = userGroups.find((x) => x.name === name);
+                const first = g?.items.find((s) => s.alive) ?? g?.items[0];
+                if (first) select(first.id);
+              }}
+              onTools={(name, x, y) => setGroupTools({ name, x, y })}
+              onNotes={(name) => setGroupModal({ name, what: 'notes' })}
+              onMessage={(name) => setGroupModal({ name, what: 'message' })}
+              onOpenAll={(name) => void openGroup((userGroups.find((g) => g.name === name)?.items ?? []).filter((s) => s.managed && !s.alive))}
+            />
+          )}
+          {sideView === 'teams' && <TeamsPanel teams={teams} sessions={sessions} selectedId={selectedId} onSelect={select} onPlan={setPlanTeam} onNew={() => setModal('team')} />}
+          {sideView === 'projects' && <ProjectsPanel sessions={sessions} selectedId={selectedId} onSelect={select} onNew={(cwd) => openNew(cwd)} />}
+          {sideView === 'instances' && (
+          <>
           {sessions.length > 0 && (
             <div className="side-search">
               <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
@@ -1303,6 +1324,8 @@ export function App() {
             {sessions.length === 0 && <p className="sidebar-empty">Instances you start show up here.</p>}
             {!q && sessions.length > 0 && userGroups.length === 0 && <p className="sidebar-hint">Right-click an instance to put it in a group.</p>}
           </div>
+          </>
+          )}
           {groupTools && (
             <GroupToolsMenu
               name={groupTools.name}
@@ -1360,6 +1383,7 @@ export function App() {
           {deleting && <DeleteConversationModal target={deleting} onClose={() => setDeleting(null)} />}
           <StatusFooter hooks={hooks} onSettings={() => setModal('settings')} />
         </aside>
+        <SideResizer />
 
         <main className="main">
           {selected && (

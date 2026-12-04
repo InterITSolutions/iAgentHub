@@ -13,4 +13,6 @@ const common = {
 
 await build({ ...common, entryPoints: ['src/main/main.ts'], outfile: 'out/main/main.js' });
 await build({ ...common, entryPoints: ['src/main/stats.ts'], outfile: 'out/main/stats.js' });
+// The terminals run in a process of their own, so a failing terminal can not take iAgentHub down.
+await build({ ...common, entryPoints: ['src/main/ptyhost.ts'], outfile: 'out/main/ptyhost.js' });
 await build({ ...common, entryPoints: ['src/preload/preload.ts'], outfile: 'out/preload/preload.js' });
