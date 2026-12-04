@@ -10,10 +10,11 @@ import { PromptsPanel, SchedulesPanel, TelegramPanel, UpdatesPanel } from './Ext
 import { SetupPanel } from './Setup';
 import { DevicesPanel } from './Devices';
 import { StatsPanel } from './Stats';
+import { BrowserPanel } from './Browser';
 import { ConfirmButton, Toggle } from './ui';
 import { dateLabel, formatBytes } from './util';
 
-type Section = 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'schedules' | 'updates' | 'programs' | 'github' | 'access' | 'google' | 'projects' | 'status' | 'terminal' | 'about' | 'statistics';
+type Section = 'browser' | 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'schedules' | 'updates' | 'programs' | 'github' | 'access' | 'google' | 'projects' | 'status' | 'terminal' | 'about' | 'statistics';
 
 /** Settings in groups: what the app does, the agents, the accounts it connects to, where data is kept, and the app itself. */
 export const SECTIONS: { id: Section; label: string; group: string }[] = [
@@ -21,6 +22,7 @@ export const SECTIONS: { id: Section; label: string; group: string }[] = [
   { id: 'projects', label: 'Projects', group: 'General' },
   { id: 'status', label: 'Live status', group: 'General' },
   { id: 'agents', label: 'Claude and Codex', group: 'Agents' },
+  { id: 'browser', label: 'Browser', group: 'Agents' },
   { id: 'prompts', label: 'Saved prompts', group: 'Agents' },
   { id: 'schedules', label: 'Scheduled tasks', group: 'Agents' },
   { id: 'statistics', label: 'Statistics', group: 'Agents' },
@@ -443,6 +445,7 @@ export function SettingsModal({
           {section === 'programs' && <SetupPanel part="programs" />}
           {section === 'github' && <SetupPanel part="github" />}
           {section === 'agents' && <AgentsPanel prefs={prefs} onPrefs={onPrefs} />}
+          {section === 'browser' && <BrowserPanel prefs={prefs} onPrefs={onPrefs} />}
           {section === 'telegram' && <TelegramPanel />}
           {section === 'prompts' && <PromptsPanel />}
           {section === 'schedules' && <SchedulesPanel prefs={prefs} />}

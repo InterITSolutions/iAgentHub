@@ -304,6 +304,8 @@ export class SessionManager extends EventEmitter {
 
   /** Whether an agent may use Server access; set by the app from the user's choice. */
   mayUseServers: (agent: AgentKind) => boolean = (a) => a === 'claude';
+  /** Set by the app: Claude starts with Claude in Chrome turned on (Settings → Browser). */
+  claudeChrome: () => boolean = () => false;
   /** Extra instructions for a team's manager. */
   managerPrompt: () => string = () => '';
 
@@ -554,7 +556,7 @@ export class SessionManager extends EventEmitter {
     const manager = e.meta.team?.role === 'manager';
     const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string } = codex
       ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '')
-      : buildLaunch(claudeArgs, prompt, manager ? this.managerPrompt() : '');
+      : buildLaunch(this.claudeChrome() ? [...claudeArgs, '--chrome'] : claudeArgs, prompt, manager ? this.managerPrompt() : '');
     // The key for server access goes only to agents the user allowed it.
     e.token = servers ? randomBytes(32).toString('hex') : undefined;
     e.teamToken = manager ? randomBytes(32).toString('hex') : undefined;

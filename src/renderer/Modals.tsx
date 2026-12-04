@@ -5,17 +5,25 @@ import { errorText, hub, isMac } from './api';
 import { ConfirmButton } from './ui';
 import { dateLabel, displayName, firstLine, folderName } from './util';
 
+/** Open dialogs, newest last: Escape closes only the one on top. */
+const openModals: symbol[] = [];
+
 export function Modal({ title, onClose, children, wide, className }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; className?: string }) {
   useEffect(() => {
+    const me = Symbol(title);
+    openModals.push(me);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && openModals[openModals.length - 1] === me) {
         e.stopPropagation();
         onClose();
       }
     };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      openModals.splice(openModals.indexOf(me), 1);
+    };
+  }, [onClose, title]);
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`modal ${wide ? 'wide' : ''} ${className ?? ''}`} role="dialog" aria-modal="true" aria-label={title}>
@@ -35,6 +43,100 @@ let historyPromise: Promise<HistoryItem[]> | null = null;
 function loadHistory(fresh = false) {
   if (fresh || !historyPromise) historyPromise = hub.history().catch(() => []);
   return historyPromise;
+}
+
+/** What is about to be deleted for good. */
+export interface DeleteTarget {
+  sessionId: string;
+  agent?: AgentKind;
+  title: string;
+  /** Open in an instance here: it is closed first. */
+  open?: boolean;
+  working?: boolean;
+}
+
+/** Asks before a conversation is deleted for good, then deletes it. */
+export function DeleteConversationModal({ target, onClose, onDeleted }: { target: DeleteTarget; onClose: () => void; onDeleted?: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const go = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await hub.deleteConversation(target.sessionId, target.agent);
+      onDeleted?.();
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title="Delete this conversation for good?" onClose={() => !busy && onClose()} className="confirm-delete">
+      <div className="form">
+        <div className="del-what">
+          <AgentBadge agent={target.agent} />
+          <b className="truncate">{target.title}</b>
+        </div>
+        <p className="set-desc">
+          Everything in it is deleted from this computer: what you wrote, every answer and what {AGENT_LABEL[target.agent ?? 'claude']} kept about it. It can not be continued or restored afterwards.
+        </p>
+        {target.open && <p className={target.working ? 'form-error' : 'set-desc'}>{target.working ? 'It is working right now. ' : ''}Its instance is closed first.</p>}
+        <p className="set-desc">A copy on another computer paired in Settings → Devices stays there, and is not brought back here.</p>
+        {error && <p className="form-error">{error}</p>}
+        <div className="form-actions">
+          <button type="button" className="btn ghost" autoFocus onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button type="button" className="btn danger" onClick={() => void go()} disabled={busy}>
+            {busy ? 'Deleting…' : 'Delete for good'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** Right-click menu of a past conversation. */
+function ConvMenu({ x, y, title, hidden, onRemove, onRestore, onDelete, onClose }: { x: number; y: number; title: string; hidden?: boolean; onRemove: () => void; onRestore: () => void; onDelete: () => void; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const down = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+    };
+    // On top of the dialog: Escape closes the menu, not the dialog under it.
+    const me = Symbol('menu');
+    openModals.push(me);
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || openModals[openModals.length - 1] !== me) return;
+      e.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('mousedown', down);
+    window.addEventListener('keydown', key, true);
+    return () => {
+      window.removeEventListener('mousedown', down);
+      window.removeEventListener('keydown', key, true);
+      openModals.splice(openModals.indexOf(me), 1);
+    };
+  }, [onClose]);
+  return (
+    <div ref={ref} className="group-menu conv-menu" style={{ left: Math.min(x, window.innerWidth - 250), top: Math.min(y, window.innerHeight - 130) }} role="menu">
+      <div className="group-menu-title truncate">{title}</div>
+      {hidden ? (
+        <button className="group-menu-item" role="menuitem" autoFocus onClick={onRestore}>
+          Put back in the list
+        </button>
+      ) : (
+        <button className="group-menu-item" role="menuitem" autoFocus onClick={onRemove} title="Hides it here. Nothing is deleted; it comes back when you continue it, or under Show removed.">
+          Remove from list
+        </button>
+      )}
+      <button className="group-menu-item danger" role="menuitem" onClick={onDelete}>
+        Delete for good…
+      </button>
+    </div>
+  );
 }
 
 const sameFolder = (a: string, b: string) => a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase();
@@ -368,6 +470,9 @@ export function HistoryModal({
   const [busy, setBusy] = useState<string | null>(null);
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const [searching, setSearching] = useState(false);
+  const [showRemoved, setShowRemoved] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number; item: { sessionId: string; agent?: AgentKind; hidden?: boolean; title: string } } | null>(null);
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
 
   useEffect(() => {
     void loadHistory(true).then(setItems);
@@ -402,22 +507,23 @@ export function HistoryModal({
     return m;
   }, [sessions]);
 
+  const removedCount = useMemo(() => (items ?? []).filter((i) => i.hidden).length, [items]);
   const filtered = useMemo(() => {
     if (!items) return [];
     const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-    const mine = agentFilter === 'all' ? items : items.filter((i) => (i.agent ?? 'claude') === agentFilter);
+    const mine = (agentFilter === 'all' ? items : items.filter((i) => (i.agent ?? 'claude') === agentFilter)).filter((i) => !!i.hidden === showRemoved);
     if (!terms.length) return mine;
     return mine.filter((i) => {
       const hay = `${i.title ?? ''} ${i.firstPrompt ?? ''} ${i.lastPrompt ?? ''} ${i.cwd}`.toLowerCase();
       return terms.every((t) => hay.includes(t));
     });
-  }, [items, q, agentFilter]);
+  }, [items, q, agentFilter, showRemoved]);
 
   const textHits = useMemo(() => {
     if (!hits) return [];
     const shownIds = new Set(filtered.map((f) => f.sessionId));
-    return hits.filter((h) => !shownIds.has(h.sessionId) && (agentFilter === 'all' || (h.agent ?? 'claude') === agentFilter));
-  }, [hits, filtered, agentFilter]);
+    return hits.filter((h) => !shownIds.has(h.sessionId) && !!h.hidden === showRemoved && (agentFilter === 'all' || (h.agent ?? 'claude') === agentFilter));
+  }, [hits, filtered, agentFilter, showRemoved]);
 
   const choose = async (i: { sessionId: string; cwd: string; agent?: AgentKind }) => {
     const open = openIn.get(i.sessionId.toLowerCase());
@@ -435,35 +541,44 @@ export function HistoryModal({
     }
   };
 
-  const remove = async (id: string) => {
+  const gone = (id: string) => {
+    setItems((x) => (x ? x.filter((i) => i.sessionId !== id) : x));
+    setHits((x) => (x ? x.filter((i) => i.sessionId !== id) : x));
+    void loadHistory(true);
+  };
+
+  const setHidden = async (id: string, agent: AgentKind | undefined, hidden: boolean) => {
+    setMenu(null);
     setError('');
     try {
-      await hub.deleteConversation(id);
-      setItems((x) => (x ? x.filter((i) => i.sessionId !== id) : x));
-      setHits((x) => (x ? x.filter((i) => i.sessionId !== id) : x));
+      await hub.historyHide(id, agent, hidden);
+      setItems((x) => (x ? x.map((i) => (i.sessionId === id ? { ...i, hidden: hidden || undefined } : i)) : x));
+      setHits((x) => (x ? x.map((i) => (i.sessionId === id ? { ...i, hidden: hidden || undefined } : i)) : x));
       void loadHistory(true);
     } catch (e) {
       setError(errorText(e));
     }
   };
 
-  // Codex conversations are only read here; deleting them is left to Codex.
-  const del = (id: string, agent?: AgentKind) =>
-    openIn.has(id.toLowerCase()) ? null : agent === 'codex' ? (
-      // Same width as the Delete button, so the rows line up.
-      <button className="btn small hi-delete" style={{ visibility: 'hidden' }} tabIndex={-1} aria-hidden="true">
-        Delete
-      </button>
-    ) : (
-      <ConfirmButton
-        label="Delete"
-        confirmLabel="Move to Recycle Bin?"
-        title="Deletes this conversation. It goes to the Recycle Bin, so it can still be restored from there."
-        danger
-        className="small hi-delete"
-        onConfirm={() => void remove(id)}
-      />
-    );
+  const openMenu = (e: { preventDefault: () => void; clientX: number; clientY: number }, item: { sessionId: string; agent?: AgentKind; hidden?: boolean; title: string }) => {
+    e.preventDefault();
+    setMenu({ x: e.clientX, y: e.clientY, item });
+  };
+
+  // The same menu as a right-click, for those who do not right-click.
+  const del = (item: { sessionId: string; agent?: AgentKind; hidden?: boolean; title: string }) => (
+    <button
+      className="btn small ghost hi-delete"
+      title="Remove from list or delete (also with a right-click)"
+      aria-label="More"
+      onClick={(e) => {
+        const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        openMenu({ preventDefault: () => e.preventDefault(), clientX: r.right - 240, clientY: r.bottom + 4 }, item);
+      }}
+    >
+      ⋯
+    </button>
+  );
 
   const action = (id: string) => {
     const open = openIn.get(id.toLowerCase());
@@ -471,6 +586,7 @@ export function HistoryModal({
   };
 
   return (
+    <>
     <Modal title="Past conversations" onClose={onClose} wide>
       <div className="history">
         <div className="history-top">
@@ -488,16 +604,22 @@ export function HistoryModal({
               </button>
             ))}
           </div>
+          {(removedCount > 0 || showRemoved) && (
+            <button className={`btn small ghost ${showRemoved ? 'on' : ''}`} onClick={() => setShowRemoved((v) => !v)} title="Conversations you removed from this list. They are still saved.">
+              {showRemoved ? 'Back to the list' : `Show removed (${removedCount})`}
+            </button>
+          )}
         </div>
         {error && <p className="form-error">{error}</p>}
         <div className="history-list">
           {items === null && <p className="muted pad">Loading conversations…</p>}
-          {items !== null && filtered.length === 0 && !q && <p className="muted pad">No saved conversations yet.</p>}
+          {items !== null && filtered.length === 0 && !q && <p className="muted pad">{showRemoved ? 'No removed conversations.' : 'No saved conversations yet.'}</p>}
           {filtered.map((i) => {
             const title = i.title || firstLine(i.firstPrompt, 90) || 'Untitled';
             const detail = i.title ? firstLine(i.lastPrompt || i.firstPrompt, 140) : firstLine(i.lastPrompt, 140);
+            const it = { sessionId: i.sessionId, agent: i.agent, hidden: i.hidden, title };
             return (
-              <div key={i.sessionId} className="history-row">
+              <div key={i.sessionId} className="history-row" onContextMenu={(e) => !openIn.has(i.sessionId.toLowerCase()) && openMenu(e, it)}>
               <button className="history-item" onClick={() => void choose(i)} disabled={busy !== null}>
                 <span className="hi-title">
                   <AgentBadge agent={i.agent} />
@@ -510,7 +632,7 @@ export function HistoryModal({
                 </span>
                 {action(i.sessionId)}
               </button>
-              {del(i.sessionId, i.agent)}
+              {!openIn.has(i.sessionId.toLowerCase()) && del(it)}
               </div>
             );
           })}
@@ -522,7 +644,7 @@ export function HistoryModal({
               </h4>
               {!searching && hits && textHits.length === 0 && <p className="muted pad">{filtered.length ? 'Nothing else found.' : 'Nothing found.'}</p>}
               {textHits.map((h) => (
-                <div key={h.sessionId} className="history-row">
+                <div key={h.sessionId} className="history-row" onContextMenu={(e) => !openIn.has(h.sessionId.toLowerCase()) && openMenu(e, { sessionId: h.sessionId, agent: h.agent, hidden: h.hidden, title: h.title || 'Untitled' })}>
                 <button className="history-item" onClick={() => void choose(h)} disabled={busy !== null}>
                   <span className="hi-title">
                     <AgentBadge agent={h.agent} />
@@ -538,7 +660,7 @@ export function HistoryModal({
                   </span>
                   {action(h.sessionId)}
                 </button>
-                {del(h.sessionId, h.agent)}
+                {!openIn.has(h.sessionId.toLowerCase()) && del({ sessionId: h.sessionId, agent: h.agent, hidden: h.hidden, title: h.title || 'Untitled' })}
                 </div>
               ))}
             </>
@@ -546,5 +668,22 @@ export function HistoryModal({
         </div>
       </div>
     </Modal>
+    {menu && (
+      <ConvMenu
+        x={menu.x}
+        y={menu.y}
+        title={menu.item.title}
+        hidden={menu.item.hidden}
+        onClose={() => setMenu(null)}
+        onRemove={() => void setHidden(menu.item.sessionId, menu.item.agent, true)}
+        onRestore={() => void setHidden(menu.item.sessionId, menu.item.agent, false)}
+        onDelete={() => {
+          setDeleting({ sessionId: menu.item.sessionId, agent: menu.item.agent, title: menu.item.title });
+          setMenu(null);
+        }}
+      />
+    )}
+    {deleting && <DeleteConversationModal target={deleting} onClose={() => setDeleting(null)} onDeleted={() => gone(deleting.sessionId)} />}
+    </>
   );
 }

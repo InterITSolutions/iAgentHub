@@ -1,6 +1,16 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.2',
+    date: '4 Dec 2026',
+    items: [
+      'Browser for the agents (Settings → Browser): Claude may use Chrome through Claude in Chrome, in your own Chrome, and Codex gets Playwright, which opens its own browser window; you watch both work. iAgentHub checks Chrome, the extension and Node.js, installs what is missing, and sets Playwright up in Codex with one click',
+      'Right-click an instance in the list: Close, Remove from list (Close and remove from list while it runs), or Delete for good. A working instance asks for a second click',
+      'Past conversations: right-click a conversation, or use the ⋯ button, to remove it from the list or delete it for good, Claude and Codex alike. Removed ones are still saved: Show removed puts them back, and a conversation that goes on shows again by itself',
+      'Delete for good always asks first, closes the instance that has the conversation open, and deletes the conversation with what the agent kept about it. A paired computer does not bring it back',
+    ],
+  },
+  {
     version: '1.6.1',
     date: '4 Dec 2026',
     items: [

@@ -10,7 +10,7 @@ import { UsageMeter } from './Usage';
 import { EditorPane, FilesPanel, joinPath } from './Files';
 import { MediaPane, mediaKind } from './Media';
 import { SetupModal } from './Setup';
-import { HistoryModal, NewSessionModal } from './Modals';
+import { DeleteConversationModal, HistoryModal, NewSessionModal, type DeleteTarget } from './Modals';
 import { SECTIONS, SettingsModal } from './Settings';
 import { BoardModal } from './Board';
 import { DailyModal } from './Daily';
@@ -184,9 +184,36 @@ function UserGroup({
   );
 }
 
-/** Right-click menu of an instance: put it in a group, move it, or take it out. */
-function GroupMenu({ s, x, y, groups, onPick, onClose }: { s: HubSession; x: number; y: number; groups: string[]; onPick: (group: string) => void; onClose: () => void }) {
+/** Right-click menu of an instance: close it, remove it, delete it, or put it in a group. */
+function GroupMenu({
+  s,
+  x,
+  y,
+  groups,
+  onPick,
+  onClose,
+  onStop,
+  onRemove,
+  onDelete,
+}: {
+  s: HubSession;
+  x: number;
+  y: number;
+  groups: string[];
+  onPick: (group: string) => void;
+  onClose: () => void;
+  onStop: () => void;
+  onRemove: () => void;
+  onDelete?: () => void;
+}) {
   const [name, setName] = useState('');
+  // A working instance needs a second click to close.
+  const [sure, setSure] = useState<'' | 'stop' | 'remove'>('');
+  const working = s.alive && s.status === 'working';
+  const twice = (what: 'stop' | 'remove', go: () => void) => () => {
+    if (working && sure !== what) setSure(what);
+    else go();
+  };
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const down = (e: MouseEvent) => {
@@ -206,8 +233,27 @@ function GroupMenu({ s, x, y, groups, onPick, onClose }: { s: HubSession; x: num
     if (v) onPick(v);
   };
   return (
-    <div ref={ref} className="group-menu" style={{ left: Math.min(x, window.innerWidth - 250), top: Math.min(y, window.innerHeight - 60 - (others.length + 2) * 32) }} role="menu">
+    <div ref={ref} className="group-menu" style={{ left: Math.min(x, window.innerWidth - 250), top: Math.max(8, Math.min(y, window.innerHeight - 90 - (others.length + 5) * 32)) }} role="menu">
       <div className="group-menu-title truncate">{displayName(s)}</div>
+      {s.alive && (
+        <button className={`group-menu-item ${sure === 'stop' ? 'danger' : ''}`} role="menuitem" onClick={twice('stop', onStop)} title="Ends the agent. The conversation stays saved and can be continued.">
+          {sure === 'stop' ? 'It’s working! Close anyway?' : 'Close'}
+        </button>
+      )}
+      <button
+        className={`group-menu-item ${sure === 'remove' ? 'danger' : ''}`}
+        role="menuitem"
+        onClick={twice('remove', onRemove)}
+        title="Takes it off this list. Nothing is deleted: the conversation stays saved and can be continued from Past conversations."
+      >
+        {sure === 'remove' ? 'It’s working! Close and remove?' : s.alive ? 'Close and remove from list' : 'Remove from list'}
+      </button>
+      {onDelete && (
+        <button className="group-menu-item danger" role="menuitem" onClick={onDelete}>
+          Delete for good…
+        </button>
+      )}
+      {others.length > 0 && <div className="group-menu-sep" />}
       {others.map((g) => (
         <button key={g} className="group-menu-item" role="menuitem" onClick={() => onPick(g)}>
           {s.group ? 'Move to ' : 'Add to '}
@@ -808,6 +854,7 @@ export function App() {
     }
   };
   const [groupMenu, setGroupMenu] = useState<{ s: HubSession; x: number; y: number } | null>(null);
+  const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   const selected = sessions.find((s) => s.id === selectedId) ?? null;
   const attention = [...active, ...external, ...closed].filter((s) => s.status === 'waiting' || s.status === 'error');
   const workingCount = sessions.filter((s) => s.status === 'working').length;
@@ -1291,8 +1338,26 @@ export function App() {
                 if (g && collapsedSaved.has(g)) updatePrefs({ collapsedGroups: [...collapsedSaved].filter((n) => n !== g) });
                 setGroupMenu(null);
               }}
+              onStop={() => {
+                void hub.kill(groupMenu.s.id).catch(() => {});
+                setGroupMenu(null);
+              }}
+              onRemove={() => {
+                void hub.remove(groupMenu.s.id).catch(() => {});
+                setGroupMenu(null);
+              }}
+              onDelete={
+                groupMenu.s.claudeSessionId
+                  ? () => {
+                      const s = groupMenu.s;
+                      setDeleting({ sessionId: s.claudeSessionId, agent: s.agent, title: displayName(s), open: s.alive, working: s.alive && s.status === 'working' });
+                      setGroupMenu(null);
+                    }
+                  : undefined
+              }
             />
           )}
+          {deleting && <DeleteConversationModal target={deleting} onClose={() => setDeleting(null)} />}
           <StatusFooter hooks={hooks} onSettings={() => setModal('settings')} />
         </aside>
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.2 (4 Dec 2026)
+
+- Browser for the agents (Settings → Browser): Claude may use Chrome through Claude in Chrome, in your own Chrome, and Codex gets Playwright, which opens its own browser window; you watch both work. iAgentHub checks Chrome, the extension and Node.js, installs what is missing, and sets Playwright up in Codex with one click
+- Right-click an instance in the list: Close, Remove from list (Close and remove from list while it runs), or Delete for good. A working instance asks for a second click
+- Past conversations: right-click a conversation, or use the ⋯ button, to remove it from the list or delete it for good, Claude and Codex alike. Removed ones are still saved: Show removed puts them back, and a conversation that goes on shows again by itself
+- Delete for good always asks first, closes the instance that has the conversation open, and deletes the conversation with what the agent kept about it. A paired computer does not bring it back
+
 ## 1.6.1 (4 Dec 2026)
 
 - Server access: each ticked server has its own choice, Claude, Codex or both. An agent only sees and may ask for its own servers; servers ticked before keep what applied to all of them

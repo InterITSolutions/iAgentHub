@@ -26,7 +26,9 @@ import { Autopilot } from './autopilot';
 import { UndoStore } from './undo';
 import { UsageTracker } from './usage';
 import { codexLogin, codexState, github, githubLogin, githubLogout, githubPublish, githubUseIdentity, installTool, refreshPath, remoteInfo, secretScan, setVisibility, tools } from './setup';
-import { CODEX_HOME, latestCodexLimits } from './codex';
+import { CODEX_HOME, findCodexRollout, latestCodexLimits } from './codex';
+import { ConvList } from './convlist';
+import { browserState, installChrome, installNode, openExtensionPage, removePlaywright, setupPlaywright } from './browser';
 import { buildDaily, dailyText } from './daily';
 import { GroupStore } from './groups';
 import { registerStats } from './stats';
@@ -72,6 +74,7 @@ let storage: StorageManager;
 let devices: DeviceManager;
 let teams: TeamManager;
 let chats: ChatManager;
+let convList: ConvList;
 /** Last known: Codex is installed, so a team may use it. */
 let codexInstalled = false;
 let locationFile = '';
@@ -129,7 +132,7 @@ const LOCAL_PREFS = new Set(['accessAgents']);
 function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Prefs> {
   const c: Record<string, unknown> = {};
   for (const k of allowed) if (k in patch) c[k] = patch[k];
-  for (const k of ['notifications', 'checkUpdates', 'setupSeen']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
+  for (const k of ['notifications', 'checkUpdates', 'setupSeen', 'claudeChrome']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
   if ('projectsRoot' in c && c.projectsRoot !== undefined && typeof c.projectsRoot !== 'string') delete c.projectsRoot;
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
   if ('defaultAgent' in c) c.defaultAgent = c.defaultAgent === 'codex' ? 'codex' : 'claude';
@@ -360,6 +363,7 @@ async function init() {
   // An agent gets the key for servers only when at least one server is allowed for it.
   manager.mayUseServers = (agent) => access.usable(agent);
   manager.managerPrompt = managerPrompt;
+  manager.claudeChrome = () => !!prefs.data.claudeChrome;
 
   refreshPath();
   prompts = new PromptStore(path.join(hubDir, 'prompts.json'));
@@ -422,6 +426,7 @@ async function init() {
     n.on('close', () => liveNotifications.delete(n));
     n.show();
   });
+  convList = new ConvList(path.join(hubDir, 'conversations.json'));
   access = new AccessManager(hubDir, userData);
   access.defaultAgents = serverAgents;
   access.agentOf = (hubId) => manager.list().find((x) => x.id === hubId)?.agent ?? 'claude';
@@ -437,6 +442,7 @@ async function init() {
       clearHistoryCache();
       send('hub:sessions', sessionsForWindow());
     },
+    deletedHere: (key) => convList.wasDeleted(key),
     collections: syncCollections(hubDir),
   });
   manager.openElsewhere = (id) => devices.openOn(id);
@@ -562,7 +568,7 @@ async function init() {
           reason: /create_draft$/i.test(tool) ? 'iAgentHub: this saves a Gmail draft with your signature.' : 'iAgentHub: this sends an email with your signature. Check the recipients, subject and text first.',
           updatedInput: mail,
         };
-      return guardToolUse(p, access.protectedFiles(), ['prefs.json', 'telegram.json', 'teams.json', 'chats.json'].map((f) => path.join(storage.hubDataDir, f)));
+      return guardToolUse(p, access.protectedFiles(), ['prefs.json', 'telegram.json', 'teams.json', 'chats.json', 'conversations.json'].map((f) => path.join(storage.hubDataDir, f)));
     },
     onAccess: (c) => handleAccess(c),
     onTeam: (c) => {
@@ -858,7 +864,7 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome'];
     prefs.set(cleanPrefs(patch ?? {}, allowed));
     const p = fullPrefs();
     send('hub:prefs', p);
@@ -931,6 +937,20 @@ function registerIpc() {
   const log = (l: string) => win?.webContents.send('hub:setupLog', l);
   ipcMain.handle('hub:tools', () => tools());
   ipcMain.handle('hub:installTool', (_e, k: string) => installTool(String(k), log));
+  const browserNow = () => browserState(!!prefs.data.claudeChrome);
+  ipcMain.handle('hub:browser', () => browserNow());
+  ipcMain.handle('hub:browserSetup', async (_e, part: string) => {
+    if (part === 'chrome') await installChrome(log);
+    else if (part === 'node') await installNode(log);
+    else if (part === 'extension') await openExtensionPage(log);
+    else if (part === 'playwright') await setupPlaywright(log);
+    else throw new Error('Unknown part.');
+    return browserNow();
+  });
+  ipcMain.handle('hub:browserRemovePlaywright', async () => {
+    await removePlaywright(log);
+    return browserNow();
+  });
   ipcMain.handle('hub:codex', () => codexState());
   ipcMain.handle('hub:codexUpdates', (_e, check?: boolean) => (check ? codexUpdates.check() : codexUpdates.state()));
   ipcMain.handle('hub:codexUpdateRun', () => codexUpdates.update(log));
@@ -984,7 +1004,7 @@ function registerIpc() {
   );
   ipcMain.handle('hub:remoteInfo', (_e, cwd: string) => remoteInfo(String(cwd)));
   ipcMain.handle('hub:setVisibility', (_e, cwd: string, v: string) => setVisibility(String(cwd), v === 'public' ? 'public' : 'private'));
-  ipcMain.handle('hub:search', (_e, q: string) => searchTranscripts(String(q ?? '')));
+  ipcMain.handle('hub:search', async (_e, q: string) => (await searchTranscripts(String(q ?? ''))).map((h) => ({ ...h, hidden: convList.isHidden(h.agent, h.sessionId, h.mtime) || undefined })));
   ipcMain.handle('hub:searchInstances', (_e, q: string) =>
     searchInstanceFiles(
       manager
@@ -994,29 +1014,60 @@ function registerIpc() {
       String(q ?? '').slice(0, 200),
     ),
   );
-  // Moves a conversation to the Recycle Bin (Trash on Mac), so a mistake can be undone there.
-  ipcMain.handle('hub:deleteConversation', async (_e, sid: string) => {
+  // Deletes a conversation for good, after the user confirmed it. An instance here that has it open is closed first.
+  ipcMain.handle('hub:deleteConversation', async (_e, sid: string, who?: AgentKind) => {
     const id = String(sid ?? '');
+    const agent: AgentKind = who === 'codex' ? 'codex' : 'claude';
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('Invalid conversation id.');
-    if (manager.conversationRunning(id)) throw new Error('This conversation is open in an instance. Close the instance first.');
-    const file = findTranscript(id);
-    const parts: string[] = [];
-    if (file) {
-      parts.push(file);
-      const extra = path.join(path.dirname(file), id);
-      if (fs.existsSync(extra)) parts.push(extra);
+    const mine = manager.list().filter((s) => s.managed && (s.agent ?? 'claude') === agent && s.claudeSessionId?.toLowerCase() === id.toLowerCase());
+    for (const s of mine) {
+      manager.remove(s.id);
+      chats.leave(s.id);
     }
-    const hist = path.join(CLAUDE_DIR, 'file-history', id);
-    if (fs.existsSync(hist)) parts.push(hist);
-    for (const p of parts) {
-      try {
-        await shell.trashItem(p);
-      } catch (e) {
-        throw new Error(`Could not move ${p} to the Recycle Bin: ${(e as Error).message}`);
+    if (manager.conversationRunning(id)) throw new Error('This conversation is open in a terminal outside iAgentHub. Close it there first.');
+    // A closed agent may still write its last lines.
+    if (mine.some((s) => s.alive)) await new Promise((r) => setTimeout(r, 1200));
+    const inside = (p: string, root: string) => {
+      const rel = path.relative(root, p);
+      return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+    };
+    const parts = (): string[] => {
+      const out: string[] = [];
+      if (agent === 'codex') {
+        const f = findCodexRollout(id);
+        if (f && inside(f, path.join(CODEX_HOME, 'sessions'))) out.push(f);
+        return out;
       }
-    }
+      const file = findTranscript(id);
+      if (file) out.push(file, path.join(path.dirname(file), id));
+      out.push(path.join(CLAUDE_DIR, 'file-history', id), path.join(CLAUDE_DIR, 'session-env', id));
+      try {
+        for (const n of fs.readdirSync(path.join(CLAUDE_DIR, 'todos'))) if (n.toLowerCase().startsWith(id.toLowerCase())) out.push(path.join(CLAUDE_DIR, 'todos', n));
+      } catch {
+        /* no todos */
+      }
+      return out.filter((p) => inside(p, CLAUDE_DIR) && fs.existsSync(p));
+    };
+    const remove = async () => {
+      for (const p of parts()) {
+        try {
+          await fs.promises.rm(p, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+        } catch (e) {
+          throw new Error(`Could not delete ${path.basename(p)}: ${(e as Error).message}`);
+        }
+      }
+    };
+    await remove();
+    convList.markDeleted(agent, id);
     clearHistoryCache();
     manager.forgetConversation(id);
+    // In case the agent wrote once more while it was closing.
+    setTimeout(() => void remove().catch(() => {}), 3000);
+  });
+  ipcMain.handle('hub:historyHide', (_e, sid: string, who: AgentKind | undefined, hidden: boolean) => {
+    const id = String(sid ?? '');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('Invalid conversation id.');
+    convList.setHidden(who === 'codex' ? 'codex' : 'claude', id, !!hidden);
   });
   ipcMain.handle('hub:usage', () => usage.state());
   ipcMain.handle('hub:google', (_e, refresh?: boolean) => (refresh ? google.refresh() : google.state()));
@@ -1153,7 +1204,7 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(win, { title: title || 'Choose the project folder', defaultPath, properties: ['openDirectory', 'createDirectory'] });
     return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
   });
-  ipcMain.handle('hub:history', () => listHistory());
+  ipcMain.handle('hub:history', async () => (await listHistory()).map((i) => ({ ...i, hidden: convList.isHidden(i.agent, i.sessionId, i.mtime) || undefined })));
   ipcMain.handle('hub:hooks', () => hooksState());
   ipcMain.handle('hub:hooksInstall', () => {
     installHooks();

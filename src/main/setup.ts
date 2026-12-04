@@ -55,7 +55,7 @@ function run(file: string, args: string[], opts: { cwd?: string; timeout?: numbe
   });
 }
 
-async function version(file: string): Promise<string | undefined> {
+export async function version(file: string): Promise<string | undefined> {
   try {
     const out = await run(file, ['--version'], { timeout: 15_000 });
     return out.trim().split('\n')[0];
@@ -64,11 +64,11 @@ async function version(file: string): Promise<string | undefined> {
   }
 }
 
-async function hasWinget(): Promise<boolean> {
+export async function hasWinget(): Promise<boolean> {
   return isWin && !!(await version('winget'));
 }
 
-async function hasBrew(): Promise<boolean> {
+export async function hasBrew(): Promise<boolean> {
   return !isWin && !!(await version('brew'));
 }
 
@@ -110,7 +110,7 @@ export function codexCommand(): { file: string; shell: boolean } | null {
   return null;
 }
 
-function runCodex(args: string[], timeout = 20_000): Promise<{ code: number; out: string }> {
+export function runCodex(args: string[], timeout = 20_000): Promise<{ code: number; out: string }> {
   const c = codexCommand();
   if (!c) return Promise.resolve({ code: -1, out: '' });
   return new Promise((resolve) => {
@@ -183,7 +183,7 @@ export async function tools(): Promise<ToolState[]> {
 }
 
 /** Runs an installer and streams its output line by line. */
-function stream(file: string, args: string[], log: (l: string) => void): Promise<void> {
+export function stream(file: string, args: string[], log: (l: string) => void): Promise<void> {
   return new Promise((resolve, reject) => {
     log(`> ${file} ${args.join(' ')}`);
     const p = spawn(file, args, { windowsHide: true, env: process.env });

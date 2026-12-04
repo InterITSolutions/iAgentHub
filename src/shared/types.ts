@@ -338,6 +338,8 @@ export interface Prefs {
   checkUpdates?: boolean;
   /** Which agents may use Server access (default: Claude only). */
   accessAgents?: AgentKind[];
+  /** Claude instances start with Claude in Chrome turned on (this computer only). */
+  claudeChrome?: boolean;
   /** Sidebar groups shown folded on this computer. */
   collapsedGroups?: string[];
 }
@@ -434,6 +436,8 @@ export interface SearchHit {
   matches: number;
   mtime: number;
   agent?: AgentKind;
+  /** Removed from Past conversations (still saved). */
+  hidden?: boolean;
 }
 
 export interface HistoryItem {
@@ -445,6 +449,8 @@ export interface HistoryItem {
   summary?: string;
   mtime: number;
   agent?: AgentKind;
+  /** Removed from Past conversations (still saved). */
+  hidden?: boolean;
 }
 
 export interface HooksState {
@@ -552,6 +558,23 @@ export interface AccessPin {
   key: string;
   fp: string;
   at: number;
+}
+
+/** A browser for the agents: Claude in Chrome for Claude, Playwright for Codex. */
+export interface BrowserState {
+  chrome: boolean;
+  edge: boolean;
+  /** Claude in Chrome is added to Chrome. */
+  claudeExtension: boolean;
+  claudeChrome: boolean;
+  /** Node.js version, if installed (Playwright needs it). */
+  node?: string;
+  codex: boolean;
+  /** Playwright's MCP server is in Codex's settings. */
+  playwright: boolean;
+  playwrightBrowser?: 'chrome' | 'msedge';
+  /** winget or Homebrew is there to install what is missing. */
+  canInstall: boolean;
 }
 
 export interface AccessState {
@@ -791,7 +814,10 @@ export interface HubApi {
   search(query: string): Promise<SearchHit[]>;
   /** Which instances in the list said these words, with a piece of the text. */
   searchInstances(query: string): Promise<{ id: string; snippet: string }[]>;
-  deleteConversation(sessionId: string): Promise<void>;
+  /** Deletes a conversation for good, closing an instance that has it open here first. */
+  deleteConversation(sessionId: string, agent?: AgentKind): Promise<void>;
+  /** Removes a conversation from Past conversations, or puts it back. Nothing is deleted. */
+  historyHide(sessionId: string, agent: AgentKind | undefined, hidden: boolean): Promise<void>;
   restoreList(): Promise<string[]>;
   restoreAll(cols: number, rows: number): Promise<void>;
   restoreDismiss(): Promise<void>;
@@ -890,6 +916,10 @@ export interface HubApi {
   onOpenFile(cb: (o: { id: string; path: string }) => void): () => void;
   access(refresh?: boolean): Promise<AccessState>;
   accessSetAllowed(ids: string[]): Promise<AccessState>;
+  browser(): Promise<BrowserState>;
+  /** Installs or sets up one part: Google Chrome, Node.js, Claude in Chrome (opens its store page) or Playwright for Codex. */
+  browserSetup(part: 'chrome' | 'node' | 'extension' | 'playwright'): Promise<BrowserState>;
+  browserRemovePlaywright(): Promise<BrowserState>;
   /** Which agents may ask for this server: Claude, Codex or both. */
   accessSetAgents(id: string, agents: AgentKind[]): Promise<AccessState>;
   accessDecide(requestId: string, choice: AccessChoice): Promise<AccessState>;

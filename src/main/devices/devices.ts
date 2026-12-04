@@ -99,6 +99,8 @@ export interface DevicesHost {
   projectsRoot(): string;
   /** Conversations were added or changed by a sync. */
   conversationsChanged(): void;
+  /** Deleted here by the user ("claude:<id>" / "codex:<id>"): another computer's copy is not brought back. */
+  deletedHere?(key: string): boolean;
   collections: Record<string, Collection>;
 }
 
@@ -1325,8 +1327,8 @@ export class DeviceManager extends EventEmitter {
     for (const rc of m.convs ?? []) {
       if (!UUID_RE.test(rc.id) || (rc.kind !== 'claude' && rc.kind !== 'codex')) continue;
       const key = `${rc.kind}:${rc.id}`;
-      // Never written to while it is open here.
-      if (openHere.has(key)) continue;
+      // Never written to while it is open here, and never brought back after the user deleted it here.
+      if (openHere.has(key) || this.host.deletedHere?.(key)) continue;
       const lc = locals.get(key);
       if (lc && lc.lastId === rc.lastId) continue;
       // The other computer has less: it gets ours when it syncs. Same length but different: the lower id decides.
