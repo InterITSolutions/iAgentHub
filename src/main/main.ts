@@ -33,6 +33,7 @@ import { registerStats } from './stats';
 import { PromptStore } from './prompts';
 import { TelegramManager } from './telegram';
 import { UpdateChecker } from './updates';
+import { CodexUpdater } from './codexupdate';
 import { ScheduleManager } from './schedules';
 import { branchInfo, mergeBranch, removeCopy } from './team';
 import { managerPrompt, TeamManager } from './teams';
@@ -64,6 +65,7 @@ let undo: UndoStore;
 let prompts: PromptStore;
 let telegram: TelegramManager;
 let updates: UpdateChecker;
+let codexUpdates: CodexUpdater;
 let schedules: ScheduleManager;
 let prefs: PrefsStore;
 let storage: StorageManager;
@@ -355,7 +357,8 @@ async function init() {
   storage.startBackups();
   prefs = new PrefsStore(path.join(hubDir, 'prefs.json'));
   manager = new SessionManager(path.join(hubDir, 'sessions.json'));
-  manager.mayUseServers = (agent) => serverAgents().includes(agent);
+  // An agent gets the key for servers only when at least one server is allowed for it.
+  manager.mayUseServers = (agent) => access.usable(agent);
   manager.managerPrompt = managerPrompt;
 
   refreshPath();
@@ -381,6 +384,23 @@ async function init() {
   });
   updates = new UpdateChecker(() => prefs.data.checkUpdates !== false);
   updates.on('changed', (u) => send('hub:update', u));
+  codexUpdates = new CodexUpdater({
+    enabled: () => prefs.data.checkUpdates !== false,
+    openCodex: () => manager.list().filter((s) => s.managed && s.alive && s.agent === 'codex').length,
+    versionFile: path.join(CODEX_HOME, 'version.json'),
+    stateFile: path.join(hubDir, 'codex-update.json'),
+  });
+  codexUpdates.on('changed', (u) => send('hub:codexUpdate', u));
+  // Each new Codex version is told once, also when the window is in the back.
+  codexUpdates.on('notify', (u) => {
+    if (prefs.data.notifications === false || !Notification.isSupported()) return;
+    const n = new Notification({ title: `Codex ${u.latest} is available`, body: `You have ${u.installed}. Update it in iAgentHub: Settings → Updates.` });
+    n.on('click', () => {
+      focusWindow();
+      send('hub:menu', 'updates');
+    });
+    n.show();
+  });
   schedules = new ScheduleManager(path.join(hubDir, 'schedules.json'), (s: Schedule) =>
     manager.create({ cwd: s.localCwd || s.cwd, agent: s.agent, prompt: s.task, name: s.name, worktree: s.worktree, cols: 140, rows: 38 }),
   );
@@ -403,6 +423,9 @@ async function init() {
     n.show();
   });
   access = new AccessManager(hubDir, userData);
+  access.defaultAgents = serverAgents;
+  access.agentOf = (hubId) => manager.list().find((x) => x.id === hubId)?.agent ?? 'claude';
+  access.fillAgents(serverAgents());
   google = new GoogleManager(hubDir);
   // Other computers of the user: kept in the app folder, because the data folder could be shared or moved.
   devices = new DeviceManager(userData, {
@@ -722,7 +745,7 @@ function createWindow() {
   }
 }
 
-/** The agents that may use Server access; Claude only unless the user chose otherwise. */
+/** What a newly ticked server is for; Claude only unless the user chose otherwise. Each server then has its own choice. */
 function serverAgents(): AgentKind[] {
   const a = prefs.data.accessAgents;
   return Array.isArray(a) ? a.filter((x): x is AgentKind => x === 'claude' || x === 'codex') : ['claude'];
@@ -732,8 +755,8 @@ function serverAgents(): AgentKind[] {
 async function handleAccess(c: AccessCall): Promise<{ status: number; text: string }> {
   const s = manager.list().find((x) => x.id === c.hubId && x.managed && x.alive);
   const token = String(c.headers['x-iagenthub-token'] ?? '').trim();
-  if (s && !serverAgents().includes(s.agent ?? 'claude'))
-    return { status: 403, text: `Server access is turned off for ${s.agent === 'codex' ? 'Codex' : 'Claude Code'}. The user can turn it on in iAgentHub → Settings → Server access.` };
+  if (s && !access.usable(s.agent ?? 'claude'))
+    return { status: 403, text: `No server is allowed for ${s.agent === 'codex' ? 'Codex' : 'Claude Code'}. The user can allow one in iAgentHub → Settings → Server access.` };
   if (!s || !manager.tokenMatches(s.id, token)) return { status: 403, text: 'Only instances started in iAgentHub can use servers. Send the headers X-iAgentHub-Id with $env:IAGENTHUB_ID and X-iAgentHub-Token with $env:IAGENTHUB_TOKEN.' };
   const h = (k: string) => {
     const v = c.headers[k];
@@ -741,10 +764,11 @@ async function handleAccess(c: AccessCall): Promise<{ status: number; text: stri
   };
   const entry = h('x-entry') || c.query.get('entry') || '';
   const timeout = Number(h('x-timeout') || c.query.get('timeout') || 0) || undefined;
-  if (c.route === '/access/list') return access.list(s.id);
-  if (c.route === '/access/ssh') return access.run(s.id, displayName(s), 'ssh', entry, { command: c.body, timeout });
+  const agent = s.agent ?? 'claude';
+  if (c.route === '/access/list') return access.list(s.id, agent);
+  if (c.route === '/access/ssh') return access.run(s.id, displayName(s), 'ssh', entry, { command: c.body, timeout }, agent);
   if (c.route === '/access/api')
-    return access.run(s.id, displayName(s), 'api', entry, { method: h('x-method') || c.query.get('method') || 'GET', path: h('x-path') || c.query.get('path') || '', body: c.body || undefined, timeout });
+    return access.run(s.id, displayName(s), 'api', entry, { method: h('x-method') || c.query.get('method') || 'GET', path: h('x-path') || c.query.get('path') || '', body: c.body || undefined, timeout }, agent);
   return { status: 404, text: 'Use /access/list, /access/ssh or /access/api.' };
 }
 
@@ -908,6 +932,8 @@ function registerIpc() {
   ipcMain.handle('hub:tools', () => tools());
   ipcMain.handle('hub:installTool', (_e, k: string) => installTool(String(k), log));
   ipcMain.handle('hub:codex', () => codexState());
+  ipcMain.handle('hub:codexUpdates', (_e, check?: boolean) => (check ? codexUpdates.check() : codexUpdates.state()));
+  ipcMain.handle('hub:codexUpdateRun', () => codexUpdates.update(log));
   ipcMain.handle('hub:prompts', () => prompts.all());
   ipcMain.handle('hub:setPrompts', (_e, list: SavedPrompt[]) => prompts.set(Array.isArray(list) ? list : []));
   ipcMain.handle('hub:telegram', () => telegram.state());
@@ -1004,6 +1030,7 @@ function registerIpc() {
   ipcMain.handle('hub:googleSetSignature', (_e, sig: MailSignature) => google.setSignature(sig ?? { mode: 'gmail', format: 'html', html: '', text: '' }));
   ipcMain.handle('hub:access', (_e, refresh?: boolean) => access.load(!!refresh));
   ipcMain.handle('hub:accessSetAllowed', (_e, ids: string[]) => access.setAllowed(Array.isArray(ids) ? ids : []));
+  ipcMain.handle('hub:accessSetAgents', (_e, id: string, agents: AgentKind[]) => access.setAgents(String(id), Array.isArray(agents) ? agents : []));
   ipcMain.handle('hub:accessDecide', (_e, id: string, choice: AccessChoice) => access.decide(String(id), choice));
   ipcMain.handle('hub:accessRevoke', (_e, id: string) => access.revoke(String(id)));
   ipcMain.handle('hub:accessForgetPin', (_e, key: string) => access.forgetPin(String(key)));

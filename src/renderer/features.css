@@ -139,7 +139,10 @@ code { font-family: 'JetBrains Mono', Consolas, monospace; font-size: 11.5px; }
 /* ---------- settings ---------- */
 .settings { display: grid; grid-template-columns: 190px 1fr; grid-template-rows: minmax(0, 1fr); height: min(72vh, 720px); margin-top: 10px; border-top: 1px solid var(--line); }
 .set-body { min-height: 0; }
-.set-nav { display: flex; flex-direction: column; gap: 2px; padding: 14px 10px 20px 14px; border-right: 1px solid var(--line); }
+.set-nav { display: flex; flex-direction: column; gap: 2px; padding: 14px 10px 20px 14px; border-right: 1px solid var(--line); min-height: 0; overflow-y: auto; }
+.set-nav-item { display: flex; flex-direction: column; }
+.set-nav-group { padding: 12px 10px 4px; font-size: 11.5px; font-weight: 600; color: var(--text-3); }
+.set-nav-item:first-child .set-nav-group { padding-top: 0; }
 .set-nav button { text-align: left; border: none; background: none; padding: 7px 10px; border-radius: var(--radius-s); color: var(--text-2); cursor: pointer; }
 .set-nav button:hover { background: var(--ink-3); color: var(--text); }
 .set-nav button.on { background: var(--ink-3); color: var(--text); font-weight: 500; }

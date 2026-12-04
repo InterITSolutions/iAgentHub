@@ -13,25 +13,30 @@ import { StatsPanel } from './Stats';
 import { ConfirmButton, Toggle } from './ui';
 import { dateLabel, formatBytes } from './util';
 
-type Section = 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'schedules' | 'updates' | 'setup' | 'access' | 'google' | 'projects' | 'status' | 'terminal' | 'about' | 'statistics';
+type Section = 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'schedules' | 'updates' | 'programs' | 'github' | 'access' | 'google' | 'projects' | 'status' | 'terminal' | 'about' | 'statistics';
 
-export const SECTIONS: { id: Section; label: string }[] = [
-  { id: 'storage', label: 'Where data is stored' },
-  { id: 'devices', label: 'Devices' },
-  { id: 'agents', label: 'Claude and Codex' },
-  { id: 'telegram', label: 'Telegram' },
-  { id: 'prompts', label: 'Saved prompts' },
-  { id: 'schedules', label: 'Scheduled tasks' },
-  { id: 'setup', label: 'Setup and GitHub' },
-  { id: 'access', label: 'Server access' },
-  { id: 'google', label: 'Google' },
-  { id: 'projects', label: 'Projects' },
-  { id: 'status', label: 'Live status' },
-  { id: 'terminal', label: 'Terminal and alerts' },
-  { id: 'statistics', label: 'Statistics' },
-  { id: 'updates', label: 'Updates' },
-  { id: 'about', label: 'About' },
+/** Settings in groups: what the app does, the agents, the accounts it connects to, where data is kept, and the app itself. */
+export const SECTIONS: { id: Section; label: string; group: string }[] = [
+  { id: 'terminal', label: 'Terminal and alerts', group: 'General' },
+  { id: 'projects', label: 'Projects', group: 'General' },
+  { id: 'status', label: 'Live status', group: 'General' },
+  { id: 'agents', label: 'Claude and Codex', group: 'Agents' },
+  { id: 'prompts', label: 'Saved prompts', group: 'Agents' },
+  { id: 'schedules', label: 'Scheduled tasks', group: 'Agents' },
+  { id: 'statistics', label: 'Statistics', group: 'Agents' },
+  { id: 'github', label: 'GitHub', group: 'Connections' },
+  { id: 'google', label: 'Google', group: 'Connections' },
+  { id: 'telegram', label: 'Telegram', group: 'Connections' },
+  { id: 'access', label: 'Server access', group: 'Connections' },
+  { id: 'storage', label: 'Where data is stored', group: 'Data' },
+  { id: 'devices', label: 'Devices', group: 'Data' },
+  { id: 'programs', label: 'Programs', group: 'iAgentHub' },
+  { id: 'updates', label: 'Updates', group: 'iAgentHub' },
+  { id: 'about', label: 'About', group: 'iAgentHub' },
 ];
+
+/** Section names used before the settings were grouped. */
+const OLD: Record<string, Section> = { setup: 'programs' };
 
 function Row({ title, desc, children }: { title: string; desc?: ReactNode; children?: ReactNode }) {
   return (
@@ -417,21 +422,26 @@ export function SettingsModal({
   initialSection?: string;
   onClose: () => void;
 }) {
-  const [section, setSection] = useState<Section>((SECTIONS.find((x) => x.id === initialSection)?.id ?? 'storage') as Section);
+  const wanted = initialSection ? (OLD[initialSection] ?? initialSection) : undefined;
+  const [section, setSection] = useState<Section>(SECTIONS.find((x) => x.id === wanted)?.id ?? 'terminal');
   return (
     <Modal title="Settings" onClose={onClose} wide className="settings-modal">
       <div className="settings">
         <nav className="set-nav">
-          {SECTIONS.map((s) => (
-            <button key={s.id} className={section === s.id ? 'on' : ''} onClick={() => setSection(s.id)}>
-              {s.label}
-            </button>
+          {SECTIONS.map((s, i) => (
+            <div key={s.id} className="set-nav-item">
+              {s.group !== SECTIONS[i - 1]?.group && <div className="set-nav-group">{s.group}</div>}
+              <button className={section === s.id ? 'on' : ''} onClick={() => setSection(s.id)}>
+                {s.label}
+              </button>
+            </div>
           ))}
         </nav>
         <div className="set-body">
           {section === 'storage' && <StorageSection />}
           {section === 'devices' && <DevicesPanel />}
-          {section === 'setup' && <SetupPanel onOpenSection={(s) => setSection(s as Section)} />}
+          {section === 'programs' && <SetupPanel part="programs" />}
+          {section === 'github' && <SetupPanel part="github" />}
           {section === 'agents' && <AgentsPanel prefs={prefs} onPrefs={onPrefs} />}
           {section === 'telegram' && <TelegramPanel />}
           {section === 'prompts' && <PromptsPanel />}

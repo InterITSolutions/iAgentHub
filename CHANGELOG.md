@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.1 (4 Dec 2026)
+
+- Server access: each ticked server has its own choice, Claude, Codex or both. An agent only sees and may ask for its own servers; servers ticked before keep what applied to all of them
+- Codex updates: iAgentHub looks for a newer Codex CLI on start and every six hours, tells you once for each new version, and updates it with one click, with winget, Homebrew or npm, the way it was installed (Settings → Updates)
+- A right-click in a Codex terminal pastes once: the click no longer also goes to Codex, which follows the mouse
+- Codex terminals respond faster: moving the pointer over them no longer sends Codex a report for every cell, and all terminals are drawn by the graphics card
+- Settings are in groups: General, Agents, Connections (GitHub, Google, Telegram, Server access), Data, and iAgentHub (Programs, Updates, About). GitHub has its own page
+
 ## 1.6.0 (3 Dec 2026)
 
 - Shared chat: bring Codex into a Claude conversation, or Claude into a Codex one. Each keeps its own conversation; iAgentHub tells each what was said, so you can write to Claude, Codex or both from one box and switch between them

@@ -564,6 +564,8 @@ export interface AccessState {
   error?: string;
   entries: AccessEntry[] | null;
   allowed: string[];
+  /** For each allowed server: the agents that may ask for it. */
+  agents: Record<string, AgentKind[]>;
   grants: AccessGrant[];
   pending: AccessRequest[];
   log: AccessLogItem[];
@@ -682,6 +684,18 @@ export interface BranchInfo {
   error?: string;
 }
 
+/** A newer Codex CLI, and updating it the way it was installed. */
+export interface CodexUpdateState {
+  installed?: string;
+  latest?: string;
+  available: boolean;
+  checkedAt: number;
+  /** The tool that installed it, and updates it. */
+  how?: 'winget' | 'brew' | 'npm';
+  updating?: boolean;
+  error?: string;
+}
+
 export interface CodexState {
   installed: boolean;
   version?: string;
@@ -797,6 +811,11 @@ export interface HubApi {
   tools(): Promise<ToolState[]>;
   installTool(key: string): Promise<ToolState[]>;
   codex(): Promise<CodexState>;
+  /** A newer Codex CLI; check asks GitHub now. */
+  codexUpdates(check?: boolean): Promise<CodexUpdateState>;
+  /** Updates Codex with winget, Homebrew or npm, as it was installed. */
+  codexUpdateRun(): Promise<CodexUpdateState>;
+  onCodexUpdate(cb: (u: CodexUpdateState) => void): () => void;
   codexLogin(): Promise<CodexState>;
   prompts(): Promise<SavedPrompt[]>;
   setPrompts(list: SavedPrompt[]): Promise<SavedPrompt[]>;
@@ -871,6 +890,8 @@ export interface HubApi {
   onOpenFile(cb: (o: { id: string; path: string }) => void): () => void;
   access(refresh?: boolean): Promise<AccessState>;
   accessSetAllowed(ids: string[]): Promise<AccessState>;
+  /** Which agents may ask for this server: Claude, Codex or both. */
+  accessSetAgents(id: string, agents: AgentKind[]): Promise<AccessState>;
   accessDecide(requestId: string, choice: AccessChoice): Promise<AccessState>;
   accessRevoke(grantId: string | 'all'): Promise<AccessState>;
   accessForgetPin(key: string): Promise<AccessState>;

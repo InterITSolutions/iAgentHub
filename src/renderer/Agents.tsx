@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentKind, CodexState, Prefs, ToolState } from '../shared/types';
 import { errorText, hub } from './api';
+import { CodexUpdateButton, useCodexUpdates } from './Extras';
 
 export const AGENT_LABEL: Record<AgentKind, string> = { claude: 'Claude', codex: 'Codex' };
 
@@ -77,6 +78,7 @@ export function useCodexState(): [CodexState | null, () => Promise<void>] {
 /** Settings → Claude and Codex: which agent new instances use, and Codex install and sign-in. */
 export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Prefs>) => void }) {
   const [codex, reload] = useCodexState();
+  const cu = useCodexUpdates();
   const [claude, setClaude] = useState<ToolState | null>(null);
   const [busy, setBusy] = useState<'install' | 'login' | null>(null);
   const [error, setError] = useState('');
@@ -129,7 +131,7 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
           <div className="set-title">
             Claude Code {claude && (claude.installed ? <span className="badge ok">Installed</span> : <span className="badge warn">Missing</span>)}
           </div>
-          <div className="set-desc">{claude?.installed ? `${claude.version}. Signs in with your Claude account the first time it starts.` : 'Install it in Setup and GitHub.'}</div>
+          <div className="set-desc">{claude?.installed ? `${claude.version}. Signs in with your Claude account the first time it starts.` : 'Install it in Settings → Programs.'}</div>
         </div>
       </div>
 
@@ -157,8 +159,12 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
               <div className="set-title">
                 Codex CLI <span className="badge ok">Installed</span>
               </div>
-              <div className="set-desc">Version {codex.version}</div>
+              <div className="set-desc">
+                Version {codex.version}
+                {cu?.available ? `. Codex ${cu.latest} is available.` : ''}
+              </div>
             </div>
+            {cu?.available && <CodexUpdateButton u={cu} onError={setError} />}
           </div>
           <div className={`tool-row ${codex.loggedIn ? 'ok' : 'missing'}`}>
             <span className="tool-dot" />

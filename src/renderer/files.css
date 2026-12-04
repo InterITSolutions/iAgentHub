@@ -89,7 +89,7 @@
 .access-group { border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--ink-2); overflow: hidden; }
 .access-group-head { display: flex; align-items: center; gap: 9px; padding: 8px 12px; font-size: 12px; font-weight: 600; color: var(--text-2); background: var(--ink-1); border-bottom: 1px solid var(--line); cursor: pointer; }
 .access-count { margin-left: auto; font-weight: 400; color: var(--text-3); }
-.access-entry { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 6px 12px; font-size: 12.5px; cursor: pointer; }
+.access-entry { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 10px; padding: 6px 12px; font-size: 12.5px; cursor: pointer; }
 .access-entry + .access-entry { border-top: 1px solid var(--line); }
 .access-entry .btn { opacity: 0; }
 .access-entry:hover .btn, .access-entry .btn:focus-visible { opacity: 1; }

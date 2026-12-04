@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AccessChoice, AccessEntry, AccessGrant, AccessLogItem, AccessPin, AccessRequest, AccessState } from '../shared/types';
+import type { AccessChoice, AccessEntry, AccessGrant, AccessLogItem, AccessPin, AccessRequest, AccessState, AgentKind } from '../shared/types';
 import { isMailSend } from './google';
 import { isNetworkPath } from './media';
 import HELPER from './rdm-helper.ps1';
@@ -20,7 +20,14 @@ export type AccessReply = { status: number; text: string };
 
 type Waiter = (r: 'allow' | 'deny' | 'timeout') => void;
 type Pending = AccessRequest & { waiters: Waiter[]; match: string };
-type Saved = { allowed?: string[]; pins?: Record<string, { fp: string; keyName?: string; at: number }> };
+type Saved = { allowed?: string[]; agents?: Record<string, AgentKind[]>; pins?: Record<string, { fp: string; keyName?: string; at: number }> };
+
+const AGENT_NAME: Record<AgentKind, string> = { claude: 'Claude Code', codex: 'Codex' };
+
+function cleanAgents(a: unknown): AgentKind[] {
+  const list = Array.isArray(a) ? a.filter((x): x is AgentKind => x === 'claude' || x === 'codex') : [];
+  return [...new Set(list)];
+}
 type HelperResult = { ok: boolean; error?: string; code?: string; [k: string]: unknown };
 
 /** Finds PowerShell 7. The Devolutions module needs it. */
@@ -105,6 +112,56 @@ export class AccessManager extends EventEmitter {
     setInterval(() => this.expire(), 30_000).unref();
   }
 
+  /** What a newly ticked server is for (Settings → Server access, the choice above the list). */
+  defaultAgents: () => AgentKind[] = () => ['claude'];
+  /** The agent of an instance, to end its approvals when a server is no longer for that agent. */
+  agentOf: (hubId: string) => AgentKind | undefined = () => undefined;
+
+  /** The agents that may ask for this server. */
+  agentsFor(id: string): AgentKind[] {
+    return cleanAgents(this.saved.agents?.[id] ?? this.defaultAgents());
+  }
+
+  /** Whether this agent may ask for at least one server; only then does it get the key at all. */
+  usable(agent: AgentKind): boolean {
+    return (this.saved.allowed ?? []).some((id) => this.agentsFor(id).includes(agent));
+  }
+
+  /**
+   * Servers ticked before each server had its own choice keep what applied to all of them then, so nothing
+   * changes until the user changes it. Turned off for both stays off for both: such a server is for nobody.
+   */
+  fillAgents(def: AgentKind[]) {
+    const agents = (this.saved.agents ??= {});
+    let changed = false;
+    for (const id of this.saved.allowed ?? []) {
+      if (!agents[id]) {
+        agents[id] = cleanAgents(def);
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
+
+  /** Which agents may ask for this server. Approvals of instances of an agent it is no longer for end at once. */
+  setAgents(id: string, list: AgentKind[]): AccessState {
+    const next = cleanAgents(list);
+    if (!next.length) throw new Error('Choose Claude, Codex or both.');
+    if (!(this.saved.allowed ?? []).includes(id)) throw new Error('Tick the server first.');
+    (this.saved.agents ??= {})[id] = next;
+    this.save();
+    const off = (hubId: string) => {
+      const a = this.agentOf(hubId);
+      return !!a && !next.includes(a);
+    };
+    const ended = this.grants.filter((g) => g.entryId === id && off(g.hubId));
+    for (const g of ended) this.addLog({ instance: g.instance, entryName: g.entryName, kind: 'access', detail: `Approval ended because the server is no longer for ${AGENT_NAME[this.agentOf(g.hubId)!]}`, result: 'revoked' });
+    this.grants = this.grants.filter((g) => !ended.includes(g));
+    for (const p of this.pending.filter((x) => x.entryId === id && off(x.hubId))) this.decide(p.id, 'deny');
+    this.changed();
+    return this.state();
+  }
+
   /** Files Claude must not change: the approved list and the helper. */
   protectedFiles(): string[] {
     return [this.file, this.logFile, this.helperFile];
@@ -120,6 +177,7 @@ export class AccessManager extends EventEmitter {
       ...this.probe,
       entries: this.entries,
       allowed: this.saved.allowed ?? [],
+      agents: Object.fromEntries((this.saved.allowed ?? []).map((id) => [id, this.agentsFor(id)])),
       grants: this.grants,
       pending: this.pending.map(({ waiters: _w, match: _m, ...r }) => r),
       log: this.log.slice(0, 200),
@@ -195,6 +253,10 @@ export class AccessManager extends EventEmitter {
     const known = new Set((this.entries ?? []).map((e) => e.id));
     const next = [...new Set(ids.map(String))].filter((id) => known.has(id) || (this.saved.allowed ?? []).includes(id));
     this.saved.allowed = next;
+    // A newly ticked server starts with the default choice (for nobody when that is off for both); an unticked one forgets its own.
+    const agents = (this.saved.agents ??= {});
+    for (const id of next) if (!agents[id]) agents[id] = cleanAgents(this.defaultAgents());
+    for (const id of Object.keys(agents)) if (!next.includes(id)) delete agents[id];
     this.save();
     // Taking an entry off the list ends its approvals too.
     const removed = this.grants.filter((g) => !next.includes(g.entryId));
@@ -289,9 +351,14 @@ export class AccessManager extends EventEmitter {
 
   // ---------- requests from Claude ----------
 
-  private findEntry(ref: string): AccessEntry | { error: string } {
-    const allowed = new Set(this.saved.allowed ?? []);
-    const list = (this.entries ?? []).filter((e) => allowed.has(e.id));
+  /** The servers this agent may ask for. */
+  private listFor(agent: AgentKind): AccessEntry[] {
+    const allowed = new Set((this.saved.allowed ?? []).filter((id) => this.agentsFor(id).includes(agent)));
+    return (this.entries ?? []).filter((e) => allowed.has(e.id));
+  }
+
+  private findEntry(ref: string, agent: AgentKind): AccessEntry | { error: string } {
+    const list = this.listFor(agent);
     const r = ref.trim().toLowerCase();
     if (!r) return { error: 'Say which server: add the header X-Entry with its name from /access/list.' };
     const exact = list.find((e) => e.id.toLowerCase() === r || e.name.toLowerCase() === r);
@@ -300,17 +367,18 @@ export class AccessManager extends EventEmitter {
     if (part.length === 1) return part[0];
     if (part.length > 1) return { error: `"${ref}" matches several servers: ${part.map((e) => e.name).join(', ')}. Use the full name.` };
     const anywhere = (this.entries ?? []).find((e) => e.name.toLowerCase() === r || e.id.toLowerCase() === r || e.name.toLowerCase().includes(r));
+    if (anywhere && (this.saved.allowed ?? []).includes(anywhere.id))
+      return { error: `"${anywhere.name}" is allowed only for ${this.agentsFor(anywhere.id).map((a) => AGENT_NAME[a]).join(' and ')}, not for ${AGENT_NAME[agent]}. Tell the user; they can change it in iAgentHub → Settings → Server access.` };
     if (anywhere)
-      return { error: `"${anywhere.name}" is not on the list of servers Claude may use. Tell the user; they can add it in iAgentHub → Settings → Server access.` };
+      return { error: `"${anywhere.name}" is not on the list of servers ${AGENT_NAME[agent]} may use. Tell the user; they can add it in iAgentHub → Settings → Server access.` };
     return { error: `No server called "${ref}" is on the list. Run /access/list to see the names.` };
   }
 
-  async list(hubId: string): Promise<AccessReply> {
+  async list(hubId: string, agent: AgentKind = 'claude'): Promise<AccessReply> {
     if (!this.entries) await this.load();
-    const allowed = new Set(this.saved.allowed ?? []);
-    const list = (this.entries ?? []).filter((e) => allowed.has(e.id));
+    const list = this.listFor(agent);
     if (!this.probe.module) return { status: 503, text: `Server access is not set up: ${this.probe.error ?? 'the Devolutions module is missing'}. The user can set it up in iAgentHub → Settings → Server access.` };
-    if (!list.length) return { status: 200, text: 'The user has not allowed any server yet. They can do it in iAgentHub → Settings → Server access.' };
+    if (!list.length) return { status: 200, text: `The user has not allowed any server for ${AGENT_NAME[agent]} yet. They can do it in iAgentHub → Settings → Server access.` };
     const lines = list.map((e) => {
       const g = this.activeGrant(hubId, e.id);
       const kind = e.type === 'WebBrowser' ? `web ${e.host}:${e.port || 443} (API and SSH on port 22)` : `SSH ${e.host}${e.port ? ':' + e.port : ''}`;
@@ -352,10 +420,17 @@ export class AccessManager extends EventEmitter {
   }
 
   /** One SSH command or one Proxmox API call, after the checks and, if needed, the user's approval. */
-  async run(hubId: string, instance: string, kind: 'ssh' | 'api', ref: string, opts: { command?: string; method?: string; path?: string; body?: string; timeout?: number }): Promise<AccessReply> {
+  async run(
+    hubId: string,
+    instance: string,
+    kind: 'ssh' | 'api',
+    ref: string,
+    opts: { command?: string; method?: string; path?: string; body?: string; timeout?: number },
+    agent: AgentKind = 'claude',
+  ): Promise<AccessReply> {
     if (!this.entries) await this.load();
     if (!this.probe.module) return { status: 503, text: `Server access is not set up: ${this.probe.error ?? 'the Devolutions module is missing'}.` };
-    const found = this.findEntry(ref);
+    const found = this.findEntry(ref, agent);
     if ('error' in found) {
       this.addLog({ instance, entryName: ref, kind, detail: opts.command ?? `${opts.method ?? 'GET'} ${opts.path ?? ''}`, result: 'blocked', note: found.error });
       this.changed();

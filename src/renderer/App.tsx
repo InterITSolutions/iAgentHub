@@ -16,7 +16,7 @@ import { BoardModal } from './Board';
 import { DailyModal } from './Daily';
 import { GroupMessageModal, GroupNotesModal, GroupToolsMenu, NO_INFO } from './GroupTools';
 import { Palette, type Command } from './Palette';
-import { PromptMenu, UpdateBanner } from './Extras';
+import { CodexUpdateBanner, PromptMenu, UpdateBanner } from './Extras';
 import { clock, QueueMenu } from './Queue';
 import { ReviewModal } from './Review';
 import { focusTerminalSoon, TerminalPane } from './TerminalPane';
@@ -1118,6 +1118,12 @@ export function App() {
       </header>
 
       <UpdateBanner
+        onDetails={() => {
+          setSettingsSection('updates');
+          setModal('settings');
+        }}
+      />
+      <CodexUpdateBanner
         onDetails={() => {
           setSettingsSection('updates');
           setModal('settings');

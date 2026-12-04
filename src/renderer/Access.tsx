@@ -1,11 +1,42 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AccessChoice, AccessEntry, AccessRequest, AccessState, Prefs } from '../shared/types';
+import type { AccessChoice, AccessEntry, AccessRequest, AccessState, AgentKind, Prefs } from '../shared/types';
 import { visible } from '../shared/visible';
 import { AgentScope } from './Agents';
 import { errorText, hub } from './api';
 import { Modal } from './Modals';
 import { ConfirmButton } from './ui';
 import { dateLabel } from './util';
+
+const FOR: { key: string; label: string; agents: AgentKind[] }[] = [
+  { key: 'claude', label: 'Claude', agents: ['claude'] },
+  { key: 'codex', label: 'Codex', agents: ['codex'] },
+  { key: 'both', label: 'Both', agents: ['claude', 'codex'] },
+];
+
+/** Which agents may ask for one server. */
+function ServerAgents({ value, onChange, disabled }: { value: AgentKind[]; onChange: (a: AgentKind[]) => void; disabled?: boolean }) {
+  const now = value.includes('claude') && value.includes('codex') ? 'both' : value.includes('codex') ? 'codex' : value.includes('claude') ? 'claude' : '';
+  return (
+    <div className="segmented small access-for" role="radiogroup" aria-label="Who may ask for this server" title={now ? undefined : 'For nobody yet: choose who may ask for it'}>
+      {FOR.map((f) => (
+        <button
+          key={f.key}
+          type="button"
+          role="radio"
+          aria-checked={now === f.key}
+          className={now === f.key ? 'on' : ''}
+          disabled={disabled}
+          onClick={(ev) => {
+            ev.preventDefault();
+            if (now !== f.key) onChange(f.agents);
+          }}
+        >
+          {f.label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function left(until: number): string {
   if (until === 0) return 'one command';
@@ -84,6 +115,8 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
   }, [st, filter]);
 
   const setAllowed = (ids: string[]) => void act('allow', () => hub.accessSetAllowed(ids));
+  const setAgents = (id: string, a: AgentKind[]) => void act('agents', () => hub.accessSetAgents(id, a));
+  const codexServers = (st?.allowed ?? []).filter((id) => st?.agents?.[id]?.includes('codex')).length;
   const toggle = (id: string, on: boolean) => setAllowed(on ? [...allowed, id] : [...allowed].filter((x) => x !== id));
   const toggleGroup = (items: AccessEntry[], on: boolean) => {
     const ids = new Set(allowed);
@@ -123,13 +156,15 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
         asks you, and you allow it for one command or for a limited time. iAgentHub takes the sign-in from Remote Desktop Manager and passes it to the connection; the agent only gets the output.
       </p>
 
-      <h3 className="setup-h">Who may use servers</h3>
+      <h3 className="setup-h">A server you tick is for</h3>
       <AgentScope
         value={prefs.accessAgents ?? ['claude']}
         onChange={(v) => onPrefs({ accessAgents: v })}
-        codexNote="Codex has no hooks in iAgentHub, so iAgentHub can not stop it from reading Remote Desktop Manager's or iAgentHub's own files by itself. It is told not to, and every server still needs your OK. Turn this on only if you trust that."
+        codexNote="Codex has no hooks in iAgentHub, so iAgentHub can not stop it from reading Remote Desktop Manager's or iAgentHub's own files by itself. It is told not to, and every server still needs your OK. Allow Codex only servers you trust it with."
       />
-      <p className="set-desc">Applies to instances started after the change.</p>
+      <p className="set-desc">
+        Each ticked server below has its own choice: Claude, Codex or both. This is only what a server you tick starts with. An agent with no server gets no access at all; instances started before a change pick it up when they start again.
+      </p>
 
       <h3 className="setup-h">What this needs</h3>
       {!ready && <p className="set-desc">Reading Remote Desktop Manager…</p>}
@@ -176,12 +211,19 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
       )}
 
       <div className="access-head">
-        <h3 className="setup-h">Servers Claude may ask for</h3>
+        <h3 className="setup-h">Servers the agents may ask for</h3>
         <button className="btn small ghost" disabled={!!busy || !st?.module} onClick={() => void act('reload', () => hub.access(true))}>
           {busy === 'reload' ? 'Reading…' : 'Read the list again'}
         </button>
       </div>
-      <p className="set-desc">Servers that are not ticked are refused without asking you. Ticking one does not allow anything yet; iAgentHub still asks every time.</p>
+      <p className="set-desc">
+        Servers that are not ticked are refused without asking you. Ticking one does not allow anything yet; iAgentHub still asks every time. Next to each ticked server, choose who may ask for it.
+      </p>
+      {codexServers > 0 && !(prefs.accessAgents ?? ['claude']).includes('codex') && (
+        <p className="agent-scope-note">
+          Codex may ask for {codexServers} {codexServers === 1 ? 'server' : 'servers'}. Codex has no hooks in iAgentHub, so it is only told not to read Remote Desktop Manager's or iAgentHub's own files; every server still needs your OK.
+        </p>
+      )}
       {st?.module && st.entries && st.entries.length > 8 && (
         <input className="search access-filter" placeholder="Find a server" value={filter} onChange={(e) => setFilter(e.target.value)} spellCheck={false} />
       )}
@@ -204,6 +246,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
                 <input type="checkbox" checked={allowed.has(e.id)} onChange={(ev) => toggle(e.id, ev.target.checked)} />
                 <span className="access-name">{e.name}</span>
                 <span className="access-host">{kindLabel(e)}</span>
+                {allowed.has(e.id) ? <ServerAgents value={st?.agents?.[e.id] ?? ['claude']} onChange={(a) => setAgents(e.id, a)} disabled={!!busy} /> : <span />}
                 <button
                   type="button"
                   className="btn small ghost"

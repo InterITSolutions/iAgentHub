@@ -3,8 +3,24 @@ import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
+import { WebglAddon } from '@xterm/addon-webgl';
 import { hub, isMac, subscribeTerminal } from './api';
 import { mediaLinksOnRow } from './termLinks';
+
+/** A mouse report in SGR form (agents that track the mouse, like Codex, turn it on). */
+const MOUSE_REPORT = /\x1b\[<(\d+);\d+;\d+[Mm]/g;
+
+/**
+ * Leaves out reports of the pointer moving with no button down. An agent that tracks every move (Codex)
+ * would otherwise get one for each cell the pointer crosses, and redraw for it.
+ */
+export function withoutPointerMoves(d: string): string {
+  if (!d.includes('\x1b[<')) return d;
+  return d.replace(MOUSE_REPORT, (m, b: string) => {
+    const code = Number(b);
+    return code & 32 && (code & 3) === 3 ? '' : m;
+  });
+}
 
 const THEME: ITheme = {
   background: '#0b0c0e',
@@ -110,6 +126,14 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
       term.unicode.activeVersion = '11';
       term.open(hostRef.current);
       termRef.current = term;
+      // Drawn by the graphics card: full-screen agents (Codex) redraw much more than Claude. Without it, the plain renderer is used.
+      try {
+        const gl = new WebglAddon();
+        gl.onContextLoss(() => gl.dispose());
+        term.loadAddon(gl);
+      } catch {
+        /* no WebGL here */
+      }
 
       const doFit = () => {
         const el = hostRef.current;
@@ -144,7 +168,10 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
         queue.length = 0;
       });
 
-      term.onData((d) => hub.write(id, d));
+      term.onData((d) => {
+        const out = withoutPointerMoves(d);
+        if (out) hub.write(id, out);
+      });
       term.textarea?.addEventListener('focus', () => onFocusRef.current?.());
       term.onBinary((d) => hub.write(id, d));
 
@@ -199,6 +226,13 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
         }
       };
       hostRef.current.addEventListener('contextmenu', onContext);
+      // The right button copies or pastes (above). An agent that tracks the mouse (Codex) must not get the click
+      // as well: it would paste a second time. Caught before the terminal sees it.
+      const onRightButton = (ev: MouseEvent) => {
+        if (ev.button === 2) ev.stopPropagation();
+      };
+      hostRef.current.addEventListener('mousedown', onRightButton, true);
+      hostRef.current.addEventListener('mouseup', onRightButton, true);
       // Files dropped on the terminal are typed in as paths; the agent opens them (images too).
       const onDragOver = (ev: DragEvent) => {
         if (ev.dataTransfer?.types.includes('Files')) {
@@ -229,6 +263,8 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
         linkSub.dispose();
         ro.disconnect();
         hostRef.current?.removeEventListener('contextmenu', onContext);
+        hostRef.current?.removeEventListener('mousedown', onRightButton, true);
+        hostRef.current?.removeEventListener('mouseup', onRightButton, true);
         hostRef.current?.removeEventListener('dragover', onDragOver, true);
         hostRef.current?.removeEventListener('drop', onDrop, true);
         term.dispose();

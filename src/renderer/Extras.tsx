@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { AgentKind, DevicesState, Prefs, SavedPrompt, Schedule, TelegramState, UpdateState } from '../shared/types';
+import type { AgentKind, CodexUpdateState, DevicesState, Prefs, SavedPrompt, Schedule, TelegramState, UpdateState } from '../shared/types';
 import { AgentBadge, AgentPicker, useCodexState } from './Agents';
 import { errorText, hub } from './api';
 import { ConfirmButton, Toggle } from './ui';
@@ -606,7 +606,7 @@ export function UpdatesPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Pa
   };
   return (
     <div className="setup">
-      <Row title="Look for new versions" desc="On start and every six hours, iAgentHub asks GitHub whether there is a newer release. Nothing is installed without you.">
+      <Row title="Look for new versions" desc="On start and every six hours, iAgentHub asks GitHub whether there is a newer iAgentHub and a newer Codex CLI. Nothing is installed without you.">
         <Toggle checked={prefs.checkUpdates !== false} onChange={(v) => onPrefs({ checkUpdates: v })} label="Look for new versions" />
       </Row>
       <Row
@@ -629,6 +629,90 @@ export function UpdatesPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Pa
         </>
       )}
       {(error || u?.error) && <div className="git-error">{error || u?.error}</div>}
+      <CodexUpdateRow />
+    </div>
+  );
+}
+
+export function useCodexUpdates(): CodexUpdateState | null {
+  const [u, setU] = useState<CodexUpdateState | null>(null);
+  useEffect(() => {
+    void hub.codexUpdates().then(setU);
+    return hub.onCodexUpdate(setU);
+  }, []);
+  return u;
+}
+
+const HOW: Record<NonNullable<CodexUpdateState['how']>, string> = { winget: 'winget', brew: 'Homebrew', npm: 'npm' };
+
+/** Updates Codex and shows what the installer says. */
+export function CodexUpdateButton({ u, onError }: { u: CodexUpdateState; onError?: (m: string) => void }) {
+  const run = () =>
+    void hub.codexUpdateRun().catch((e) => {
+      onError?.(errorText(e));
+    });
+  return (
+    <button className="btn small primary" disabled={!!u.updating} onClick={run} title={u.how ? `Updates Codex with ${HOW[u.how]}, the way it was installed` : undefined}>
+      {u.updating ? 'Updating Codex…' : `Update Codex to ${u.latest}`}
+    </button>
+  );
+}
+
+/** Settings → Updates: the Codex CLI. */
+function CodexUpdateRow() {
+  const u = useCodexUpdates();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [log, setLog] = useState<string[]>([]);
+  useEffect(() => hub.onSetupLog((l) => !l.startsWith('CODE:') && setLog((x) => [...x.slice(-200), l])), []);
+  if (!u || (!u.installed && !u.checkedAt)) return null;
+  if (!u.installed) return null;
+  const check = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await hub.codexUpdates(true);
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setBusy(false);
+  };
+  return (
+    <>
+      <h4 className="set-sub">Codex CLI</h4>
+      <Row
+        title={u.available ? `Codex ${u.latest} is available` : 'Codex is up to date'}
+        desc={`You have ${u.installed}.${u.checkedAt ? ` Checked ${dateLabel(u.checkedAt)}.` : ''}${u.how ? ` Updated with ${HOW[u.how]}, the way it was installed.` : ''} Codex instances need to be closed while it updates; continue them afterwards.`}
+      >
+        <button className="btn small ghost" disabled={busy || !!u.updating} onClick={() => void check()}>
+          {busy ? 'Checking…' : 'Check now'}
+        </button>
+        {u.available && <CodexUpdateButton u={u} onError={setError} />}
+      </Row>
+      {(error || u.error) && <div className="git-error">{error || u.error}</div>}
+      {log.length > 0 && <pre className="setup-log">{log.join('\n')}</pre>}
+    </>
+  );
+}
+
+/** A slim bar under the title bar when a newer Codex CLI is out. */
+export function CodexUpdateBanner({ onDetails }: { onDetails: () => void }) {
+  const u = useCodexUpdates();
+  const [hidden, setHidden] = useState('');
+  const [error, setError] = useState('');
+  if (!u?.available || hidden === u.latest) return null;
+  return (
+    <div className="update-bar" role="status">
+      <span>
+        Codex {u.latest} is available. You have {u.installed}.{error && <span className="err-text"> {error}</span>}
+      </span>
+      <button className="btn small ghost" onClick={onDetails}>
+        Details
+      </button>
+      <CodexUpdateButton u={u} onError={setError} />
+      <button className="icon-btn subtle" onClick={() => setHidden(u.latest ?? '')} aria-label="Not now" title="Not now">
+        <svg width="12" height="12" viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+      </button>
     </div>
   );
 }
