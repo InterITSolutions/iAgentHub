@@ -20,6 +20,10 @@ import type { UndoStore } from './undo';
 /** Claude's question whether it may work in a folder (its answer, what it shows in a short window), or that of older versions. */
 /** The question as a choice that Enter answers with Yes. */
 const TRUST_CHOICE = /Yes,?\s*I\s*trust\s*this\s*folder|Yes,?\s*proceed/i;
+/** How the question starts: the answer is given only when the whole question shows, the choice below it. */
+const TRUST_HEAD = /Quick\s*safety\s*check|Do\s*you\s*trust\s*the\s*files\s*in\s*this\s*folder/i;
+/** Claude asks right when it starts; later output that only quotes the question is never answered. */
+const TRUST_AUTO_MS = 30_000;
 const TRUST_QUESTION = /Yes,?\s*I\s*trust\s*this\s*folder|To\s*trust\s*this\s*folder,?\s*first\s*make|Do\s*you\s*trust\s*the\s*files\s*in\s*this\s*folder|Quick\s*safety\s*check/i;
 
 const MAX_BUFFER = 768 * 1024;
@@ -42,6 +46,8 @@ interface Entry {
   trustWaiting?: boolean;
   /** iAgentHub answered the trust question of this run itself. */
   trustAnswered?: boolean;
+  /** When this run of the terminal started. */
+  spawnedAt?: number;
   usage?: UsageTracker;
   /** File content before Claude first changed it in this run (null: the file did not exist). */
   originals?: Map<string, string | null>;
@@ -591,6 +597,7 @@ export class SessionManager extends EventEmitter {
     e.sawHook = false;
     e.trustWaiting = false;
     e.trustAnswered = false;
+    e.spawnedAt = Date.now();
     e.draft = false;
     e.reported = false;
     e.agentEnded = false;
@@ -752,22 +759,53 @@ export class SessionManager extends EventEmitter {
     // Only the question itself: Claude also writes "if you trust this folder" in notes that ask nothing.
     if (!e.sawHook && !e.trustWaiting && !e.trustAnswered && (e.meta.status === 'starting' || e.meta.status === 'idle') && TRUST_QUESTION.test(stripAnsi(e.buffer.slice(-6000) + d))) {
       clearTimeout(e.startTimer);
-      // Answered with Yes (the choice it shows first), as the user set; not when the window is too short to show it.
-      if (this.claudeTrust() && TRUST_CHOICE.test(stripAnsi(e.buffer.slice(-6000) + d))) {
+      // Answered with Yes (the choice it shows first), as the user set: only the question Claude shows when it starts,
+      // whole (its first line, the choice below it) and in this run's output; not when the window is too short to show it.
+      const screen = stripAnsi(e.buffer.slice(-3000) + d);
+      const head = screen.search(TRUST_HEAD);
+      const choice = screen.search(TRUST_CHOICE);
+      if (this.claudeTrust() && Date.now() - (e.spawnedAt ?? 0) < TRUST_AUTO_MS && head >= 0 && choice > head) {
         e.trustAnswered = true;
-        const proc = e.proc;
-        setTimeout(() => {
-          if (e.proc !== proc || !proc) return;
-          proc.write('\r');
-          e.startTimer = setTimeout(() => {
-            if (e.proc === proc && e.meta.status === 'starting') this.setStatus(e, 'idle');
-          }, 6000);
-        }, 500);
+        this.answerTrust(e);
         return;
       }
       e.trustWaiting = true;
       this.setStatus(e, 'waiting', { waitingReason: 'Asks whether you trust this folder' });
     }
+  }
+
+  /**
+   * Chooses "Yes, I trust this folder" and confirms it. Which choice comes first differs between Claude Code versions
+   * (newer ones put "No, exit" first), so it moves down until the pointer is on Yes, looking at the screen each time.
+   * Enter is pressed only with Yes chosen; when that can not be seen, the question is left to the user.
+   */
+  private answerTrust(e: Entry) {
+    const proc = e.proc;
+    let moves = 0;
+    const chosen = () => {
+      const scr = stripAnsi(e.buffer.slice(-2500));
+      const i = scr.lastIndexOf('\u276f');
+      return i >= 0 ? scr.slice(i + 1, i + 40) : '';
+    };
+    const step = () => {
+      if (!proc || e.proc !== proc) return;
+      if (/^\s*(\d\.\s*)?Yes,?\s*(I\s*trust|proceed)/i.test(chosen())) {
+        proc.write('\r');
+        e.startTimer = setTimeout(() => {
+          if (e.proc === proc && e.meta.status === 'starting') this.setStatus(e, 'idle');
+        }, 6000);
+        return;
+      }
+      if (moves >= 3) {
+        e.trustWaiting = true;
+        this.setStatus(e, 'waiting', { waitingReason: 'Asks whether you trust this folder' });
+        return;
+      }
+      moves++;
+      proc.write('\x1b[B');
+      setTimeout(step, 400);
+    };
+    setTimeout(step, 500);
   }
 
   private flush(e: Entry) {

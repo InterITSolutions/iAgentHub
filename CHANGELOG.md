@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.5 (7 Dec 2026)
+
+- Trust folders without asking chooses "Yes, I trust this folder" itself. Newer Claude Code versions show "No, exit" first, and 1.6.4 confirmed that, so Claude closed at once. It now moves to Yes, checks on the screen that Yes is chosen and only then confirms; if it can not see that, it leaves the question to you
+- It answers only the question Claude shows when it starts, whole and within 30 seconds, never text that only quotes it
+- The Continue button at the bottom of a closed instance works again: the terminal lay over it and took the click
+
 ## 1.6.4 (4 Dec 2026)
 
 - The terminals run in a process of their own. When the Windows terminal layer fails, iAgentHub stays open: the instances show as ended and open again with a click. Before, iAgentHub closed

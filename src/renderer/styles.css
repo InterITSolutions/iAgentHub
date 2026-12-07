@@ -212,7 +212,8 @@ input, textarea { font: inherit; }
 .term-host .xterm-viewport { background-color: var(--ink-0) !important; }
 
 .ended-bar {
-  position: absolute; left: 16px; right: 16px; bottom: 14px;
+  /* Above the terminal's own layers (its link layer is a canvas over the text), below dialogs. */
+  position: absolute; left: 16px; right: 16px; bottom: 14px; z-index: 6;
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 10px 12px 10px 16px; border-radius: var(--radius-m);
   background: var(--ink-3); border: 1px solid var(--ink-4); box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);

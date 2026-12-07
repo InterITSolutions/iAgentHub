@@ -1,6 +1,15 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.5',
+    date: '7 Dec 2026',
+    items: [
+      'Trust folders without asking chooses "Yes, I trust this folder" itself. Newer Claude Code versions show "No, exit" first, and 1.6.4 confirmed that, so Claude closed at once. It now moves to Yes, checks on the screen that Yes is chosen and only then confirms; if it can not see that, it leaves the question to you',
+      'It answers only the question Claude shows when it starts, whole and within 30 seconds, never text that only quotes it',
+      'The Continue button at the bottom of a closed instance works again: the terminal lay over it and took the click',
+    ],
+  },
+  {
     version: '1.6.4',
     date: '4 Dec 2026',
     items: [
