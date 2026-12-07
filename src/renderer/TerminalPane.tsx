@@ -63,6 +63,8 @@ interface Props {
   /** Position inside the stage when several terminals are shown side by side. */
   box?: CSSProperties;
   fontSize?: number;
+  /** Drawn by the graphics card while shown (default on). */
+  gpu?: boolean;
   onSize: (cols: number, rows: number) => void;
   onFocus?: () => void;
   /** A path to an image, video or sound was clicked in the terminal. */
@@ -71,7 +73,7 @@ interface Props {
   onAttach?: (paths: string[]) => void;
 }
 
-export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, onSize, onFocus, onOpenPath, onAttach }: Props) {
+export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, gpu = true, onSize, onFocus, onOpenPath, onAttach }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<(() => void) | null>(null);
@@ -87,6 +89,8 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
   fontRef.current = fontSize;
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const gpuRef = useRef(gpu);
+  gpuRef.current = gpu;
   /** Turns drawing by the graphics card on or off for this terminal. */
   const glRef = useRef<((on: boolean) => void) | null>(null);
 
@@ -154,7 +158,7 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
         }
       };
       glRef.current = setGl;
-      setGl(visibleRef.current);
+      setGl(visibleRef.current && gpuRef.current);
 
       const doFit = () => {
         const el = hostRef.current;
@@ -310,13 +314,17 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
 
   // Shown: drawn by the graphics card. Hidden for a while: it gives that up (switching back and forth keeps it).
   useEffect(() => {
+    if (!gpu) {
+      glRef.current?.(false);
+      return;
+    }
     if (visible) {
       glRef.current?.(true);
       return;
     }
     const t = setTimeout(() => glRef.current?.(false), 8000);
     return () => clearTimeout(t);
-  }, [visible]);
+  }, [visible, gpu]);
 
   // Every pane refits when the layout changes.
   const boxKey = box ? JSON.stringify(box) : '';

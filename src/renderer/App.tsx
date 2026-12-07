@@ -648,7 +648,12 @@ export function App() {
   const [sessions, setSessions] = useState<HubSession[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   /** Terminals shown side by side (two or more), in order. */
-  const [view, setView] = useState<string[]>([]);
+  /**
+   * Side-by-side views: several can be kept. The one shown is the one with the selected terminal; picking a
+   * terminal that is in none shows it alone, and the views stay for when you pick one of theirs again.
+   */
+  const [views, setViews] = useState<string[][]>([]);
+  const selRef = useRef<string | null>(null);
   const [viewAllTick, setViewAllTick] = useState(0);
   const [gridMode, setGridMode] = useState<GridMode>(() => {
     try {
@@ -873,10 +878,32 @@ export function App() {
   const terminals = sessions.filter((s) => s.managed && s.ranThisRun);
   const isTerm = (s: HubSession | null | undefined) => !!s && s.managed && s.ranThisRun;
   // The grid shows while the selected instance is one of its terminals.
+  selRef.current = selectedId;
+  const view = useMemo(() => views.find((v) => !!selectedId && v.includes(selectedId)) ?? [], [views, selectedId]);
+  /** Changes the view that is shown (the one with the selected terminal); [] closes it. */
+  const setView = (u: string[] | ((v: string[]) => string[])) =>
+    setViews((vs) => {
+      const sel = selRef.current;
+      const i = vs.findIndex((v) => !!sel && v.includes(sel));
+      const next = (typeof u === 'function' ? u(i >= 0 ? vs[i] : []) : u).slice(0, MAX_PANES);
+      const rest = (i >= 0 ? vs.filter((_, k) => k !== i) : vs).map((v) => v.filter((x) => !next.includes(x))).filter((v) => v.length >= 2);
+      return next.length >= 2 ? [...rest, next] : rest;
+    });
+  /** Adds a new view next to the ones kept; a terminal is in one view at a time. */
+  const addView = (ids: string[]) =>
+    setViews((vs) => {
+      const next = ids.slice(0, MAX_PANES);
+      const rest = vs.map((v) => v.filter((x) => !next.includes(x))).filter((v) => v.length >= 2);
+      return next.length >= 2 ? [...rest, next] : rest;
+    });
   const panes = useMemo(() => view.map((id) => terminals.find((t) => t.id === id)).filter((t): t is HubSession => !!t), [view, terminals]);
   const gridOn = panes.length >= 2 && panes.some((p) => p.id === selectedId);
   const boxes = useMemo(() => gridBoxes(panes.length, gridMode), [panes.length, gridMode]);
-  const splitOptions = terminals.filter((t) => t.alive && t.id !== selectedId && !(gridOn && panes.some((p) => p.id === t.id)));
+  // Terminals that are in no other view come first, so a new view does not break up one that is kept.
+  const inView = (id: string) => views.some((v) => v.includes(id));
+  const splitOptions = terminals
+    .filter((t) => t.alive && t.id !== selectedId && !(gridOn && panes.some((p) => p.id === t.id)))
+    .sort((a, b) => Number(inView(a.id)) - Number(inView(b.id)));
   const addToView = (id: string) =>
     setView((v) => {
       const base = gridOn ? v.filter((x) => panes.some((p) => p.id === x)) : selectedId ? [selectedId] : [];
@@ -884,7 +911,7 @@ export function App() {
     });
   const showAll = () => {
     const ids = [selectedId, ...terminals.filter((t) => t.alive && t.id !== selectedId).map((t) => t.id)].filter((x): x is string => !!x);
-    setView(ids.slice(0, MAX_PANES));
+    addView(ids.slice(0, MAX_PANES));
   };
   useEffect(() => {
     if (viewAllTick) showAll();
@@ -929,13 +956,11 @@ export function App() {
 
   const select = useCallback(
     (id: string) => {
-      // While the grid is shown, a terminal picked from the list takes the place of the selected one.
-      const s = sessions.find((x) => x.id === id);
-      if (gridOn && s && s.managed && s.ranThisRun && !view.includes(id)) setView((v) => v.map((x) => (x === selectedId ? id : x)));
+      // A terminal in a side-by-side view shows that view; any other shows alone. The views stay as they are.
       setSelectedId(id);
       focusTerminalSoon();
     },
-    [gridOn, view, selectedId, sessions],
+    [],
   );
 
   const jumpToAttention = () => {
@@ -1426,7 +1451,7 @@ export function App() {
                       void hub
                         .chatJoin(selected.id, selected.agent === 'codex' ? 'claude' : 'codex', sizeRef.current)
                         .then((id) => {
-                          setView([selected.id, id]);
+                          addView([selected.id, id]);
                           setSelectedId(id);
                         })
                         .catch((e) => setToast(errorText(e)))
@@ -1442,7 +1467,7 @@ export function App() {
                   chat={c}
                   s={selected}
                   sessions={sessions}
-                  onSideBySide={(ids) => setView(ids.slice(0, MAX_PANES))}
+                  onSideBySide={(ids) => addView(ids)}
                   onSelect={(id) => setSelectedId(id)}
                   onError={setToast}
                 />
@@ -1511,6 +1536,7 @@ export function App() {
                   focused={s.id === selectedId}
                   box={i >= 0 ? boxes[i].term : undefined}
                   fontSize={fontSize}
+                  gpu={prefs?.terminalGpu !== false}
                   onFocus={() => gridOn && i >= 0 && s.id !== selectedId && setSelectedId(s.id)}
                   onOpenPath={(p) => void openFromTerminal(s, p)}
                   onAttach={(p) => showAttached(s.id, p)}
@@ -1649,7 +1675,7 @@ export function App() {
               }}
               onStarted={(ids) => {
                 setPlanTeam(null);
-                setView([t.managerId, ...ids].slice(0, MAX_PANES));
+                addView([t.managerId, ...ids]);
                 focusTerminalSoon();
               }}
             />
@@ -1676,7 +1702,6 @@ export function App() {
             const id = await hub.teamCreate({ ...o, ...sizeRef.current });
             setModal(null);
             setSelectedId(id);
-            setView([]);
             focusTerminalSoon();
           }}
           initialCwd={selected?.cwd}
@@ -1700,7 +1725,7 @@ export function App() {
             }
             setModal(null);
             setSelectedId(ids[0]);
-            setView(ids.length >= 2 ? ids.slice(0, MAX_PANES) : []);
+            if (ids.length >= 2) addView(ids);
             focusTerminalSoon();
           }}
         />

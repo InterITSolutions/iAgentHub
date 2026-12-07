@@ -344,6 +344,8 @@ export interface Prefs {
   claudeChrome?: boolean;
   /** iAgentHub answers Claude's "trust this folder" question with Yes (this computer only). */
   claudeTrust?: boolean;
+  /** Terminals you see are drawn by the graphics card (WebGL); off: the plain renderer only. Default on. */
+  terminalGpu?: boolean;
   /** Sidebar groups shown folded on this computer. */
   collapsedGroups?: string[];
 }
@@ -507,6 +509,8 @@ export interface AppInfo {
   version: string;
   lastCwd?: string;
   projectsRoot: string;
+  /** A real graphics card draws (not a remote desktop or the processor standing in for one). */
+  gpu: boolean;
 }
 
 /** A server stored in Remote Desktop Manager. Only names and addresses; never credentials. */

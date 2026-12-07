@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, ipcMain } from 'electron';
+import { app, ipcMain, type WebContents } from 'electron';
 
 /**
  * iAgentHub's own log, on this computer only (<user data>/logs/iagenthub.log, the one before it in iagenthub.1.log).
@@ -97,6 +97,14 @@ export function startLog(state: () => string) {
     return;
   }
   writeLog(`---- iAgentHub ${app.getVersion()} started (${process.platform} ${process.arch}, Electron ${process.versions.electron})`);
+  void app.whenReady().then(() => {
+    try {
+      const g = app.getGPUFeatureStatus();
+      writeLog(`Graphics: WebGL ${g.webgl}, WebGL2 ${g.webgl2}, drawing ${g.gpu_compositing}`);
+    } catch {
+      /* not known */
+    }
+  });
   for (const k of ['log', 'warn', 'error'] as const) {
     const orig = console[k].bind(console);
     console[k] = (...a: unknown[]) => {
@@ -140,6 +148,74 @@ export function startLog(state: () => string) {
       .join(', ');
     writeLog(`[freeze] iAgentHub (main) did not respond for ${late} ms. Last: ${before || 'nothing'}. ${extra()}`);
   }, 250).unref();
+}
+
+/** The window's debugger session: on from the start, so a pause reaches JavaScript that is stuck in a loop. */
+let watched: WebContents | undefined;
+let want: ((frames: string) => void) | undefined;
+type Frame = { functionName?: string; url?: string; location?: { lineNumber: number; columnNumber: number } };
+
+/**
+ * Keeps a quiet debugger session on the window. It never stops the window by itself: any pause it did not ask
+ * for (a `debugger` statement) goes on at once.
+ */
+export function watchWindow(wc: WebContents) {
+  const dbg = wc.debugger;
+  try {
+    if (!dbg.isAttached()) dbg.attach('1.3');
+  } catch {
+    return;
+  }
+  watched = wc;
+  dbg.on('detach', () => {
+    if (watched === wc) watched = undefined;
+  });
+  dbg.on('message', (_e, method: string, params: { callFrames?: Frame[] }) => {
+    if (method !== 'Debugger.paused') return;
+    const frames = (params.callFrames ?? []).slice(0, 14).map((f) => {
+      const file = String(f.url ?? '').split(/[\/]/).pop() || '?';
+      return `${f.functionName || '(anonymous)'} ${file}:${(f.location?.lineNumber ?? 0) + 1}:${(f.location?.columnNumber ?? 0) + 1}`;
+    });
+    const w = want;
+    want = undefined;
+    void dbg.sendCommand('Debugger.resume').catch(() => undefined);
+    w?.(frames.join(' <- ') || '(no calls)');
+  });
+  void dbg.sendCommand('Debugger.enable').catch(() => undefined);
+}
+
+/**
+ * What the window's JavaScript is doing right now, taken like a debugger does: pause, read the calls, go on.
+ * When nothing pauses, the window waits outside JavaScript (often on the graphics card). Names and places only.
+ */
+export async function windowStack(wc: WebContents): Promise<string> {
+  if (watched !== wc || !wc.debugger.isAttached()) return 'not taken: no debugger session on the window';
+  const got = new Promise<string>((resolve) => {
+    want = resolve;
+    setTimeout(() => {
+      if (want === resolve) want = undefined;
+      resolve('');
+    }, 6000);
+  });
+  void wc.debugger.sendCommand('Debugger.pause').catch(() => undefined);
+  const stack = await got;
+  if (stack) return stack;
+  // Not reached: make sure a late pause does not stop the window afterwards.
+  void wc.debugger.sendCommand('Debugger.resume').catch(() => undefined);
+  return 'no JavaScript ran: the window waits outside JavaScript (often on the graphics card)';
+}
+
+/**
+ * Whether a real graphics card draws: on a remote desktop or a computer without one, WebGL is done by the processor,
+ * which is slow and can hold up the window.
+ */
+export function gpuHardware(): boolean {
+  try {
+    const g = app.getGPUFeatureStatus();
+    return String(g.webgl).startsWith('enabled') && String(g.gpu_compositing).startsWith('enabled');
+  } catch {
+    return false;
+  }
 }
 
 /** A freeze or failure the window noticed itself. */

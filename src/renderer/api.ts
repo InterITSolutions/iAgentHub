@@ -22,13 +22,16 @@ hub.onData((c) => {
 // The window checks itself four times a second; when it was blocked for a second or more, iAgentHub's log notes it.
 {
   let last = performance.now();
+  // A hidden or covered window gets its timers slowed to once a minute on purpose: that is not a freeze.
+  let shownAgain = 0;
+  document.addEventListener('visibilitychange', () => (shownAgain = performance.now()));
   setInterval(() => {
     const now = performance.now();
     const late = Math.round(now - last - 250);
     last = now;
     const bytes = dataBytes;
     dataBytes = 0;
-    if (late < 1000) return;
+    if (late < 1000 || document.hidden || now - shownAgain < late + 500) return;
     const terms = document.querySelectorAll('.term-host').length;
     const shown = document.querySelectorAll('.term-host.is-visible').length;
     const gl = document.querySelectorAll('.term-host canvas').length;

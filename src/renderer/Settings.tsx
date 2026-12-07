@@ -347,6 +347,10 @@ function StatusSection({ hooks, onHooks }: { hooks: HooksState | null; onHooks: 
 
 function TerminalSection({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Prefs>) => void }) {
   const size = prefs.fontSize ?? 13;
+  const [hw, setHw] = useState<boolean | null>(null);
+  useEffect(() => {
+    void hub.info().then((i) => setHw(i.gpu));
+  }, []);
   const mode = prefs.restoreMode ?? 'ask';
   return (
     <>
@@ -360,6 +364,16 @@ function TerminalSection({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partia
             +
           </button>
         </div>
+      </Row>
+      <Row
+        title="Draw with the graphics card"
+        desc={
+          hw === false
+            ? 'No graphics card draws on this computer (for example over Remote Desktop): the processor stands in for it. That is still quicker than the plain way for busy agents, but if the window freezes, turn this off and see whether it stops.'
+            : 'Terminals you see are drawn by the graphics card, which keeps busy agents smooth. Turn it off if the window freezes or terminals show wrong; they are then drawn the plain way.'
+        }
+      >
+        <Toggle checked={prefs.terminalGpu !== false} onChange={(v) => onPrefs({ terminalGpu: v })} label="Draw with the graphics card" />
       </Row>
       <Row title="Notifications" desc="A system notification when an instance needs you, finishes or stops, while you are looking at something else.">
         <Toggle checked={prefs.notifications !== false} onChange={(v) => onPrefs({ notifications: v })} label="Notifications" />

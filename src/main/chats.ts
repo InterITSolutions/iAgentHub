@@ -111,6 +111,7 @@ type Sessions = {
   create(o: CreateOptions): string;
   list(): HubSession[];
   restart(id: string, cols: number, rows: number): void;
+  setGroup?(ids: string[], group: string): unknown;
 };
 
 export type ChatDeps = {
@@ -224,6 +225,8 @@ export class ChatManager extends EventEmitter {
       cols: Math.floor(size?.cols) || 140,
       rows: Math.floor(size?.rows) || 38,
     });
+    // In the same group as the one it joins, so it shows there at once.
+    if (s.group) this.d.sessions.setGroup?.([nid], s.group);
     c.members.push(nid);
     c.seen[nid] = c.turns.length;
     c.brief = [...(c.brief ?? []).filter((x) => x !== nid), nid];

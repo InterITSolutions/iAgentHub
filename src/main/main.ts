@@ -47,7 +47,7 @@ import { PrefsStore } from './prefs';
 import { listProjects } from './projects';
 import { SessionManager } from './sessions';
 import { onHostGone, recentOutput } from './ptyclient';
-import { logDir, startLog, windowReport } from './applog';
+import { gpuHardware, logDir, startLog, watchWindow, windowReport, windowStack } from './applog';
 import { StorageManager } from './storage';
 import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, searchTranscripts } from './transcripts';
 import { CLAUDE_DIR, PROJECTS_DIR } from './paths';
@@ -134,7 +134,7 @@ const LOCAL_PREFS = new Set(['accessAgents']);
 function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Prefs> {
   const c: Record<string, unknown> = {};
   for (const k of allowed) if (k in patch) c[k] = patch[k];
-  for (const k of ['notifications', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
+  for (const k of ['notifications', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust', 'terminalGpu']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
   if ('projectsRoot' in c && c.projectsRoot !== undefined && typeof c.projectsRoot !== 'string') delete c.projectsRoot;
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
   if ('defaultAgent' in c) c.defaultAgent = c.defaultAgent === 'codex' ? 'codex' : 'claude';
@@ -694,15 +694,42 @@ function createWindow() {
     }, 400);
   });
   win.on('focus', () => win?.flashFrame(false));
+  // A hang of the window is noted once, with what it is stuck in; Windows' own notice and iAgentHub's check both lead here.
   let hungAt = 0;
-  win.on('unresponsive', () => {
+  const hung = (why: string) => {
+    if (hungAt || !win || win.isDestroyed()) return;
     hungAt = Date.now();
-    windowReport('freeze', 'The window stopped responding.');
-  });
-  win.on('responsive', () => {
-    if (hungAt) windowReport('freeze', `The window responds again after ${Math.round((Date.now() - hungAt) / 1000)} s.`);
+    windowReport('freeze', `The window stopped responding (${why}).`);
+    void windowStack(win.webContents).then((s) => windowReport('freeze', `The window is busy in: ${s}`));
+  };
+  const answers = () => {
+    if (!hungAt) return;
+    windowReport('freeze', `The window responds again after ${Math.round((Date.now() - hungAt) / 1000)} s.`);
     hungAt = 0;
-  });
+  };
+  watchWindow(win.webContents);
+  win.on('unresponsive', () => hung('Windows noticed'));
+  win.on('responsive', answers);
+  // Every 5 s the window is asked for an answer; none in 10 s is a hang, whether the user clicks or not.
+  {
+    const w = win;
+    let waiting = false;
+    const timer = setInterval(() => {
+      if (w.isDestroyed()) return clearInterval(timer);
+      if (waiting) return;
+      waiting = true;
+      const late = setTimeout(() => hung('no answer for 10 s'), 10_000);
+      w.webContents
+        .executeJavaScript('1', false)
+        .catch(() => undefined)
+        .finally(() => {
+          clearTimeout(late);
+          waiting = false;
+          answers();
+        });
+    }, 5000);
+    timer.unref();
+  }
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
@@ -888,10 +915,11 @@ function registerIpc() {
     version: app.getVersion(),
     lastCwd: prefs.data.lastCwd,
     projectsRoot: fullPrefs().projectsRoot,
+    gpu: gpuHardware(),
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'terminalGpu'];
     prefs.set(cleanPrefs(patch ?? {}, allowed));
     const p = fullPrefs();
     send('hub:prefs', p);

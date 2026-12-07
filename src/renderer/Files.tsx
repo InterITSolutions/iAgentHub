@@ -195,7 +195,9 @@ export function FilesPanel({ s, folder, openPath, onOpen, onClose }: { s: HubSes
           {git && !git.available && <p className="files-empty">Git is not installed. Settings → Setup installs it.</p>}
           {git?.notProject && (
             <p className="files-empty">
-              This instance runs in {git.notProject}, not in a project folder, so Git changes are not shown. The list above shows only the files this conversation changed.
+              This instance runs in {git.notProject}, not in a project folder, so the Git of your projects is not shown here, even when the agent works on them. Start
+              the instance in the project&apos;s folder (Projects on the left, or New instance) to see its Git. The list above shows only the files this conversation
+              changed.
             </p>
           )}
           {git && git.available && !git.isRepo && !git.notProject && (

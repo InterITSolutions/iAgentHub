@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.6 (7 Dec 2026)
+
+- Side by side: several views are kept. Picking a chat that is in none shows it alone, as without side by side; picking one that is in a view shows that view again. Before, the chat you picked replaced one of the panes
+- Talk with Codex too (or Claude): the new instance goes into the same group as the chat it joins, so it shows there at once
+- When the window stops responding, the log says what it is stuck in. iAgentHub asks the window for an answer every 5 seconds, so a hang is noted whether you click or not, and noted again when it answers. The log also notes whether a real graphics card draws
+- Settings → Terminal → Draw with the graphics card: off draws terminals the plain way. Over Remote Desktop or without a graphics card the processor stands in for it; if the window freezes there, try it off
+- A window that is hidden or covered is no longer noted as frozen: its timers are slowed down on purpose
+- Files: an instance started in your user folder says how to see your project's Git: start it in the project's folder
+
 ## 1.6.5 (7 Dec 2026)
 
 - Trust folders without asking chooses "Yes, I trust this folder" itself. Newer Claude Code versions show "No, exit" first, and 1.6.4 confirmed that, so Claude closed at once. It now moves to Yes, checks on the screen that Yes is chosen and only then confirms; if it can not see that, it leaves the question to you
