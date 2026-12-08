@@ -1,10 +1,10 @@
-import { useEffect, useRef, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebglAddon } from '@xterm/addon-webgl';
-import { hub, isMac, subscribeTerminal } from './api';
+import { hub, isMac, isPageShown, onPageShown, subscribeTerminal } from './api';
 import { mediaLinksOnRow } from './termLinks';
 
 /** A mouse report in SGR form (agents that track the mouse, like Codex, turn it on). */
@@ -158,7 +158,7 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
         }
       };
       glRef.current = setGl;
-      setGl(visibleRef.current && gpuRef.current);
+      setGl(visibleRef.current && gpuRef.current && isPageShown());
 
       const doFit = () => {
         const el = hostRef.current;
@@ -312,9 +312,12 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
     fitRef.current?.();
   }, [fontSize]);
 
+  // The whole window hidden (minimised, Remote Desktop disconnected): no graphics card until it is back and settled.
+  const [pageOn, setPageOn] = useState(isPageShown);
+  useEffect(() => onPageShown(setPageOn), []);
   // Shown: drawn by the graphics card. Hidden for a while: it gives that up (switching back and forth keeps it).
   useEffect(() => {
-    if (!gpu) {
+    if (!gpu || !pageOn) {
       glRef.current?.(false);
       return;
     }
@@ -324,7 +327,7 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
     }
     const t = setTimeout(() => glRef.current?.(false), 8000);
     return () => clearTimeout(t);
-  }, [visible, gpu]);
+  }, [visible, gpu, pageOn]);
 
   // Every pane refits when the layout changes.
   const boxKey = box ? JSON.stringify(box) : '';

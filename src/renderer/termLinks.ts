@@ -34,13 +34,19 @@ interface Logical {
   text: string;
 }
 
-/** The soft-wrapped line that row `r` (0-based) belongs to. */
+/**
+ * Rows looked at above and below the mouse. A pasted conversation can be one line over hundreds of rows; reading
+ * all of it on every mouse move held the window up for a minute. A path longer than this is not looked for.
+ */
+const NEAR = 6;
+
+/** The soft-wrapped line that row `r` (0-based) belongs to (at most NEAR rows either side of it). */
 function logicalAt(row: (r: number) => Row | undefined, cols: number, r: number): Logical | null {
   if (!row(r)) return null;
   let first = r;
-  while (first > 0 && row(first)?.wrapped) first--;
+  while (first > 0 && r - first < NEAR && row(first)?.wrapped) first--;
   let last = r;
-  while (row(last + 1)?.wrapped) last++;
+  while (last - r < NEAR && row(last + 1)?.wrapped) last++;
   let text = '';
   for (let k = first; k <= last; k++) {
     const t = row(k)?.text ?? '';
@@ -68,9 +74,12 @@ function continues(upper: string, lower: string) {
 /**
  * Media links that touch row `y` (1-based), also for paths an agent broke over two or three lines.
  */
+const HAS_MEDIA = new RegExp(String.raw`\.(?:${MEDIA_EXT})(?!\w)`, 'i');
+
 export function mediaLinksOnRow(row: (r: number) => Row | undefined, cols: number, y: number): RowLink[] {
   const here = logicalAt(row, cols, y - 1);
   if (!here) return [];
+
   const lines: Logical[] = [here];
   // Up to two lines above and below that the path may continue from or into.
   for (let i = 0; i < 2; i++) {
@@ -103,6 +112,8 @@ export function mediaLinksOnRow(row: (r: number) => Row | undefined, cols: numbe
   });
 
   const out: RowLink[] = [];
+  // No media file name near the mouse (the usual case): nothing to look for.
+  if (!HAS_MEDIA.test(text)) return out;
   for (const m of findMediaPaths(text)) {
     const on = cells.slice(m.start, m.start + m.text.length).filter((c) => c.y === y);
     if (!on.length) continue;

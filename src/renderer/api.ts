@@ -40,6 +40,33 @@ hub.onData((c) => {
 }
 hub.onReset((id) => resetHandlers.get(id)?.());
 
+/**
+ * Whether the window is on screen, settled: false at once when it is hidden (minimised, or Remote Desktop
+ * disconnected), true again 3 s after it shows. Terminals give up the graphics card while it is false: on a
+ * Remote Desktop reconnect Windows rebuilds the screen, and drawing layers kept through that held the window up.
+ */
+let pageShown = !document.hidden;
+const pageListeners = new Set<(on: boolean) => void>();
+{
+  let t: ReturnType<typeof setTimeout> | undefined;
+  const set = (on: boolean) => {
+    if (pageShown === on) return;
+    pageShown = on;
+    hub.logReport('screen', on ? 'The window is shown again; terminals draw with the graphics card again.' : 'The window is hidden; terminals give up the graphics card until it shows again.');
+    for (const f of pageListeners) f(on);
+  };
+  document.addEventListener('visibilitychange', () => {
+    clearTimeout(t);
+    if (document.hidden) set(false);
+    else t = setTimeout(() => set(!document.hidden), 3000);
+  });
+}
+export function onPageShown(f: (on: boolean) => void): () => void {
+  pageListeners.add(f);
+  return () => pageListeners.delete(f);
+}
+export const isPageShown = () => pageShown;
+
 export function subscribeTerminal(id: string, onData: DataHandler, onReset: () => void): () => void {
   dataHandlers.set(id, onData);
   resetHandlers.set(id, onReset);

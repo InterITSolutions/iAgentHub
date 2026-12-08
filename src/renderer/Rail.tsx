@@ -58,7 +58,7 @@ const I = {
   ),
 };
 
-function Icon({ name }: { name: keyof typeof I }) {
+export function Icon({ name }: { name: keyof typeof I }) {
   return (
     <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {I[name]}

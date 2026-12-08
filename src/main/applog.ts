@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, ipcMain, type WebContents } from 'electron';
+import { Worker } from 'node:worker_threads';
+import { app, ipcMain, powerMonitor, type WebContents } from 'electron';
 
 /**
  * iAgentHub's own log, on this computer only (<user data>/logs/iagenthub.log, the one before it in iagenthub.1.log).
@@ -104,6 +105,15 @@ export function startLog(state: () => string) {
     } catch {
       /* not known */
     }
+    // Locking and unlocking (also what a Remote Desktop disconnect and reconnect do), so a freeze right after shows why.
+    try {
+      powerMonitor.on('lock-screen', () => writeLog('[screen] The screen was locked or Remote Desktop disconnected.'));
+      powerMonitor.on('unlock-screen', () => writeLog('[screen] The screen was unlocked or Remote Desktop reconnected.'));
+      powerMonitor.on('suspend', () => writeLog('[screen] The computer went to sleep.'));
+      powerMonitor.on('resume', () => writeLog('[screen] The computer woke up.'));
+    } catch {
+      /* not available */
+    }
   });
   for (const k of ['log', 'warn', 'error'] as const) {
     const orig = console[k].bind(console);
@@ -148,6 +158,60 @@ export function startLog(state: () => string) {
       .join(', ');
     writeLog(`[freeze] iAgentHub (main) did not respond for ${late} ms. Last: ${before || 'nothing'}. ${extra()}`);
   }, 250).unref();
+  watchMain();
+
+  // Development aid (IAGENTHUB_TEST_BLOCK_MAIN=ms): blocks the main process once, to see the hang noted.
+  const block = Number(process.env.IAGENTHUB_TEST_BLOCK_MAIN);
+  if (block > 0)
+    setTimeout(function blockMainForTest() {
+      const t = Date.now();
+      while (Date.now() - t < block) {
+        /* busy */
+      }
+    }, 8000);
+}
+
+/**
+ * A helper thread watches the main process. Blocked for 1.5 s or more, the helper pauses it like a debugger does,
+ * reads which calls it is in (names and places only), and lets it go on at once. The lines are written when the
+ * main process can again. Waiting on a file or the system is not JavaScript: then the calls show where it was after.
+ */
+function watchMain() {
+  const beat = new Float64Array(new SharedArrayBuffer(8));
+  beat[0] = Date.now();
+  setInterval(() => (beat[0] = Date.now()), 250).unref();
+  const code = `
+const { workerData, parentPort } = require('node:worker_threads');
+const inspector = require('node:inspector');
+const beat = new Float64Array(workerData);
+const s = new inspector.Session();
+s.connectToMainThread();
+let asked = false;
+let at = 0;
+s.on('Debugger.paused', (m) => {
+  const frames = (m.params.callFrames || []).slice(0, 14).map((f) => (f.functionName || '(anonymous)') + ' ' + (String(f.url || '').split(/[\\/]/).pop() || '?') + ':' + (f.location.lineNumber + 1) + ':' + (f.location.columnNumber + 1));
+  s.post('Debugger.resume', () => s.post('Debugger.disable'));
+  parentPort.postMessage({ after: Date.now() - at, frames: frames.join(' <- ') });
+});
+setInterval(() => {
+  const late = Date.now() - beat[0];
+  if (late > 1500 && !asked) {
+    asked = true;
+    at = Date.now();
+    s.post('Debugger.enable', () => s.post('Debugger.pause'));
+  } else if (late < 600) asked = false;
+}, 250);
+`;
+  try {
+    const w = new Worker(code, { eval: true, workerData: beat.buffer });
+    w.unref();
+    w.on('message', (m: { after: number; frames: string }) =>
+      writeLog(`[freeze] iAgentHub (main) was busy in: ${m.frames || '(no calls)'}${m.after > 1500 ? ' (taken after it waited outside JavaScript, on a file or the system)' : ''}`),
+    );
+    w.on('error', (e) => writeLog(`[warn] main watch: ${String(e)}`));
+  } catch (e) {
+    writeLog(`[warn] main watch not started: ${String(e)}`);
+  }
 }
 
 /** The window's debugger session: on from the start, so a pause reaches JavaScript that is stuck in a loop. */

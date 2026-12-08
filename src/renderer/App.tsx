@@ -23,7 +23,7 @@ import { focusTerminalSoon, TerminalPane } from './TerminalPane';
 import { ConfirmButton } from './ui';
 import { AgentBadge } from './Agents';
 import { CellHead, GridBar, gridBoxes, MAX_PANES, TeamModal, ViewMenu, type GridMode } from './Grid';
-import { GroupsPanel, ProjectsPanel, Rail, restoreSideWidth, SIDE_VIEWS, SideResizer, TeamsPanel, type SideView } from './Rail';
+import { GroupsPanel, Icon, ProjectsPanel, Rail, restoreSideWidth, SIDE_VIEWS, SideResizer, TeamsPanel, type SideView } from './Rail';
 
 restoreSideWidth();
 import { displayName, firstLine, folderName, modelName, projectOf, statusLabel, statusLine, timeAgo } from './util';
@@ -1173,6 +1173,9 @@ export function App() {
         </div>
         <div className="drag-space" />
         <UsageMeter />
+        <button className="tb-btn tb-icon" onClick={() => setModal('settings')} title={`Settings (${MOD}+,)`} aria-label="Settings">
+          <Icon name="settings" />
+        </button>
         <button className="tb-btn primary" onClick={() => openNew()} title={`${MOD}+Shift+N`}>
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
           New instance

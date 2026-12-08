@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.6.8 (8 Dec 2026)
+
+- Fixes the window freezing for up to a minute after Claude joined a Codex chat (or the other way round). The newcomer is told the conversation so far, which shows as one line over hundreds of rows; moving the mouse over it searched the whole line for image and video paths again on every move. Now only the rows near the mouse are looked at
+- When iAgentHub itself (not the window) stops responding, the log says what it was busy in
+
+## 1.6.7 (8 Dec 2026)
+
+- Fixes the window freezing after a Remote Desktop reconnect. While the window is hidden (minimised, or Remote Desktop disconnected) terminals give up the graphics card, and take it back 3 seconds after the window shows again. Before, Windows rebuilt the screen on reconnect with the drawing layers still in place, which held the window up for up to a minute
+- Settings button at the top right, next to New instance (the one at the bottom left stays)
+- The log notes when the screen is locked or unlocked, Remote Desktop disconnects or reconnects, and the computer sleeps or wakes
+
 ## 1.6.6 (7 Dec 2026)
 
 - Side by side: several views are kept. Picking a chat that is in none shows it alone, as without side by side; picking one that is in a view shows that view again. Before, the chat you picked replaced one of the panes
