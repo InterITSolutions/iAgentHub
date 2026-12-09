@@ -286,7 +286,7 @@ export function TeamModal({
     if (managed) {
       if (busy || !cwd.trim()) return;
       if (!name.trim()) return setError('Give the team a name.');
-      if (git && !git.isRepo) return setError('A team with a manager needs Git in this project, so each one works on its own branch. Turn on Git in New instance, or pick another project.');
+      if (git && (!git.isRepo || !git.commits.length)) return setError('A team with a manager needs Git in this project, so each one works on its own branch. Turn on Git above, or pick another project.');
       setBusy(true);
       setError('');
       try {
@@ -303,8 +303,8 @@ export function TeamModal({
       setError('Codex is not installed yet. Install it in Settings → Claude and Codex, or pick Claude for those tasks.');
       return;
     }
-    if (compare && !git?.isRepo) {
-      setError('Comparing needs Git in this project, so each one works on its own copy and you keep the better one. Turn on Git in New instance, or pick another project.');
+    if (compare && (!git?.isRepo || !git.commits.length)) {
+      setError('Comparing needs Git in this project, so each one works on its own copy and you keep the better one. Turn on Git above, or pick another project.');
       return;
     }
     setBusy(true);
@@ -440,7 +440,7 @@ export function TeamModal({
               />
               <small className="muted">The manager talks it through with you first. Nothing else starts until you accept its plan.</small>
             </label>
-            {git && !git.isRepo && <div className="warn">A team with a manager needs Git in this project, so each one works on its own branch. Pick a project with Git, or turn Git on in New instance.</div>}
+            {git && <GitStart git={git} cwd={cwd.trim()} why="A team with a manager needs Git in this project, so each one works on its own branch." onDone={(st) => { setGit(st); setError(''); }} />}
           </>
         )}
         {mode === 'tasks' && (
@@ -495,7 +495,7 @@ export function TeamModal({
           </label>
         </div>
         )}
-        {compare && git && !git.isRepo && <div className="warn">Comparing needs Git in this project, so each one gets its own copy. Pick a project with Git, or turn Git on in New instance.</div>}
+        {compare && git && <GitStart git={git} cwd={cwd.trim()} why="Comparing needs Git in this project, so each one gets its own copy." onDone={(st) => { setGit(st); setError(''); }} />}
         <label className="field">
           <span>Team name</span>
           <input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} placeholder={managed ? 'E.g. Shop payments. The instances are named after it.' : `Optional. E.g. "${folderName(cwd || 'Login')}" names them ${folderName(cwd || 'Login')} 1, ${folderName(cwd || 'Login')} 2…; empty names each one after its task`} />
@@ -514,5 +514,59 @@ export function TeamModal({
         </div>
       </form>
     </Modal>
+  );
+}
+
+/**
+ * Turns Git on for a team's project, or makes its first commit, right in the dialog. Asks whether the first commit
+ * takes the files the folder has now or nothing.
+ */
+function GitStart({ git, cwd, why, onDone }: { git: GitState; cwd: string; why: string; onDone: (st: GitState) => void }) {
+  const [first, setFirst] = useState<'all' | 'empty'>('all');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  useEffect(() => setErr(''), [cwd]);
+  const noRepo = !git.isRepo;
+  if (!git.available || git.notProject || (!noRepo && git.commits.length)) {
+    if (git.notProject) return <div className="warn">{why} This is {git.notProject}, not a project folder; pick a project.</div>;
+    if (!git.available) return <div className="warn">{why} {git.error ?? 'Git is not installed on this computer.'}</div>;
+    return null;
+  }
+  const go = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      onDone(await hub.gitInit(cwd, first));
+    } catch (e) {
+      setErr(errorText(e));
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="warn git-start">
+      <div>{noRepo ? `${why} This project does not have Git yet.` : `${why} This project has Git, but no commit yet to branch from.`}</div>
+      <div className="sig-modes">
+        <label className={first === 'all' ? 'on' : ''}>
+          <input type="radio" checked={first === 'all'} onChange={() => setFirst('all')} />
+          <span>
+            <b>Commit what is in the folder now</b>
+            <small>The files the project has now go into the first commit, so the team starts from them. What .gitignore leaves out (node_modules, .env and the like) stays out.</small>
+          </span>
+        </label>
+        <label className={first === 'empty' ? 'on' : ''}>
+          <input type="radio" checked={first === 'empty'} onChange={() => setFirst('empty')} />
+          <span>
+            <b>Start empty</b>
+            <small>The first commit has nothing in it. The files stay in the folder as they are, outside Git, and the team starts from an empty project.</small>
+          </span>
+        </label>
+      </div>
+      <div className="git-start-row">
+        <button type="button" className="btn small primary" disabled={busy || !cwd} onClick={() => void go()}>
+          {busy ? 'Turning on…' : noRepo ? 'Turn on Git' : 'Make the first commit'}
+        </button>
+        {err && <span className="form-error">{err}</span>}
+      </div>
+    </div>
   );
 }

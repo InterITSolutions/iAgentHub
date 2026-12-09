@@ -160,20 +160,36 @@ coverage/
 .claude/worktrees/
 `;
 
-/** Turns a folder into a git repository. An existing .gitignore is left alone. */
-export async function gitInit(cwd: string): Promise<GitState> {
+/**
+ * Turns a folder into a git repository. An existing .gitignore is left alone.
+ * `first` also makes the first commit, when there is none yet: 'all' with what is in the folder now (what .gitignore
+ * leaves out stays out), 'empty' with nothing in it (the files stay as they are, not in Git).
+ */
+export async function gitInit(cwd: string, first?: 'all' | 'empty'): Promise<GitState> {
   if (!(await hasGit())) throw new Error('Git is not installed on this computer.');
   const bad = notAProject(cwd);
   if (bad) throw new Error(`This is ${bad}, not a project folder. Turn on Git inside a project folder instead.`);
   const st = await gitState(cwd);
-  if (st.isRepo) return st;
-  try {
-    await git(cwd, ['init', '-b', 'main']);
-  } catch {
-    await git(cwd, ['init']);
+  if (!st.isRepo) {
+    try {
+      await git(cwd, ['init', '-b', 'main']);
+    } catch {
+      await git(cwd, ['init']);
+    }
+    const ignore = path.join(cwd, '.gitignore');
+    if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, DEFAULT_IGNORE, 'utf8');
+  } else if (!first) return st;
+  if (first && !(await optional(cwd, ['rev-parse', '--verify', '-q', 'HEAD']))) {
+    // Without a name and email set for Git, the first commit carries iAgentHub's, in this commit only.
+    const named = (await optional(cwd, ['config', 'user.name'])) && (await optional(cwd, ['config', 'user.email']));
+    const who = named ? [] : ['-c', 'user.name=iAgentHub', '-c', 'user.email=iagenthub@localhost'];
+    if (first === 'all') {
+      await git(cwd, ['add', '-A'], 300_000);
+      await git(cwd, [...who, 'commit', '--allow-empty', '-q', '-m', 'First commit'], 300_000);
+    } else {
+      await git(cwd, [...who, 'commit', '--allow-empty', '-q', '-m', 'First commit (empty)']);
+    }
   }
-  const ignore = path.join(cwd, '.gitignore');
-  if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, DEFAULT_IGNORE, 'utf8');
   return gitState(cwd);
 }
 

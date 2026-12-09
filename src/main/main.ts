@@ -945,7 +945,7 @@ function registerIpc() {
   });
   ipcMain.handle('hub:projects', () => listProjects(fullPrefs().projectsRoot!));
   ipcMain.handle('hub:git', (_e, cwd: string) => gitState(String(cwd)));
-  ipcMain.handle('hub:gitInit', (_e, cwd: string) => gitInit(String(cwd)));
+  ipcMain.handle('hub:gitInit', (_e, cwd: string, first?: string) => gitInit(String(cwd), first === 'all' || first === 'empty' ? first : undefined));
   ipcMain.handle('hub:gitCommit', (_e, cwd: string, message: string, files?: string[], identity?: { name: string; email: string }) =>
     gitCommit(String(cwd), String(message ?? ''), Array.isArray(files) ? files.map(String) : undefined, identity),
   );

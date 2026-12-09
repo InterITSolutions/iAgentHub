@@ -1,6 +1,21 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.10',
+    date: '9 Dec 2026',
+    items: [
+      'Start a team: when the project has no Git (or no commit yet), turn it on right in the dialog. You choose whether the first commit takes the files the folder has now (what .gitignore leaves out stays out) or starts empty',
+    ],
+  },
+  {
+    version: '1.6.9',
+    date: '8 Dec 2026',
+    items: [
+      'Fixes a new instance starting without its task. When Claude first asks whether to trust the folder, it can drop the task it was started with; iAgentHub now types the task in once Claude is ready, unless Claude already got it',
+      'After you answer the folder question yourself, the instance no longer stays marked as waiting on it',
+    ],
+  },
+  {
     version: '1.6.8',
     date: '8 Dec 2026',
     items: [

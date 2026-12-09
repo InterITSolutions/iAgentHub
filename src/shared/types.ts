@@ -821,7 +821,8 @@ export interface HubApi {
   backupNow(): Promise<StorageState>;
   projects(): Promise<ProjectInfo[]>;
   git(cwd: string): Promise<GitState>;
-  gitInit(cwd: string): Promise<GitState>;
+  /** `first` also makes the first commit: with the folder's files ('all') or with nothing ('empty'). */
+  gitInit(cwd: string, first?: 'all' | 'empty'): Promise<GitState>;
   gitCommit(cwd: string, message: string, files?: string[], identity?: { name: string; email: string }): Promise<GitState>;
   gitPush(cwd: string): Promise<GitState>;
   gitDiff(cwd: string, file: string, code: string): Promise<string>;

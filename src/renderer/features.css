@@ -336,3 +336,7 @@ button.side-card-main:hover { background: var(--ink-2); }
 .side-resizer:hover::after, .side-resizer.drag::after, .side-resizer:focus-visible::after { background: var(--focus); width: 2px; left: 1.5px; }
 .side-resizer:focus-visible { outline: none; }
 .side-resizer-shield { position: fixed; inset: 0; cursor: col-resize; z-index: 999; }
+.warn.git-start { display: flex; flex-direction: column; gap: 10px; }
+.git-start .sig-modes label { background: var(--ink-1, var(--ink-2)); }
+.git-start-row { display: flex; align-items: center; gap: 10px; }
+.git-start-row .form-error { margin: 0; }

@@ -44,7 +44,7 @@ interface Entry {
   /** A hook arrived since the process started. */
   sawHook?: boolean;
   trustWaiting?: boolean;
-  /** iAgentHub answered the trust question of this run itself. */
+  /** The trust question of this run was answered, by iAgentHub or by the user. */
   trustAnswered?: boolean;
   /** When this run of the terminal started. */
   spawnedAt?: number;
@@ -66,6 +66,8 @@ interface Entry {
   codexMute?: number;
   /** The user typed something that was not sent yet. */
   draft?: boolean;
+  /** The first task this run was started with, until Claude reports it got it. */
+  startPrompt?: string;
   /** Context window Claude Code reported. */
   window?: number;
   /** The agent has ended and left a shell in its terminal. */
@@ -599,6 +601,7 @@ export class SessionManager extends EventEmitter {
     e.trustAnswered = false;
     e.spawnedAt = Date.now();
     e.draft = false;
+    e.startPrompt = codex ? undefined : prompt || undefined;
     e.reported = false;
     e.agentEnded = false;
     e.meta.alive = true;
@@ -791,6 +794,7 @@ export class SessionManager extends EventEmitter {
       if (!proc || e.proc !== proc) return;
       if (/^\s*(\d\.\s*)?Yes,?\s*(I\s*trust|proceed)/i.test(chosen())) {
         proc.write('\r');
+        this.sendStartPrompt(e, proc);
         e.startTimer = setTimeout(() => {
           if (e.proc === proc && e.meta.status === 'starting') this.setStatus(e, 'idle');
         }, 6000);
@@ -806,6 +810,36 @@ export class SessionManager extends EventEmitter {
       setTimeout(step, 400);
     };
     setTimeout(step, 500);
+  }
+
+  /**
+   * Claude Code can drop the task it was started with when it first asks whether to trust the folder. After that
+   * question is answered, the task is typed in once, if Claude is ready for input and has not reported it got it.
+   */
+  private sendStartPrompt(e: Entry, proc: pty.IPty) {
+    const text = e.startPrompt;
+    if (!text) return;
+    let readySince = 0;
+    const until = Date.now() + 40_000;
+    const from = e.offset;
+    const check = () => {
+      if (e.proc !== proc || e.startPrompt !== text || Date.now() > until) return;
+      // Before its first task Claude may not have reported in yet: then it must have drawn its screen again since the
+      // answer, without the question.
+      const since = Math.min(e.offset - from, e.buffer.length);
+      const after = since > 0 ? stripAnsi(e.buffer.slice(-since)) : '';
+      const up = this.running(e.meta.id) || (e.meta.status === 'idle' && !this.atShell(e.meta.id) && after.trim() !== '' && !TRUST_QUESTION.test(after));
+      const ready = up && e.meta.status !== 'waiting' && e.meta.status !== 'working' && !e.draft;
+      readySince = ready ? readySince || Date.now() : 0;
+      // A few quiet seconds first: Claude may still send the task itself.
+      if (!ready || Date.now() - readySince < 3000) {
+        setTimeout(check, 500);
+        return;
+      }
+      e.startPrompt = undefined;
+      void this.say(e.meta.id, text, false, true);
+    };
+    setTimeout(check, 1500);
   }
 
   private flush(e: Entry) {
@@ -875,10 +909,10 @@ export class SessionManager extends EventEmitter {
    * Types a message and presses Enter, but only when the text shows up in the input: with a menu or a question
    * open, Enter would choose something there. `esc` closes such a message first.
    */
-  async say(id: string, text: string, esc = false): Promise<boolean> {
+  async say(id: string, text: string, esc = false, starting = false): Promise<boolean> {
     const e = this.entries.get(id);
     const proc = e?.proc;
-    if (!e || !proc || !this.running(id)) return false;
+    if (!e || !proc || !(this.running(id) || (starting && !this.atShell(id)))) return false;
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     if (esc) {
       proc.write('\x1b');
@@ -921,6 +955,9 @@ export class SessionManager extends EventEmitter {
     }
     if (e.trustWaiting && data.includes('\r')) {
       e.trustWaiting = false;
+      // Answered: the question still in the output is not asked again.
+      e.trustAnswered = true;
+      if (e.proc) this.sendStartPrompt(e, e.proc);
       if (e.meta.status === 'waiting') this.setStatus(e, 'idle', { waitingReason: undefined });
     }
   }
@@ -1248,6 +1285,7 @@ export class SessionManager extends EventEmitter {
       case 'UserPromptSubmit': {
         const prompt = typeof p.prompt === 'string' ? p.prompt.trim() : '';
         e.draft = false;
+        e.startPrompt = undefined;
         // An agent started again by hand in that terminal does not clear agentEnded: it would not say when it ends.
         // Only a start from iAgentHub does.
         if (e.meta.managed) this.undo?.begin(e.meta.id, prompt);

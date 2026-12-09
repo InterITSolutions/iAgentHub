@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.10 (9 Dec 2026)
+
+- Start a team: when the project has no Git (or no commit yet), turn it on right in the dialog. You choose whether the first commit takes the files the folder has now (what .gitignore leaves out stays out) or starts empty
+
+## 1.6.9 (8 Dec 2026)
+
+- Fixes a new instance starting without its task. When Claude first asks whether to trust the folder, it can drop the task it was started with; iAgentHub now types the task in once Claude is ready, unless Claude already got it
+- After you answer the folder question yourself, the instance no longer stays marked as waiting on it
+
 ## 1.6.8 (8 Dec 2026)
 
 - Fixes the window freezing for up to a minute after Claude joined a Codex chat (or the other way round). The newcomer is told the conversation so far, which shows as one line over hundreds of rows; moving the mouse over it searched the whole line for image and video paths again on every move. Now only the rows near the mouse are looked at
