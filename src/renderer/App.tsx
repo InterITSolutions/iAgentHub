@@ -13,6 +13,7 @@ import { SetupModal } from './Setup';
 import { DeleteConversationModal, HistoryModal, NewSessionModal, type DeleteTarget } from './Modals';
 import { SECTIONS, SettingsModal } from './Settings';
 import { BoardModal } from './Board';
+import { OverviewModal } from './Overview';
 import { DailyModal } from './Daily';
 import { GroupMessageModal, GroupNotesModal, GroupToolsMenu, NO_INFO } from './GroupTools';
 import { Palette, type Command } from './Palette';
@@ -642,7 +643,7 @@ function InfoPanel({ s, onResume }: { s: HubSession; onResume: () => void }) {
   );
 }
 
-type ModalKind = 'new' | 'team' | 'review' | 'history' | 'settings' | 'git' | 'setup' | 'board' | 'daily' | null;
+type ModalKind = 'new' | 'team' | 'review' | 'history' | 'settings' | 'git' | 'setup' | 'board' | 'overview' | 'daily' | null;
 
 export function App() {
   const [sessions, setSessions] = useState<HubSession[]>([]);
@@ -1008,6 +1009,7 @@ export function App() {
       c('team', 'Team', () => setModal('team')),
       c('history', 'Past conversations', () => setModal('history')),
       c('board', 'Board', () => setModal('board')),
+      c('overview', 'Overview', () => setModal('overview')),
       c('today', 'Today', () => setModal('daily')),
       ...(selected ? [c('git', 'Git', () => setModal('git')), c('files', 'Files', () => setFilesOn(true))] : []),
       ...(selected?.managed && selected.alive
@@ -1036,6 +1038,7 @@ export function App() {
       if (e.shiftKey && k === 'n') openNew();
       else if (e.shiftKey && k === 't') setModal('team');
       else if (e.shiftKey && k === 'h') setModal('history');
+      else if (e.shiftKey && k === 'o') setModal('overview');
       else if (e.shiftKey && /^Digit[1-4]$/.test(e.code)) setSideView(SIDE_VIEWS[Number(e.code.slice(5)) - 1]);
       else if (e.shiftKey && k === 'p') {
         // Not over another window: what is being written there would be in the way.
@@ -1203,6 +1206,7 @@ export function App() {
           onHistory={() => setModal('history')}
           onToday={() => setModal('daily')}
           onBoard={() => setModal('board')}
+          onOverview={() => setModal('overview')}
           onSettings={() => setModal('settings')}
         />
         <aside className="sidebar">
@@ -1223,7 +1227,24 @@ export function App() {
               onOpenAll={(name) => void openGroup((userGroups.find((g) => g.name === name)?.items ?? []).filter((s) => s.managed && !s.alive))}
             />
           )}
-          {sideView === 'teams' && <TeamsPanel teams={teams} sessions={sessions} selectedId={selectedId} onSelect={select} onPlan={setPlanTeam} onNew={() => setModal('team')} />}
+          {sideView === 'teams' && (
+            <TeamsPanel
+              teams={teams}
+              sessions={sessions}
+              selectedId={selectedId}
+              onSelect={select}
+              onPlan={setPlanTeam}
+              onNew={() => setModal('team')}
+              onStartManager={(teamId) => {
+                const m = teams.find((t) => t.id === teamId)?.managerId;
+                void hub
+                  .teamStartManager(teamId, sizeRef.current.cols, sizeRef.current.rows)
+                  .then(() => m && select(m))
+                  .catch((e) => setToast(errorText(e)));
+              }}
+              onDelete={(teamId, close) => void hub.teamRemove(teamId, close).catch((e) => setToast(errorText(e)))}
+            />
+          )}
           {sideView === 'projects' && <ProjectsPanel sessions={sessions} selectedId={selectedId} onSelect={select} onNew={(cwd) => openNew(cwd)} />}
           {sideView === 'instances' && (
           <>
@@ -1627,7 +1648,7 @@ export function App() {
           }}
         />
       )}
-      {(modal === 'board' || modal === 'daily') &&
+      {(modal === 'board' || modal === 'overview' || modal === 'daily') &&
         (() => {
           const close = () => {
             setModal(null);
@@ -1637,7 +1658,9 @@ export function App() {
             setModal(null);
             select(id);
           };
-          return modal === 'board' ? <BoardModal sessions={sessions} root={root} onSelect={go} onClose={close} /> : <DailyModal onSelect={go} onClose={close} />;
+          if (modal === 'board') return <BoardModal sessions={sessions} root={root} onSelect={go} onClose={close} />;
+          if (modal === 'overview') return <OverviewModal sessions={sessions} teams={teams} intro={prefs?.overviewIntro !== false} onSelect={go} onClose={close} />;
+          return <DailyModal onSelect={go} onClose={close} />;
         })()}
       {modal === 'new' && (
         <NewSessionModal

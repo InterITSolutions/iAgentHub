@@ -346,6 +346,7 @@ export interface Prefs {
   claudeTrust?: boolean;
   /** Terminals you see are drawn by the graphics card (WebGL); off: the plain renderer only. Default on. */
   terminalGpu?: boolean;
+  overviewIntro?: boolean;
   /** Sidebar groups shown folded on this computer. */
   collapsedGroups?: string[];
 }
@@ -917,6 +918,10 @@ export interface HubApi {
   teamReject(teamId: string, comment: string): Promise<void>;
   /** The user saw that the team is ready and merged or put it aside. */
   teamDone(teamId: string, note: string): Promise<void>;
+  /** Starts a team's manager again when its agent has stopped. */
+  teamStartManager(teamId: string, cols: number, rows: number): Promise<void>;
+  /** Takes a team off the list; `close` also closes its instances. Branches and worktrees stay in Git. */
+  teamRemove(teamId: string, close: boolean): Promise<void>;
   mergeBranch(id: string): Promise<BranchInfo>;
   removeCopy(id: string, force: boolean): Promise<void>;
   github(): Promise<GithubState>;

@@ -259,7 +259,7 @@ input, textarea { font: inherit; }
 .icon-btn.subtle { width: 22px; height: 22px; color: var(--text-3); }
 
 /* ---------- modal ---------- */
-.scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.62); display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; z-index: 10; }
+.scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.62); display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; padding-bottom: 16px; overflow-y: auto; z-index: 10; }
 .modal { width: min(560px, calc(100vw - 48px)); background: var(--ink-2); border: 1px solid var(--ink-4); border-radius: var(--radius-l); box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5); }
 .modal.wide { width: min(780px, calc(100vw - 48px)); }
 @media (prefers-reduced-motion: no-preference) {

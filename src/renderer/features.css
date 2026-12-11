@@ -340,3 +340,5 @@ button.side-card-main:hover { background: var(--ink-2); }
 .git-start .sig-modes label { background: var(--ink-1, var(--ink-2)); }
 .git-start-row { display: flex; align-items: center; gap: 10px; }
 .git-start-row .form-error { margin: 0; }
+.side-card-confirm { display: flex; flex-direction: column; gap: 6px; padding: 6px 9px 2px; font-size: 12px; line-height: 1.45; color: var(--text-2); border-top: 1px solid var(--line); }
+.side-card-confirm .side-card-actions { padding: 0 0 6px; }

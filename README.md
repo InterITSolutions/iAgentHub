@@ -17,6 +17,7 @@ A desktop app for Windows and Mac that runs several [Claude Code](https://docs.a
 - **Team.** Start several instances on one project at once, each with its own task and, with Git, its own working copy. They open side by side. Or give one task to Claude and Codex and compare. **Review and merge** shows what each changed on its branch, merges the finished ones, and can ask one instance to review the others.
 - **Shared chat with Claude and Codex.** In a Claude instance, click Talk with Codex too (or the other way round). Codex opens beside it in the same folder and is told what was said. Each keeps its own conversation; iAgentHub passes on what the other said, so you write to Claude, Codex or both from one box and switch between them without either losing track.
 - **Team with a manager.** Talk the work through with a manager agent (Claude or Codex, with the model you choose). It proposes a team: how many workers, each one's role, agent and model (Claude Opus, Sonnet, Haiku, or Codex and its models when it is installed), its part of the code and its task. Change the plan or send it back; when you start it, all workers open at once, each on its own branch. Their reports go to the manager, which gives the next tasks and merges the work into its branch. It watches the team (state, tokens, plan limits), is told when a worker is stuck, waits for you or stops, and can stop a worker's current step to ask what is wrong; a worker with a question asks the manager. When it says the team is done, you review and merge that one branch.
+- **Overview.** A live map of every open instance, grouped by team and group, with what each one does and who needs you. Click one and its chat opens beside the map: watch it work, type in its terminal or send it a message, then go to the next one. Scroll to zoom, drag to move.
 - **Telegram.** A message on your phone when an instance needs you, finishes or stops, with its answer. Reply to it to answer the instance from anywhere; the answer to what you send comes back to the same chat.
 - **Your other computers.** Pair iAgentHub on your other computers, in the same network or over a VPN, and they keep each other up to date: conversations, the instance list, settings and instructions. A conversation open on one computer can be taken over on another.
 - **Today, Board and Statistics.** What was done on a day by project, with commits; all instances by what they are doing; tokens by day, project and agent.
@@ -150,6 +151,7 @@ On first start the app adds `http` hooks to `~/.claude/settings.json` that repor
 | Next terminal side by side | Ctrl+Shift+arrow keys | ⌘+Shift+arrow keys |
 | Quick command | Ctrl+Shift+P | ⌘+Shift+P |
 | Team | Ctrl+Shift+T | ⌘+Shift+T |
+| Overview | Ctrl+Shift+O | ⌘+Shift+O |
 | Instances, Groups, Teams, Projects | Ctrl+Shift+1 … Ctrl+Shift+4 | ⌘+Shift+1 … ⌘+Shift+4 |
 | Paste an image into the agent | Ctrl+V | Ctrl+V |
 | Settings | Ctrl+, | ⌘+, |

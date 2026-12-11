@@ -36,6 +36,8 @@ interface Saved {
 export interface TelegramHandlers {
   list(): HubSession[];
   write(id: string, data: string): void;
+  /** Types the text in and sends it, the way messages lined up in iAgentHub are sent; false when it was not taken. */
+  say(id: string, text: string): Promise<boolean>;
   name(s: HubSession): string;
   /** Answers a server request that still waits; false when it does not any more. */
   decide(requestId: string, choice: AccessChoice): boolean;
@@ -474,11 +476,15 @@ export class TelegramManager extends EventEmitter {
       this.save();
     }
     if (!body) return;
-    // A single key (a menu choice) is pressed as it is; text is pasted and sent.
+    // A single key (a menu choice) is pressed as it is. An answer to a question it shows is typed in and confirmed.
+    // Other text is sent like a message lined up in iAgentHub: Enter only once the agent has all of it (an Enter
+    // that came sooner became a new line, and the message stayed in its input).
     if (/^[0-9a-zA-Z]$/.test(body)) this.h.write(s.id, body);
-    else {
+    else if (s.status === 'waiting') {
       this.h.write(s.id, asPaste(body));
-      setTimeout(() => !this.h.atShell(s.id) && this.h.write(s.id, '\r'), 150);
+      setTimeout(() => !this.h.atShell(s.id) && this.h.write(s.id, '\r'), 400 + Math.min(4000, body.length * 2));
+    } else if (!(await this.h.say(s.id, body))) {
+      return this.send(`${this.h.name(s)} did not take it: the text may be in its input, not sent. Look in iAgentHub and press Enter there.`);
     }
     // Its answer comes back here as a reply to this message.
     this.awaiting.set(s.id, { messageId: m.message_id, at: Date.now() });

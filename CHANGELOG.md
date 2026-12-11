@@ -1,5 +1,59 @@
 # Changelog
 
+## 1.6.21 (10 Dec 2026)
+
+- Telegram: a message to an instance is sent, not left in its input: Enter comes once the agent has the whole text (as with messages lined up in iAgentHub). If it was not taken, Telegram says so
+
+## 1.6.20 (10 Dec 2026)
+
+- Overview: click an agent and its chat opens beside the map, live: read along, type in its terminal, or send it a message from the box below. Up and down (or Alt+Up, Alt+Down) go to the next agent; "Open in main view" goes to it
+- Overview: the view flies to the agent you chose; scroll to zoom, drag to move the map, double-click to see all of it
+- Overview: a deep sky with moving stars, light that runs between the core and the groups while agents work, rings when an agent finishes or needs you, and a heartbeat from the core
+
+## 1.6.19 (10 Dec 2026)
+
+- Opening all instances again is fast again: 1.6.18 made the app wait on Git for each Codex instance, so it was stuck for seconds and Claude's "trust this folder" question was left to you
+- "Trust folders without asking" also answers Claude when it starts slowly, as when many instances start at once
+
+## 1.6.18 (10 Dec 2026)
+
+- Codex on Windows: before Codex starts, you get the right to change everything in its project folder, so files Codex makes stay yours to change and delete (its sandbox made them read-only for you, the app and Claude)
+- Teams: the manager and the workers can use servers like any instance, when Server access is on for their agent; you still approve each server
+
+## 1.6.17 (10 Dec 2026)
+
+- Overview: a full-window map of every open instance, grouped by team and group, with a "Who does what" panel: what each one does, who needs you, and how a team's manager and workers pass work. Open it from the rail or with Ctrl+Shift+O; Esc closes it. Its start animation can be turned off in Settings
+- Teams: a worker's messages are no longer held after iAgentHub restarts; they go on when it runs again
+- Teams: the manager is told when a worker's messages are held, and can take back the ones a worker has not got yet (/team/clear)
+- Teams: a Codex worker can commit in its working copy (it may now write the project's Git data)
+
+## 1.6.16 (10 Dec 2026)
+
+- Fixes Codex not starting with "unexpected argument" in a folder whose path has spaces (from 1.6.14, with "Trust folders without asking" on)
+
+## 1.6.15 (10 Dec 2026)
+
+- Codex: when a message iAgentHub typed into Codex still stays in its input, the next try only presses Enter instead of typing it again
+
+## 1.6.14 (10 Dec 2026)
+
+- Codex: with "Trust folders without asking" on, Codex starts with its folder trusted (also in a team's working copy) instead of asking. It counts for that run only; Codex's own settings are not changed
+- Codex: a long message, such as a task from a team's manager, is sent instead of staying in Codex's input until you press Enter
+
+## 1.6.13 (9 Dec 2026)
+
+- Fixes a long team plan running off the bottom of the window, so it could not be started. The plan now scrolls inside its dialog and the buttons stay at its bottom; any dialog taller than the window can be scrolled
+
+## 1.6.12 (9 Dec 2026)
+
+- Teams: every team can be deleted from its card in Teams, with its instances or without them (the work stays on its Git branches)
+- Teams: a manager that stopped can be started again from its card, in its own working copy and with its task
+
+## 1.6.11 (9 Dec 2026)
+
+- Fixes a team (or an instance with its own working copy) not starting in a project Claude was not trusted in yet. Claude Code's own worktree option ends with an error there instead of asking; iAgentHub now makes the worktree itself and starts Claude in it, which asks as usual and then gets its task
+- Starting an instance again that never got its task gives it the task again
+
 ## 1.6.10 (9 Dec 2026)
 
 - Start a team: when the project has no Git (or no commit yet), turn it on right in the dialog. You choose whether the first commit takes the files the folder has now (what .gitignore leaves out stays out) or starts empty

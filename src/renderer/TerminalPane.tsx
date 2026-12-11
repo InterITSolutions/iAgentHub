@@ -282,9 +282,15 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
       const ro = new ResizeObserver(() => doFit());
       ro.observe(hostRef.current);
       requestAnimationFrame(doFit);
+      // Another view showed this instance at its own size: the terminal on screen sets it back to its own.
+      const refit = () => {
+        if (visibleRef.current) doFit();
+      };
+      window.addEventListener(REFIT_EVENT, refit);
 
       cleanup = () => {
         unsub();
+        window.removeEventListener(REFIT_EVENT, refit);
         linkSub.dispose();
         ro.disconnect();
         hostRef.current?.removeEventListener('contextmenu', onContext);
@@ -347,6 +353,13 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
   }, [visible, focused]);
 
   return <div className={`term-host ${box ? 'in-grid' : ''} ${focused ? 'is-focused' : ''} ${visible ? 'is-visible' : ''}`} style={box} ref={hostRef} onMouseDown={() => onFocusRef.current?.()} />;
+}
+
+const REFIT_EVENT = 'iagenthub-refit';
+
+/** Every terminal on screen gives its instance its own size again (after another view showed one at a different size). */
+export function refitTerminals() {
+  window.dispatchEvent(new Event(REFIT_EVENT));
 }
 
 export function focusTerminalSoon() {

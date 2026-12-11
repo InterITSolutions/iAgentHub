@@ -375,6 +375,9 @@ function TerminalSection({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partia
       >
         <Toggle checked={prefs.terminalGpu !== false} onChange={(v) => onPrefs({ terminalGpu: v })} label="Draw with the graphics card" />
       </Row>
+      <Row title="Play the start animation" desc="Animate the map when Overview opens or a team starts its plan.">
+        <Toggle checked={prefs.overviewIntro !== false} onChange={(v) => onPrefs({ overviewIntro: v })} label="Play the start animation" />
+      </Row>
       <Row title="Notifications" desc="A system notification when an instance needs you, finishes or stops, while you are looking at something else.">
         <Toggle checked={prefs.notifications !== false} onChange={(v) => onPrefs({ notifications: v })} label="Notifications" />
       </Row>

@@ -53,6 +53,12 @@ const I = {
       <rect x="11.9" y="3" width="3.6" height="10" rx="1" />
     </>
   ),
+  overview: (
+    <>
+      <circle cx="9" cy="9" r="6" />
+      <circle cx="9" cy="9" r="2" />
+    </>
+  ),
   settings: (
     <path d="M9 6.4a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2zm5.6 3.4.1-.8-.1-.8 1.5-1.2-1.5-2.6-1.8.7a5 5 0 0 0-1.4-.8l-.3-1.9H8l-.3 1.9a5 5 0 0 0-1.4.8l-1.8-.7L3 6.8 4.5 8l-.1.8.1.8L3 10.8l1.5 2.6 1.8-.7c.4.3.9.6 1.4.8l.3 1.9h3.1l.3-1.9c.5-.2 1-.5 1.4-.8l1.8.7 1.5-2.6z" />
   ),
@@ -84,6 +90,7 @@ export function Rail({
   onHistory,
   onToday,
   onBoard,
+  onOverview,
   onSettings,
 }: {
   view: SideView;
@@ -93,6 +100,7 @@ export function Rail({
   onHistory: () => void;
   onToday: () => void;
   onBoard: () => void;
+  onOverview: () => void;
   onSettings: () => void;
 }) {
   return (
@@ -105,6 +113,7 @@ export function Rail({
       <RailBtn icon="history" label={`Past conversations (${MOD}+Shift+H)`} onClick={onHistory} />
       <RailBtn icon="today" label="Today: what was done, by project" onClick={onToday} />
       <RailBtn icon="board" label="Board: all instances by what they are doing" onClick={onBoard} />
+      <RailBtn icon="overview" label="Overview" onClick={onOverview} />
       <div className="rail-fill" />
       <RailBtn icon="settings" label={`Settings (${MOD}+,)`} onClick={onSettings} />
     </nav>
@@ -230,6 +239,8 @@ export function TeamsPanel({
   onSelect,
   onPlan,
   onNew,
+  onStartManager,
+  onDelete,
 }: {
   teams: Team[];
   sessions: HubSession[];
@@ -237,7 +248,10 @@ export function TeamsPanel({
   onSelect: (id: string) => void;
   onPlan: (teamId: string) => void;
   onNew: () => void;
+  onStartManager: (teamId: string) => void;
+  onDelete: (teamId: string, close: boolean) => void;
 }) {
+  const [asking, setAsking] = useState<string | null>(null);
   return (
     <div className="side-panel">
       <SideHead title="Teams">
@@ -278,10 +292,41 @@ export function TeamsPanel({
                     ))}
                   </div>
                 )}
-                {t.plan && (
+                {asking === t.id ? (
+                  <div className="side-card-confirm">
+                    <span>
+                      Delete the team {t.name}?{' '}
+                      {members.length > 0 ? `Its ${members.length === 1 ? 'instance' : `${members.length} instances`} can close with it. ` : ''}
+                      The work stays on its Git branches.
+                    </span>
+                    <div className="side-card-actions">
+                      {members.length > 0 && (
+                        <button className="btn small danger" onClick={() => (setAsking(null), onDelete(t.id, true))}>
+                          Delete and close {members.length === 1 ? 'its instance' : 'its instances'}
+                        </button>
+                      )}
+                      <button className="btn small" onClick={() => (setAsking(null), onDelete(t.id, false))}>
+                        {members.length > 0 ? 'Only the team' : 'Delete'}
+                      </button>
+                      <button className="btn small ghost" onClick={() => setAsking(null)}>
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
                   <div className="side-card-actions">
-                    <button className="btn small primary" onClick={() => onPlan(t.id)}>
-                      Look at the plan
+                    {t.plan && (
+                      <button className="btn small primary" onClick={() => onPlan(t.id)}>
+                        Look at the plan
+                      </button>
+                    )}
+                    {manager && (!manager.alive || manager.status === 'ended' || manager.status === 'error') && (
+                      <button className="btn small" onClick={() => onStartManager(t.id)} title="Starts the manager's agent again, in its working copy">
+                        Start the manager again
+                      </button>
+                    )}
+                    <button className="btn small ghost" onClick={() => setAsking(t.id)}>
+                      Delete team
                     </button>
                   </div>
                 )}

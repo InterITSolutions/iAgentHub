@@ -139,8 +139,8 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
         <div className="set-text">
           <div className="set-title">Trust folders without asking</div>
           <div className="set-desc">
-            When Claude asks whether you trust a folder, iAgentHub answers Yes for you. A trusted folder's own Claude settings and hooks run, so turn this on only if
-            you open folders you know.
+            When Claude asks whether you trust a folder, iAgentHub answers Yes for you, and Codex starts with the folder trusted instead of asking. A trusted
+            folder's own Claude and Codex settings and hooks run, so turn this on only if you open folders you know.
           </div>
         </div>
         <div className="set-ctl">

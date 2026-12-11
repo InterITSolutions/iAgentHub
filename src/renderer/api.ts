@@ -10,13 +10,14 @@ export const hub = window.hub;
 export const isMac = hub.platform === 'darwin';
 
 type DataHandler = (start: number, data: string) => void;
-const dataHandlers = new Map<string, DataHandler>();
-const resetHandlers = new Map<string, () => void>();
+// More than one terminal can show an instance (its own, and the chat opened in the Overview).
+const dataHandlers = new Map<string, Set<DataHandler>>();
+const resetHandlers = new Map<string, Set<() => void>>();
 
 let dataBytes = 0;
 hub.onData((c) => {
   dataBytes += c.data.length;
-  dataHandlers.get(c.id)?.(c.start, c.data);
+  for (const f of dataHandlers.get(c.id) ?? []) f(c.start, c.data);
 });
 
 // The window checks itself four times a second; when it was blocked for a second or more, iAgentHub's log notes it.
@@ -38,7 +39,9 @@ hub.onData((c) => {
     hub.logReport('freeze', `The window did not respond for ${late} ms. Terminals: ${terms}, shown: ${shown}, canvases: ${gl}. Output received meanwhile: ${Math.round(bytes / 1024)} KB.`);
   }, 250);
 }
-hub.onReset((id) => resetHandlers.get(id)?.());
+hub.onReset((id) => {
+  for (const f of resetHandlers.get(id) ?? []) f();
+});
 
 /**
  * Whether the window is on screen, settled: false at once when it is hidden (minimised, or Remote Desktop
@@ -68,11 +71,20 @@ export function onPageShown(f: (on: boolean) => void): () => void {
 export const isPageShown = () => pageShown;
 
 export function subscribeTerminal(id: string, onData: DataHandler, onReset: () => void): () => void {
-  dataHandlers.set(id, onData);
-  resetHandlers.set(id, onReset);
+  const add = <T,>(m: Map<string, Set<T>>, f: T) => {
+    let set = m.get(id);
+    if (!set) m.set(id, (set = new Set()));
+    set.add(f);
+    return () => {
+      set.delete(f);
+      if (!set.size && m.get(id) === set) m.delete(id);
+    };
+  };
+  const offData = add(dataHandlers, onData);
+  const offReset = add(resetHandlers, onReset);
   return () => {
-    if (dataHandlers.get(id) === onData) dataHandlers.delete(id);
-    if (resetHandlers.get(id) === onReset) resetHandlers.delete(id);
+    offData();
+    offReset();
   };
 }
 

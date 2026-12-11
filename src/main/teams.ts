@@ -59,7 +59,8 @@ export function managerPrompt(): string {
     'Format: {"summary":"what the team will do","workers":[{"name":"Dev API","role":"developer","agent":"claude","model":"claude-sonnet-5-5","area":"src/api","task":"the whole task, as you would write it to a colleague"}]}. ' +
     'The user reads the plan, may change it, and starts the team. Their answer comes to you as a message with each worker\'s name and Git branch. A later plan adds more workers. ' +
     '3) Each worker works in its own Git worktree on its own branch, commits there and reports to you. Reports come to you as messages that start with "Report from". ' +
-    `Send a worker its next task, a fix or an answer: write the text to a file, then ${c} -X POST ${u}/send ${h} -H "X-To: <worker name>" --data-binary "@<file>". It gets it when it is ready. ` +
+    `Send a worker its next task, a fix or an answer: write the text to a file, then ${c} -X POST ${u}/send ${h} -H "X-To: <worker name>" --data-binary "@<file>". It gets it when it is ready; messages line up and it gets them one by one, so do not send the same thing again while one waits (/team/status shows how many wait). ` +
+    `To take back the messages a worker has not got yet, for example before you send one that replaces them: ${c} -X POST ${u}/clear ${h} -H "X-To: <worker name>". ` +
     `See all workers, their branches, what they do, how long they have been at it and the tokens they used, your own branch, and how much of the plan limits is used: ${c} ${u}/status ${h} ` +
     'Watch the team: iAgentHub tells you when a worker works unusually long, waits for the user, stopped, or has a nearly full conversation. ' +
     `When a worker seems stuck or goes the wrong way, stop its current step: ${c} -X POST ${u}/interrupt ${h} -H "X-To: <worker name>" --data-binary "why", then ask it with /team/send what it is doing and what is unclear. ` +
@@ -89,6 +90,7 @@ export function workerPrompt(teamName: string, w: TeamWorker): string {
 type Sessions = {
   create(o: CreateOptions): string;
   list(): HubSession[];
+  patch(id: string, p: Partial<Pick<HubSession, 'queue'>>): void;
   setGroup(ids: string[], group: string): void;
   teamTokenMatches(id: string, token: string): boolean;
 };
@@ -167,6 +169,20 @@ export class TeamManager extends EventEmitter {
 
   all(): Team[] {
     return this.teams.map((t) => ({ ...t }));
+  }
+
+  /** The instance of a team's manager. */
+  managerOf(teamId: string): string {
+    return this.get(teamId).managerId;
+  }
+
+  /** Takes a team off the list; gives its instances (manager first). Their branches and worktrees stay in Git. */
+  remove(teamId: string): string[] {
+    const t = this.get(teamId);
+    const ids = [t.managerId, ...this.members(t).map((s) => s.id)];
+    this.teams = this.teams.filter((x) => x !== t);
+    this.save();
+    return ids;
   }
 
   models(): TeamModel[] {
@@ -368,6 +384,7 @@ export class TeamManager extends EventEmitter {
           tokens: tokens(s),
           conversationFull: s.usage?.context ? `${Math.round((100 * s.usage.context) / (s.usage.compactAt ?? s.usage.contextMax))}%` : undefined,
           messagesLinedUp: s.queue?.length ?? 0,
+          messagesHeld: s.queue?.length && s.queuePaused ? `${s.queueNote || 'The user paused its messages.'} It gets none until the user resumes them.` : undefined,
           lastAnswer: (s.lastAssistant || '').slice(0, 1500) || undefined,
         })),
       });
@@ -397,7 +414,22 @@ export class TeamManager extends EventEmitter {
       const text = c.body.trim();
       if (!text) return { status: 400, text: 'The message is empty.' };
       this.d.queue(w.id, text.slice(0, 20_000), 'Manager');
-      return { status: 200, text: `Lined up for ${w.team!.name}; it gets it when it is ready.` };
+      const now = this.d.sessions.list().find((s) => s.id === w.id);
+      const n = now?.queue?.length ?? 1;
+      if (now?.queuePaused)
+        return {
+          status: 200,
+          text: `Lined up for ${w.team!.name}, but its messages are held: ${now.queueNote || 'the user paused them.'} It gets none until the user resumes them (Queue → Resume on that worker), so tell the user. Messages lined up for it: ${n}.`,
+        };
+      return { status: 200, text: n > 1 ? `Lined up for ${w.team!.name} after ${n - 1} other message${n > 2 ? 's' : ''}; it gets them one by one when it is ready.` : `Lined up for ${w.team!.name}; it gets it when it is ready.` };
+    }
+    if (c.route === '/team/clear') {
+      const w = this.members(t).find((s) => s.team!.name.toLowerCase() === c.to.trim().toLowerCase());
+      if (!w) return { status: 404, text: `No worker called "${c.to}" in this team. See /team/status for the names.` };
+      const keep = (w.queue ?? []).filter((q) => q.from !== 'Manager');
+      const gone = (w.queue?.length ?? 0) - keep.length;
+      this.d.sessions.patch(w.id, { queue: keep });
+      return { status: 200, text: `Took back ${gone} message${gone === 1 ? '' : 's'} ${w.team!.name} had not got yet.${keep.length ? ` ${keep.length} from the user stay.` : ''}` };
     }
     if (c.route === '/team/interrupt') {
       const w = this.members(t).find((s) => s.team!.name.toLowerCase() === c.to.trim().toLowerCase());
@@ -411,6 +443,6 @@ export class TeamManager extends EventEmitter {
       this.d.notice(`${t.name} is done`, 'The manager says the work is ready. Open it to review and merge.', t.managerId);
       return { status: 200, text: 'The user is told. They review your branch and merge it into the project.' };
     }
-    return { status: 404, text: 'Use /team/models, /team/status, /team/plan, /team/send, /team/interrupt or /team/ready.' };
+    return { status: 404, text: 'Use /team/models, /team/status, /team/plan, /team/send, /team/clear, /team/interrupt or /team/ready.' };
   }
 }

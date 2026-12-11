@@ -1,7 +1,7 @@
 {
   "name": "iagenthub",
   "productName": "iAgentHub",
-  "version": "1.6.10",
+  "version": "1.6.21",
   "description": "Run and follow several Claude Code instances side by side. Unofficial; not affiliated with Anthropic.",
   "license": "MIT",
   "main": "out/main/main.js",

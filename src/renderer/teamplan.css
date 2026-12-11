@@ -1,6 +1,10 @@
 .modal.wide.team-plan-modal { width: min(900px, calc(100vw - 48px)); }
 .plan-summary { margin: 0; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
-.plan-rows { display: flex; flex-direction: column; gap: 12px; max-height: calc(100vh - 340px); overflow-y: auto; }
+/* The plan fits the window: the form scrolls inside it, the buttons stay at its bottom. */
+.modal.team-plan-modal { display: flex; flex-direction: column; max-height: calc(100vh - 12vh - 16px); }
+.team-plan-modal > .form { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 0; }
+.team-plan-modal > .form > .form-actions { position: sticky; bottom: 0; z-index: 1; margin-top: 0; padding: 12px 0 16px; background: var(--ink-2); border-top: 1px solid var(--line); }
+.plan-rows { display: flex; flex-direction: column; gap: 12px; }
 .plan-row { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--ink-1); }
 .plan-row-head { display: grid; grid-template-columns: 18px minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1.1fr) 24px; gap: 8px; align-items: center; }
 .plan-row textarea { min-height: 64px; resize: vertical; }

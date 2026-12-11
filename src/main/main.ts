@@ -134,7 +134,7 @@ const LOCAL_PREFS = new Set(['accessAgents']);
 function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Prefs> {
   const c: Record<string, unknown> = {};
   for (const k of allowed) if (k in patch) c[k] = patch[k];
-  for (const k of ['notifications', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust', 'terminalGpu']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
+  for (const k of ['notifications', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
   if ('projectsRoot' in c && c.projectsRoot !== undefined && typeof c.projectsRoot !== 'string') delete c.projectsRoot;
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
   if ('defaultAgent' in c) c.defaultAgent = c.defaultAgent === 'codex' ? 'codex' : 'claude';
@@ -380,6 +380,7 @@ async function init() {
   telegram = new TelegramManager(path.join(hubDir, 'telegram.json'), {
     list: () => manager.list(),
     write: (id, data) => manager.write(id, data),
+    say: (id, text) => manager.say(id, text),
     name: (s) => displayName(s),
     decide: (id, choice) => {
       if (!access.isPending(id)) return false;
@@ -919,7 +920,7 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'terminalGpu'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro'];
     prefs.set(cleanPrefs(patch ?? {}, allowed));
     const p = fullPrefs();
     send('hub:prefs', p);
@@ -1045,6 +1046,14 @@ function registerIpc() {
   ipcMain.handle('hub:teamAccept', (_e, id: string, workers: TeamWorker[], size: { cols: number; rows: number }) => teams.accept(String(id), Array.isArray(workers) ? workers : [], size));
   ipcMain.handle('hub:teamReject', (_e, id: string, comment: string) => teams.reject(String(id), String(comment ?? '')));
   ipcMain.handle('hub:teamDone', (_e, id: string, note: string) => teams.done(String(id), String(note ?? '')));
+  ipcMain.handle('hub:teamStartManager', (_e, id: string, cols: number, rows: number) => manager.startAgain(teams.managerOf(String(id)), Number(cols) || 120, Number(rows) || 34));
+  ipcMain.handle('hub:teamRemove', (_e, id: string, close: boolean) => {
+    for (const x of teams.remove(String(id))) {
+      if (!close) continue;
+      manager.remove(x);
+      chats.leave(x);
+    }
+  });
   ipcMain.handle('hub:branches', (_e, ids: string[]) => Promise.all((Array.isArray(ids) ? ids : []).map((id) => branchInfo(inst(id)))));
   ipcMain.handle('hub:mergeBranch', (_e, id: string) => mergeBranch(inst(id)));
   ipcMain.handle('hub:removeCopy', (_e, id: string, force: boolean) => removeCopy(inst(id), !!force));

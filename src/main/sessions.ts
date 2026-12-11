@@ -1,5 +1,5 @@
 import * as pty from './ptyclient';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -23,7 +23,8 @@ const TRUST_CHOICE = /Yes,?\s*I\s*trust\s*this\s*folder|Yes,?\s*proceed/i;
 /** How the question starts: the answer is given only when the whole question shows, the choice below it. */
 const TRUST_HEAD = /Quick\s*safety\s*check|Do\s*you\s*trust\s*the\s*files\s*in\s*this\s*folder/i;
 /** Claude asks right when it starts; later output that only quotes the question is never answered. */
-const TRUST_AUTO_MS = 30_000;
+// Long enough for a start among many (restoring all instances can keep the computer busy for a while).
+const TRUST_AUTO_MS = 120_000;
 const TRUST_QUESTION = /Yes,?\s*I\s*trust\s*this\s*folder|To\s*trust\s*this\s*folder,?\s*first\s*make|Do\s*you\s*trust\s*the\s*files\s*in\s*this\s*folder|Quick\s*safety\s*check/i;
 
 const MAX_BUFFER = 768 * 1024;
@@ -62,10 +63,14 @@ interface Entry {
   codexBusy?: boolean;
   /** Waiting on a question Codex shows in the terminal (approval, folder trust). */
   codexAsk?: boolean;
+  /** Messages Codex got in this run, as its conversation file shows them. */
+  codexPrompts?: number;
   /** Screen questions are not looked for until then: the screen still shows one that was just answered. */
   codexMute?: number;
   /** The user typed something that was not sent yet. */
   draft?: boolean;
+  /** The unsent text in a Codex input is a message iAgentHub typed there: trying again only presses Enter. */
+  hubDraft?: boolean;
   /** The first task this run was started with, until Claude reports it got it. */
   startPrompt?: string;
   /** Context window Claude Code reported. */
@@ -113,8 +118,20 @@ function promptFile(text: string): string {
  * Codex gets iAgentHub's instructions as a one-run setting (-c developer_instructions=...); its own settings file is not touched.
  * The value is TOML, and a JSON string is a valid TOML string.
  */
-function buildCodexLaunch(codexArgs: string[], prompt: string | undefined, servers: boolean, extraSystem = ''): { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string } {
+function buildCodexLaunch(
+  codexArgs: string[],
+  prompt: string | undefined,
+  servers: boolean,
+  extraSystem = '',
+  trustDirs: string[] = [],
+  addDir?: string,
+): { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string } {
   const sys = 'developer_instructions=' + JSON.stringify(CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : '') + (extraSystem ? ` ${extraSystem}` : ''));
+  // Folders the user lets iAgentHub trust: trusted for this run only, Codex's own settings file is not touched.
+  // Written with TOML's single-quoted strings and no double quotes: Windows PowerShell 5.1 splits an argument that has
+  // double quotes and spaces (a folder like "My Projects"). A folder name with a single quote is left to Codex to ask.
+  const safe = trustDirs.filter((d) => !/['\x00-\x1f]/.test(d));
+  const trust = safe.length ? 'projects={' + safe.map((d) => `'${d}'={trust_level='trusted'}`).join(',') + '}' : undefined;
   const found = codexCommand();
   // codex.cmd (npm) runs through cmd.exe, which can not pass that text safely; it then starts without the instructions.
   const viaCmd = found?.shell ?? false;
@@ -125,6 +142,8 @@ function buildCodexLaunch(codexArgs: string[], prompt: string | undefined, serve
     // The program's full path: winget does not always put a "codex" command on the PATH.
     let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; try { ' + (found && !viaCmd ? '& $env:IAGENTHUB_CODEX_EXE' : 'codex');
     if (!viaCmd) cmd += ' -c $env:IAGENTHUB_SYSTEM';
+    if (!viaCmd && trust) cmd += ' -c $env:IAGENTHUB_TRUST';
+    if (!viaCmd && addDir) cmd += ' --add-dir $env:IAGENTHUB_ADD_DIR';
     if (codexArgs.length) cmd += ' ' + codexArgs.join(' ');
     let promptEnv: string | undefined;
     if (prompt) {
@@ -134,14 +153,18 @@ function buildCodexLaunch(codexArgs: string[], prompt: string | undefined, serve
       promptEnv = pwsh ? prompt : escapeForLegacyPowerShell(prompt);
     }
     cmd += PS_ENDED;
-    return { file: pwsh ?? 'powershell.exe', args: ['-NoLogo', '-NoExit', '-Command', cmd], promptEnv, sysEnv: pwsh ? sys : escapeForLegacyPowerShell(sys), exe: found?.file };
+    const trustEnv = !viaCmd && trust ? (pwsh ? trust : escapeForLegacyPowerShell(trust)) : undefined;
+    const addDirEnv = !viaCmd && addDir ? (pwsh ? addDir : escapeForLegacyPowerShell(addDir)) : undefined;
+    return { file: pwsh ?? 'powershell.exe', args: ['-NoLogo', '-NoExit', '-Command', cmd], promptEnv, sysEnv: pwsh ? sys : escapeForLegacyPowerShell(sys), exe: found?.file, trustEnv, addDirEnv };
   }
   const sh = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
   let cmd = (found ? '"$IAGENTHUB_CODEX_EXE"' : 'codex') + ' -c "$IAGENTHUB_SYSTEM"';
+  if (trust) cmd += ' -c "$IAGENTHUB_TRUST"';
+  if (addDir) cmd += ' --add-dir "$IAGENTHUB_ADD_DIR"';
   if (codexArgs.length) cmd += ' ' + codexArgs.join(' ');
   if (prompt) cmd += ' "$IAGENTHUB_PROMPT"';
   cmd += `${SH_ENDED}; exec '${sh}' -l -i`;
-  return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: prompt, sysEnv: sys, exe: found?.file };
+  return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: prompt, sysEnv: sys, exe: found?.file, trustEnv: trust, addDirEnv: addDir };
 }
 
 function buildLaunch(claudeArgs: string[], prompt?: string, extraSystem = ''): { file: string; args: string[]; promptEnv?: string; sysEnv: string } {
@@ -183,6 +206,78 @@ function worktreeName(from: string): string {
     .slice(0, 28)
     .replace(/-+$/, '');
   return `hub-${slug || 'rad'}-${randomUUID().slice(0, 4)}`;
+}
+
+/** Makes a worktree of the project on a new branch, where Claude Code puts its own: .claude/worktrees/<name>, branch worktree-<name>. */
+function addWorktree(cwd: string, from: string): { name: string; dir: string } {
+  const name = worktreeName(from);
+  const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, windowsHide: true, encoding: 'utf8' }).trim();
+  const dir = path.join(root, '.claude', 'worktrees', name);
+  execFileSync('git', ['worktree', 'add', '-b', `worktree-${name}`, dir], { cwd: root, windowsHide: true, encoding: 'utf8' });
+  return { name, dir };
+}
+
+/**
+ * The project's Git folder, for an instance in a worktree: a worktree keeps its Git data (index, HEAD, logs) there,
+ * outside the worktree, and Codex's sandbox only lets it write in its own folder; without it Codex can not commit.
+ */
+function gitDirOf(m: HubSession): string | undefined {
+  // Read from the worktree's own files, not by running Git: starting many instances at once must not wait on it.
+  // Its ".git" file names its folder in the project's Git folder ("gitdir: …/.git/worktrees/<name>"), and "commondir"
+  // there leads back to the project's Git folder.
+  if (!m.worktreePath) return undefined;
+  try {
+    const link = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(path.join(m.worktreePath, '.git'), 'utf8'))?.[1];
+    if (!link) return undefined;
+    const own = path.resolve(m.worktreePath, link);
+    const common = fs.readFileSync(path.join(own, 'commondir'), 'utf8').trim();
+    const dir = path.resolve(own, common);
+    return fs.existsSync(dir) ? dir : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Project folders whose files the user was already given the right to change, this run. */
+const accessGiven = new Set<string>();
+
+/**
+ * Codex's Windows sandbox runs commands as accounts of its own, and what they make belongs to them: the user (and the
+ * Claude agents and the app, which run as the user) could only read it. Before Codex starts, the user gets the right
+ * to change everything in the project folder (its worktrees and .git included), passed on to all that is made in it
+ * later. Files Codex made before that can only be opened up by an administrator.
+ */
+function keepUserAccess(cwd: string) {
+  if (process.platform !== 'win32' || isNetworkPath(cwd)) return;
+  const start = path.resolve(cwd).toLowerCase();
+  if (accessGiven.has(start)) return;
+  accessGiven.add(start);
+  // All of it in the background and one project at a time: the app and the other instances do not wait on it.
+  accessChain = accessChain.then(() => giveUserAccess(cwd)).catch(() => {});
+}
+
+let accessChain: Promise<void> = Promise.resolve();
+
+function run(file: string, args: string[], opts: { cwd?: string; timeout: number }): Promise<string> {
+  return new Promise((resolve, reject) =>
+    execFile(file, args, { ...opts, windowsHide: true, encoding: 'utf8' }, (err, out) => (err ? reject(err) : resolve(String(out ?? '')))),
+  );
+}
+
+async function giveUserAccess(cwd: string) {
+  // Windows' own programs: another "whoami" (Git's, for one) can come first on the PATH.
+  const sys32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+  const root = path.resolve((await run('git', ['rev-parse', '--show-toplevel'], { cwd, timeout: 10_000 }).catch(() => '')).trim() || cwd);
+  const key = 'root:' + root.toLowerCase();
+  if (accessGiven.has(key)) return;
+  accessGiven.add(key);
+  const sid = /"(S-1-[\d-]+)"/.exec(await run(path.join(sys32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { timeout: 10_000 }))?.[1];
+  if (!sid) return;
+  const me = `${process.env.USERDOMAIN ?? ''}\\${process.env.USERNAME ?? ''}`.toLowerCase();
+  // Given before (explicit, not inherited, passed on to folders and files): nothing to do.
+  const lines = (await run(path.join(sys32, 'icacls.exe'), [root], { timeout: 20_000 })).toLowerCase().split(/\r?\n/);
+  if (lines.some((l) => (l.includes(me + ':') || l.includes(sid.toLowerCase() + ':')) && /:\(oi\)\(ci\)\((m|f)\)/.test(l))) return;
+  await run(path.join(sys32, 'icacls.exe'), [root, '/grant', `*${sid}:(OI)(CI)M`, '/C', '/Q'], { timeout: 10 * 60_000 }).catch(() => '');
 }
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
@@ -350,8 +445,11 @@ export class SessionManager extends EventEmitter {
         const meta: HubSession = { ...m, managed: true, alive: false, ranThisRun: false, status: 'ended', activity: undefined, waitingReason: undefined };
         // A group set before its time was kept still wins over "no group" from another computer.
         if (meta.group && !meta.groupAt) meta.groupAt = 1;
-        // Nothing lined up before the app closed is sent by itself now.
-        if (meta.queue?.length) Object.assign(meta, { queuePaused: true, queueNote: 'Paused since iAgentHub was closed.' });
+        // Nothing lined up before the app closed is sent by itself now; a team worker's messages are its manager's
+        // work, so they go on when it runs again (also those held by earlier versions).
+        if (meta.team) {
+          if (meta.queuePaused && meta.queueNote === 'Paused since iAgentHub was closed.') Object.assign(meta, { queuePaused: false, queueNote: undefined });
+        } else if (meta.queue?.length) Object.assign(meta, { queuePaused: true, queueNote: 'Paused since iAgentHub was closed.' });
         if (meta.agent === 'codex' && meta.changedFiles) meta.changedFiles = realPaths(meta.changedFiles);
         // A saved id that is not a real conversation id is never used to resume.
         if (!UUID_RE.test(String(meta.claudeSessionId ?? ''))) continue;
@@ -442,8 +540,11 @@ export class SessionManager extends EventEmitter {
     };
     const args = ['--session-id', id];
     if (o.worktree) {
-      meta.worktree = worktreeName(o.name || prompt || path.basename(cwd));
-      args.push('--worktree', meta.worktree);
+      // Made by the app, not with Claude Code's --worktree: that one ends with an error in a folder Claude was not
+      // trusted in yet, without asking. In the worktree Claude asks as usual, and the answer and the task follow.
+      const w = addWorktree(cwd, o.name || prompt || path.basename(cwd));
+      meta.worktree = w.name;
+      meta.worktreePath = w.dir;
     }
     if (meta.model) args.push('--model', meta.model);
     const e = this.newEntry(meta);
@@ -475,12 +576,9 @@ export class SessionManager extends EventEmitter {
     };
     if (o.worktree) {
       // Codex has no worktree option of its own, so the app makes one the same way Claude Code does.
-      const name = worktreeName(o.name || prompt || path.basename(cwd));
-      const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, windowsHide: true, encoding: 'utf8' }).trim();
-      const dir = path.join(root, '.claude', 'worktrees', name);
-      execFileSync('git', ['worktree', 'add', '-b', `worktree-${name}`, dir], { cwd: root, windowsHide: true, encoding: 'utf8' });
-      meta.worktree = name;
-      meta.worktreePath = dir;
+      const w = addWorktree(cwd, o.name || prompt || path.basename(cwd));
+      meta.worktree = w.name;
+      meta.worktreePath = w.dir;
     }
     const e = this.newEntry(meta);
     this.entries.set(id, e);
@@ -530,7 +628,32 @@ export class SessionManager extends EventEmitter {
     e.buffer = '';
     this.emit('reset', id);
     e.meta.ranThisRun = true;
-    this.spawn(e, this.resumeArgs(e.meta), undefined, cols, rows);
+    // A Claude conversation that never started (no transcript) gets the task it was made with again.
+    const never = agentOf(e.meta) === 'claude' && !findTranscript(e.meta.claudeSessionId);
+    // Made before iAgentHub made worktrees itself: Claude Code's --worktree may have ended before making it.
+    if (never && e.meta.worktree && !(e.meta.worktreePath && fs.existsSync(e.meta.worktreePath))) {
+      const w = addWorktree(e.meta.cwd, e.meta.name || e.meta.worktree);
+      e.meta.worktree = w.name;
+      e.meta.worktreePath = w.dir;
+    }
+    this.spawn(e, this.resumeArgs(e.meta), never ? e.meta.firstPrompt : undefined, cols, rows);
+  }
+
+  /**
+   * Starts the agent of an instance again: also when its terminal stands at a shell after the agent ended there.
+   * Does nothing while the agent still runs.
+   */
+  async startAgain(id: string, cols: number, rows: number) {
+    const e = this.entries.get(id);
+    if (!e) throw new Error('That instance is not there any more.');
+    const proc = e.proc;
+    if (proc) {
+      if (!this.atShell(id)) throw new Error('It is still running.');
+      this.kill(id);
+      for (let i = 0; i < 50 && e.proc === proc; i++) await new Promise((r) => setTimeout(r, 100));
+      if (e.proc === proc) throw new Error('Its terminal did not close; close the instance and try again.');
+    }
+    this.restart(id, cols, rows);
   }
 
   /** A conversation with no messages has no transcript yet; it cannot be resumed, so it starts fresh with the same id. */
@@ -568,11 +691,14 @@ export class SessionManager extends EventEmitter {
 
   private spawn(e: Entry, claudeArgs: string[], prompt: string | undefined, cols: number, rows: number) {
     const codex = agentOf(e.meta) === 'codex';
-    // Team instances are started by the manager's plan, not by the user one by one: no servers for them.
-    const servers = this.mayUseServers(codex ? 'codex' : 'claude') && !e.meta.team;
+    // Server access as the user set it for this agent, for team instances too; each server is still approved by the user.
+    const servers = this.mayUseServers(codex ? 'codex' : 'claude');
+    if (codex) keepUserAccess(e.meta.cwd);
     const manager = e.meta.team?.role === 'manager';
-    const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string } = codex
-      ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '')
+    // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
+    const trustDirs = codex && this.claudeTrust() ? [...new Set([this.runDir(e.meta), path.resolve(e.meta.cwd)])] : [];
+    const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string } = codex
+      ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined)
       : buildLaunch(this.claudeChrome() ? [...claudeArgs, '--chrome'] : claudeArgs, prompt, manager ? this.managerPrompt() : '');
     // The key for server access goes only to agents the user allowed it.
     e.token = servers ? randomBytes(32).toString('hex') : undefined;
@@ -582,6 +708,10 @@ export class SessionManager extends EventEmitter {
     else delete env.IAGENTHUB_TEAM_TOKEN;
     if (spec.exe) env.IAGENTHUB_CODEX_EXE = spec.exe;
     else delete env.IAGENTHUB_CODEX_EXE;
+    if (spec.trustEnv) env.IAGENTHUB_TRUST = spec.trustEnv;
+    else delete env.IAGENTHUB_TRUST;
+    if (spec.addDirEnv) env.IAGENTHUB_ADD_DIR = spec.addDirEnv;
+    else delete env.IAGENTHUB_ADD_DIR;
     let proc: pty.IPty;
     try {
       proc = pty.spawn(spec.file, spec.args, {
@@ -601,6 +731,7 @@ export class SessionManager extends EventEmitter {
     e.trustAnswered = false;
     e.spawnedAt = Date.now();
     e.draft = false;
+    e.hubDraft = false;
     e.startPrompt = codex ? undefined : prompt || undefined;
     e.reported = false;
     e.agentEnded = false;
@@ -678,6 +809,7 @@ export class SessionManager extends EventEmitter {
     clearTimeout(e.startTimer);
     switch (ev.kind) {
       case 'prompt':
+        e.codexPrompts = (e.codexPrompts ?? 0) + 1;
         e.codexAsk = false;
         e.codexMute = Date.now() + 3000;
         this.setStatus(e, 'working', { lastPrompt: ev.text, firstPrompt: m.firstPrompt ?? ev.text, activity: 'Thinking…', waitingReason: undefined });
@@ -867,7 +999,8 @@ export class SessionManager extends EventEmitter {
 
   /** Text was typed into its terminal and not sent yet. */
   hasDraft(id: string): boolean {
-    return !!this.entries.get(id)?.draft;
+    const e = this.entries.get(id);
+    return !!e?.draft && !e.hubDraft;
   }
 
   /** Context window of a conversation, as Claude Code reports it. */
@@ -918,6 +1051,7 @@ export class SessionManager extends EventEmitter {
       proc.write('\x1b');
       await wait(700);
     }
+    if (agentOf(e.meta) === 'codex') return this.sayCodex(e, proc, text);
     const from = e.offset;
     const want = text.replace(/\s+/g, '').slice(0, 14);
     proc.write(asPaste(text));
@@ -938,12 +1072,58 @@ export class SessionManager extends EventEmitter {
     return false;
   }
 
+  /**
+   * Codex on Windows takes a paste in key by key, and an Enter that comes while it still does becomes a new line, so a
+   * long message stayed in its input. Enter waits until its screen has been quiet for a moment, and is pressed again
+   * when Codex did not start on it. If it still does not start, the text counts as typed and not sent: it is not typed
+   * a second time.
+   */
+  private async sayCodex(e: Entry, proc: pty.IPty, text: string): Promise<boolean> {
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const id = e.meta.id;
+    const from = e.offset;
+    const before = e.codexPrompts ?? 0;
+    // Typed by iAgentHub before and still in the input: it is not typed again.
+    const again = !!(e.draft && e.hubDraft);
+    if (!again) proc.write(asPaste(text));
+    e.draft = true;
+    e.hubDraft = true;
+    let last = e.offset;
+    let quietSince = Date.now();
+    const t0 = Date.now();
+    while (!again && Date.now() - t0 < 90_000) {
+      await wait(100);
+      if (e.proc !== proc) return false;
+      if (e.offset !== last) {
+        last = e.offset;
+        quietSince = Date.now();
+      } else if (e.offset > from && Date.now() - quietSince >= 800) break;
+    }
+    for (let k = 0; k < 3; k++) {
+      // Something asked in the meantime: Enter would answer it.
+      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id)) return false;
+      proc.write('\r');
+      for (let i = 0; i < 30; i++) {
+        await wait(100);
+        if (e.proc !== proc) return false;
+        if ((e.codexPrompts ?? 0) > before) {
+          e.draft = false;
+          e.hubDraft = false;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   write(id: string, data: string) {
     const e = this.entries.get(id);
     if (!e?.proc) return;
     e.proc.write(data);
     // What is typed but not sent yet; keys and reports of the terminal (Esc, arrows, mouse, focus) are not text.
     const pasted = data.startsWith('\x1b[200~');
+    // Keys of the user's own: what is in the input is theirs now.
+    if (!data.startsWith('\x1b[') || pasted) e.hubDraft = false;
     if (data === '\x03' || (!pasted && /^[^\x1b]*[\r\n]/.test(data))) e.draft = false;
     else if (e.meta.status !== 'waiting' && (pasted ? data.length > 12 : !data.startsWith('\x1b') && data.replace(/[\x00-\x1f\x7f]/g, '') !== '')) e.draft = true;
     // Answering a question Codex showed on screen: it carries on, the next file entry tells what it does.

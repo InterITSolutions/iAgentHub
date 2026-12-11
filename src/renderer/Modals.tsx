@@ -8,12 +8,15 @@ import { dateLabel, displayName, firstLine, folderName } from './util';
 /** Open dialogs, newest last: Escape closes only the one on top. */
 const openModals: symbol[] = [];
 
-export function Modal({ title, onClose, children, wide, className }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; className?: string }) {
+export function Modal({ title, onClose, children, wide, className, onEscape }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean; className?: string; /** Takes Esc first: true when it did something with it, and the dialog stays open. */ onEscape?: (e: KeyboardEvent) => boolean }) {
+  const escRef = useRef(onEscape);
+  escRef.current = onEscape;
   useEffect(() => {
     const me = Symbol(title);
     openModals.push(me);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && openModals[openModals.length - 1] === me) {
+        if (escRef.current?.(e)) return;
         e.stopPropagation();
         onClose();
       }
