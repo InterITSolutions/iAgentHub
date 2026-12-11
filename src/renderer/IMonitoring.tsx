@@ -1,0 +1,230 @@
+import { useEffect, useState } from 'react';
+import type { AgentKind, IMonitoringState, Prefs, Schedule } from '../shared/types';
+import { ServerAgents } from './Access';
+import { useCodexState } from './Agents';
+import { errorText, hub } from './api';
+import { blank, ScheduleEditor } from './Extras';
+import { ConfirmButton } from './ui';
+import { dateLabel } from './util';
+
+/** The task of the daily check; the user can change it before saving. */
+const DAILY_TASK =
+  'Check iMonitoring through iAgentHub: the active alarms and the devices that are down or in warning, in every tenant you can read. ' +
+  'List them most serious first and say for each what it most likely means. ' +
+  'Where the cause is not clear and the machine is among the servers you may ask for, ask for access to it (I approve it in iAgentHub or on Telegram) ' +
+  'and look into it with read-only commands only: logs, services, disk, memory. Change nothing. End with what you suggest to do.';
+
+function host(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+function statusText(n: number): string {
+  if (n === 0) return 'not reached';
+  if (n === 200) return 'OK';
+  return String(n);
+}
+
+/** Settings → iMonitoring: tenants reached with their API key, the daily check, and what the agents read. */
+export function IMonitoringPanel({ prefs }: { prefs: Prefs }) {
+  const [st, setSt] = useState<IMonitoringState | null>(null);
+  const [url, setUrl] = useState('');
+  const [key, setKey] = useState('');
+  const [agents, setAgents] = useState<AgentKind[]>(['claude', 'codex']);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const [naming, setNaming] = useState<{ id: string; name: string } | null>(null);
+  const [daily, setDaily] = useState<Schedule | null>(null);
+  const [codex] = useCodexState();
+
+  useEffect(() => {
+    void hub.imonitoring().then(setSt);
+    return hub.onIMonitoring(setSt);
+  }, []);
+
+  const act = async (what: string, fn: () => Promise<IMonitoringState>) => {
+    setBusy(what);
+    setError('');
+    setNote('');
+    try {
+      setSt(await fn());
+      return true;
+    } catch (e) {
+      setError(errorText(e));
+      return false;
+    } finally {
+      setBusy('');
+    }
+  };
+
+  if (!st) return <p className="set-desc">Loading…</p>;
+  const list = st.connections;
+  return (
+    <div className="setup imon">
+      <p className="set-intro">
+        Connect iMonitoring so Claude and Codex can read your devices, sensors, alarms and their history, and look into the machine behind an alarm through Server access when you
+        approve it. They only read: iAgentHub sends nothing but read requests, and the key stays sealed on this computer. Agents never see it.
+      </p>
+
+      {list.length > 0 && (
+        <div className="prompt-list">
+          {list.map((c) => (
+            <div key={c.id} className="prompt-item">
+              <div className="prompt-text">
+                {naming?.id === c.id ? (
+                  <form
+                    className="imonitor-rename"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (await act('rename', () => hub.imonitoringRename(c.id, naming.name))) setNaming(null);
+                    }}
+                  >
+                    <input autoFocus value={naming.name} onChange={(e) => setNaming({ id: c.id, name: e.target.value })} aria-label="Name of the tenant" maxLength={60} />
+                    <button className="btn small primary" disabled={!!busy}>
+                      Save
+                    </button>
+                    <button type="button" className="btn small ghost" onClick={() => setNaming(null)}>
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <div className="set-title">
+                    {c.name} {c.error ? <span className="badge warn">Needs a look</span> : <span className="badge ok">Connected</span>}
+                  </div>
+                )}
+                <div className="set-desc">
+                  {host(c.url)}
+                  {c.tenant?.slug ? ` · tenant ${c.tenant.slug}` : ''} · key <code>{c.keyHint}</code>
+                  {c.checkedAt ? ` · checked ${dateLabel(c.checkedAt)}` : ''}
+                </div>
+                {c.error && <div className="git-error">{c.error}</div>}
+              </div>
+              <div className="prompt-actions">
+                <ServerAgents value={c.agents} onChange={(a) => void act('agents', () => hub.imonitoringSetAgents(c.id, a))} disabled={!!busy} label="Who may read this tenant" />
+                <button className="btn small ghost" disabled={!!busy} onClick={() => void act('test', () => hub.imonitoringTest(c.id))} title="Check that the key still works">
+                  {busy === 'test' ? 'Checking…' : 'Check'}
+                </button>
+                <button className="btn small ghost" disabled={!!busy} onClick={() => setNaming({ id: c.id, name: c.name })}>
+                  Rename
+                </button>
+                <ConfirmButton label="Remove" confirmLabel="Remove?" danger className="small" onConfirm={() => void act('remove', () => hub.imonitoringRemove(c.id))} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <form
+        className="form imonitor-add"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const had = list.length;
+          if (await act('add', () => hub.imonitoringAdd({ url, key, agents }))) {
+            setKey('');
+            setNote(had === 0 ? 'Connected. New instances know it at once; instances already open learn it when you restart them.' : 'Saved.');
+          }
+        }}
+      >
+        <div className="set-title">{list.length ? 'Connect another tenant, or give one a new key' : 'Connect a tenant'}</div>
+        <p className="set-desc">
+          In iMonitoring, open Settings → API access and create a key; read access is enough. Each tenant has its own key, so a company with several tenants connects each one.
+        </p>
+        <label className="field">
+          <span>Address of iMonitoring</span>
+          <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://monitoring.example.com" spellCheck={false} autoComplete="off" />
+        </label>
+        <label className="field">
+          <span>API key</span>
+          <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="imn_v1_…" spellCheck={false} autoComplete="off" />
+        </label>
+        <div className="field agent-field">
+          <span>Who may read it</span>
+          <ServerAgents value={agents} onChange={setAgents} label="Who may read this tenant" />
+        </div>
+        {!st.secure && <div className="git-error">This computer has no system key store, so iAgentHub can not keep a key safely and will not save one.</div>}
+        <div>
+          <button className="btn small primary" disabled={!!busy || !url.trim() || !key.trim() || !st.secure}>
+            {busy === 'add' ? 'Checking the key…' : 'Connect'}
+          </button>
+        </div>
+      </form>
+
+      {error && <div className="git-error">{error}</div>}
+      {note && <p className="set-desc imonitor-note">{note}</p>}
+
+      {list.length > 0 && (
+        <div className="imonitor-daily">
+          <div className="set-title">Daily check</div>
+          <p className="set-desc">
+            A scheduled task that looks at the alarms every morning and tells you what they mean. When the cause is not clear, it asks you for the server behind the alarm, here or on
+            Telegram, and only reads there. The answer comes to Telegram too when it is linked.
+          </p>
+          {daily ? (
+            <ScheduleEditor
+              s={daily}
+              codex={codex}
+              computers={[]}
+              onChange={setDaily}
+              onCancel={() => setDaily(null)}
+              onSave={async () => {
+                setError('');
+                try {
+                  await hub.saveSchedule(daily);
+                  setDaily(null);
+                  setNote('Added. You find it under Scheduled tasks, where you can change or pause it.');
+                } catch (e) {
+                  setError(errorText(e));
+                }
+              }}
+            />
+          ) : (
+            <button
+              className="btn small"
+              onClick={() => {
+                const b = blank(prefs.defaultAgent ?? 'claude', prefs.lastCwd || prefs.projectsRoot || '');
+                setNote('');
+                setDaily({ ...b, name: 'iMonitoring daily check', task: DAILY_TASK, when: { ...b.when, kind: 'daily', time: '08:00' } });
+              }}
+            >
+              Add a daily check
+            </button>
+          )}
+        </div>
+      )}
+
+      {st.log.length > 0 && (
+        <div className="imonitor-log">
+          <div className="set-title">What the agents read</div>
+          <table className="imonitor-table">
+            <thead>
+              <tr>
+                <th>When</th>
+                <th>Instance</th>
+                <th>Tenant</th>
+                <th>What</th>
+                <th>Answer</th>
+              </tr>
+            </thead>
+            <tbody>
+              {st.log.slice(0, 30).map((l, i) => (
+                <tr key={`${l.at}-${i}`} className={l.status === 200 ? '' : 'bad'}>
+                  <td>{dateLabel(l.at)}</td>
+                  <td>{l.instance}</td>
+                  <td>{l.tenant}</td>
+                  <td>
+                    <code>{l.path}</code>
+                  </td>
+                  <td>{statusText(l.status)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}

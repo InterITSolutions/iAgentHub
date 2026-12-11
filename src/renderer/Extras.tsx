@@ -366,7 +366,7 @@ function whenText(s: Schedule): string {
   return `${label} at ${w.time}`;
 }
 
-function blank(agent: AgentKind, cwd: string): Schedule {
+export function blank(agent: AgentKind, cwd: string): Schedule {
   const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
   return { id: '', name: '', cwd, agent, task: '', worktree: false, enabled: true, when: { kind: 'weekly', time: '08:00', days: [1, 2, 3, 4, 5], date: tomorrow } };
 }
@@ -463,7 +463,7 @@ export function SchedulesPanel({ prefs }: { prefs: Prefs }) {
   );
 }
 
-function ScheduleEditor({
+export function ScheduleEditor({
   s,
   codex,
   computers,

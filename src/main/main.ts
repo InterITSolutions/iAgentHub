@@ -34,6 +34,7 @@ import { GroupStore } from './groups';
 import { registerStats } from './stats';
 import { PromptStore } from './prompts';
 import { TelegramManager } from './telegram';
+import { IMonitoringManager } from './imonitoring';
 import { UpdateChecker } from './updates';
 import { CodexUpdater } from './codexupdate';
 import { ScheduleManager } from './schedules';
@@ -68,6 +69,7 @@ let groups: GroupStore;
 let undo: UndoStore;
 let prompts: PromptStore;
 let telegram: TelegramManager;
+let imon: IMonitoringManager | undefined;
 let updates: UpdateChecker;
 let codexUpdates: CodexUpdater;
 let schedules: ScheduleManager;
@@ -370,6 +372,8 @@ async function init() {
   onHostGone((code) => console.error('[terminals] the terminal process ended by itself, code', code));
   // An agent gets the key for servers only when at least one server is allowed for it.
   manager.mayUseServers = (agent) => access.usable(agent);
+  // Told about iMonitoring only when the user allowed at least one tenant for this agent.
+  manager.mayUseMonitoring = (agent) => imon?.usable(agent) ?? false;
   manager.managerPrompt = managerPrompt;
   manager.claudeChrome = () => !!prefs.data.claudeChrome;
   manager.claudeTrust = () => !!prefs.data.claudeTrust;
@@ -441,6 +445,8 @@ async function init() {
   access.defaultAgents = serverAgents;
   access.agentOf = (hubId) => manager.list().find((x) => x.id === hubId)?.agent ?? 'claude';
   access.fillAgents(serverAgents());
+  imon = new IMonitoringManager(path.join(hubDir, 'imonitoring.json'));
+  imon.on('changed', (st) => send('hub:imonitoring', st));
   google = new GoogleManager(hubDir);
   // Other computers of the user: kept in the app folder, because the data folder could be shared or moved.
   devices = new DeviceManager(userData, {
@@ -578,7 +584,7 @@ async function init() {
           reason: /create_draft$/i.test(tool) ? 'iAgentHub: this saves a Gmail draft with your signature.' : 'iAgentHub: this sends an email with your signature. Check the recipients, subject and text first.',
           updatedInput: mail,
         };
-      return guardToolUse(p, access.protectedFiles(), ['prefs.json', 'telegram.json', 'teams.json', 'chats.json', 'conversations.json'].map((f) => path.join(storage.hubDataDir, f)));
+      return guardToolUse(p, [...access.protectedFiles(), ...(imon?.protectedFiles() ?? [])], ['prefs.json', 'telegram.json', 'teams.json', 'chats.json', 'conversations.json'].map((f) => path.join(storage.hubDataDir, f)));
     },
     onAccess: (c) => handleAccess(c),
     onTeam: (c) => {
@@ -590,6 +596,7 @@ async function init() {
     },
     onStatusLine: (body) => usage.report(body),
     onChat: (c) => (chats ? chats.send(c.hubId, c.body) : { status: 503, text: 'iAgentHub is still starting.' }),
+    onMonitoring: (c) => handleMonitoring(c),
   });
   if (!srv.ok) hookServerError = srv.error;
 
@@ -758,6 +765,11 @@ function createWindow() {
     quitting = true;
     manager.killAll();
   });
+  // Windows shuts down, restarts or signs out: note which instances are open now, before it ends their programs.
+  win.on('session-end', () => {
+    quitting = true;
+    manager.killAll();
+  });
   win.on('closed', () => {
     win = null;
   });
@@ -832,6 +844,27 @@ async function handleAccess(c: AccessCall): Promise<{ status: number; text: stri
   if (c.route === '/access/api')
     return access.run(s.id, displayName(s), 'api', entry, { method: h('x-method') || c.query.get('method') || 'GET', path: h('x-path') || c.query.get('path') || '', body: c.body || undefined, timeout }, agent);
   return { status: 404, text: 'Use /access/list, /access/ssh or /access/api.' };
+}
+
+/** An agent reading iMonitoring. Only instances this app started, with their key, and only tenants allowed for their agent. */
+async function handleMonitoring(c: AccessCall): Promise<{ status: number; text: string }> {
+  if (!imon) return { status: 503, text: 'iAgentHub is still starting.' };
+  const s = manager.list().find((x) => x.id === c.hubId && x.managed && x.alive);
+  const token = String(c.headers['x-iagenthub-token'] ?? '').trim();
+  const agent = s?.agent ?? 'claude';
+  if (s && !imon.usable(agent)) return imon.handle({ route: c.route, query: '', tenant: '', agent, instance: displayName(s) });
+  if (!s || !manager.tokenMatches(s.id, token))
+    return {
+      status: 403,
+      text: s
+        ? 'This instance was started before iMonitoring was connected, so it has no key for it. Restart it in iAgentHub (or start a new one) and ask again.'
+        : 'Only instances started in iAgentHub can read iMonitoring. Send the headers X-iAgentHub-Id with $env:IAGENTHUB_ID and X-iAgentHub-Token with $env:IAGENTHUB_TOKEN.',
+    };
+  const v = c.headers['x-tenant'];
+  const tenant = String((Array.isArray(v) ? v[0] : v) ?? c.query.get('tenant') ?? '').trim();
+  const q = new URLSearchParams(c.query);
+  q.delete('tenant');
+  return imon.handle({ route: c.route, query: q.toString(), tenant, agent, instance: displayName(s) });
 }
 
 function onStatus(s: HubSession, prev: string) {
@@ -1018,6 +1051,12 @@ function registerIpc() {
   ipcMain.handle('hub:telegramSet', (_e, patch: Partial<TelegramState>) => telegram.set(patch ?? {}));
   ipcMain.handle('hub:telegramTest', () => telegram.test());
   ipcMain.handle('hub:telegramForget', () => telegram.forget());
+  ipcMain.handle('hub:imonitoring', () => imon!.state());
+  ipcMain.handle('hub:imonitoringAdd', (_e, input: { url: string; key: string; agents?: AgentKind[] }) => imon!.add({ url: String(input?.url ?? ''), key: String(input?.key ?? ''), agents: Array.isArray(input?.agents) ? input.agents : undefined }));
+  ipcMain.handle('hub:imonitoringRemove', (_e, id: string) => imon!.remove(String(id)));
+  ipcMain.handle('hub:imonitoringSetAgents', (_e, id: string, agents: AgentKind[]) => imon!.setAgents(String(id), Array.isArray(agents) ? agents : []));
+  ipcMain.handle('hub:imonitoringRename', (_e, id: string, name: string) => imon!.rename(String(id), String(name ?? '')));
+  ipcMain.handle('hub:imonitoringTest', (_e, id: string) => imon!.test(String(id)));
   ipcMain.handle('hub:updates', (_e, check?: boolean) => (check ? updates.check() : updates.state()));
   ipcMain.handle('hub:updateInstall', () =>
     updates.install(() => {

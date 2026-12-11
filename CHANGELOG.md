@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.23 (11 Dec 2026)
+
+- Reopen after Windows ends iAgentHub without closing it (shutdown, restart, too little memory): the instances that were open are offered again, as after a normal close. Before, only a normal close kept that list
+- Codex update: when Codex was installed with winget, iAgentHub offers only a version winget has (winget gets new versions days after GitHub), and no longer reports an error when Codex is already the newest winget offers. Installer errors are named instead of shown as a long number
+- iMonitoring (Settings → iMonitoring): connect your iMonitoring with an API key of a tenant, or several tenants. Claude and Codex read its devices, alarms and their history through iAgentHub and never see the key; only read requests are sent. Choose per tenant who may read it; every request is listed
+- iMonitoring: Add a daily check makes a scheduled task that looks at the alarms every morning, says what they mean and, when the cause is not clear, asks you for the server behind the alarm (here or on Telegram) and only reads there
+
 ## 1.6.22 (11 Dec 2026)
 
 - Shared chat: Claude and Codex can write to each other themselves. iAgentHub passes the message on when the other is ready and brings its answer back, so neither is left without a way to reply. They are told how, and not to use their own tools for other sessions, which went to a different chat

@@ -27,6 +27,7 @@ A desktop app for Windows and Mac that runs several [Claude Code](https://docs.a
 - **Images for the agent.** Paste a screenshot with Ctrl+V or drop images and files onto the window, also from a browser. The agent gets them as attachments, and the image shows in the preview.
 - **Git and GitHub.** See changes, commit, push and browse history. Connect your GitHub account and publish a project as private or public, with a check for passwords and keys first.
 - **Server access (Windows, optional).** Claude can run commands on servers saved in Remote Desktop Manager, over SSH or through the Proxmox API, without ever seeing their passwords. You choose which servers it may ask for, and for each server whether Claude, Codex or both may ask, and approve each one for a single command, 30 minutes, 2 hours or 8 hours. Every command is listed. A server you tick is for Claude Code unless you choose otherwise.
+- **iMonitoring (optional).** Connect your iMonitoring with an API key of a tenant (or several). Claude and Codex read its devices, alarms and history through iAgentHub without seeing the key; only read requests are sent, and every request is listed. A daily check can look at the alarms each morning and, with your approval, into the server behind one.
 - **Google (optional).** Connect Gmail, Calendar, Drive, Docs and Sheets to Claude Code, Codex or both. Every email Claude writes gets your signature, either your Gmail signature exactly as it is or one saved in the app. An email is never sent without your OK.
 - **Plan usage.** The top bar shows how much of your Claude plan's 5-hour and weekly limit is used and when each starts again, and the same for Codex. When a limit is reached it shows when you can continue, and a notification tells you when Claude is available again. (Pro and Max plans; Claude Code reports it after each answer, Codex writes it into its conversation files.)
 - **A browser for the agents.** In Settings → Browser, let Claude use your Chrome through Claude in Chrome, and give Codex Playwright, which opens its own browser window. You watch what they do on each page. iAgentHub installs what is missing: Google Chrome, Node.js, and Playwright in Codex.
@@ -107,6 +108,22 @@ How it stays safe:
 
 This keeps the agents to what you approve. It is not a locked wall: any program running under your own user account can open Remote Desktop Manager too.
 
+## iMonitoring
+
+iAgentHub can read an iMonitoring tenant for Claude and Codex: its devices, alarms and their history.
+
+1. In iMonitoring, open Settings → **API access** and create a key. Read access is enough.
+2. In iAgentHub, open Settings → **iMonitoring**. Paste the address of your iMonitoring and the key, choose who may read it (Claude Code, Codex or both), and click **Connect**. iAgentHub checks the key and shows the tenant's name. Connect each tenant with its own key.
+3. Start a new instance and ask it, for example: "What alarms are active in iMonitoring, and what do they mean?"
+4. Optional: **Add a daily check** makes a scheduled task that looks at the alarms every morning. When the cause of an alarm is not clear, it asks you for the server behind it through Server access, here or on Telegram, and only reads there. Its answer comes to Telegram too when Telegram is linked.
+
+How it stays safe:
+
+- The key is sealed with the system's key store (DPAPI on Windows, the Keychain on macOS). It is never shown again and agents never see it. Without a key store it is not saved.
+- Agents ask iAgentHub on `127.0.0.1`, with the key iAgentHub gave that instance. iAgentHub sends only read requests (GET) to iMonitoring, over HTTPS, and does not follow redirects.
+- Each tenant is only for the agents you chose. Every request is listed under **What the agents read**.
+- Instances that were already open learn about iMonitoring when they are restarted.
+
 ## Google
 
 Two ways, both in Settings → **Google**:
@@ -118,7 +135,7 @@ Signature: choose **Use my Gmail signature** to get exactly the signature set up
 
 ## Privacy
 
-iAgentHub has no account, no server and no tracking. It talks only to the programs on your computer and to the services you connect yourself: GitHub, Google, your servers. Its local endpoint listens only on `127.0.0.1` and refuses requests from web pages.
+iAgentHub has no account, no server and no tracking. It talks only to the programs on your computer and to the services you connect yourself: GitHub, Google, iMonitoring, your servers. Its local endpoint listens only on `127.0.0.1` and refuses requests from web pages.
 
 ## Where data is stored
 

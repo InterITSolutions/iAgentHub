@@ -169,3 +169,24 @@
 .agent-scope-row.on { border-color: var(--ink-4); background: var(--ink-3); }
 .agent-scope-row input { margin: 0; accent-color: var(--focus); }
 .agent-scope-note { margin: 2px 0 0; padding: 8px 10px; border-radius: var(--radius-s); background: rgba(244, 183, 64, 0.08); color: var(--waiting); font-size: 12px; line-height: 1.45; }
+
+/* Settings → iMonitoring */
+.imon .prompt-item { align-items: flex-start; }
+.imon .prompt-item .git-error { margin-top: 6px; }
+.imonitor-rename { display: flex; gap: 6px; align-items: center; margin-bottom: 2px; }
+.imonitor-rename input {
+  flex: 1; min-width: 0; height: 28px; padding: 0 8px; color: var(--text); background: var(--ink-0);
+  border: 1px solid var(--ink-4); border-radius: var(--radius-s); outline: none; font-size: 13px;
+}
+.imonitor-rename input:focus { border-color: var(--focus); }
+.imonitor-add { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--ink-1); margin: 4px 0 12px; }
+.imonitor-add .set-desc { margin-bottom: 8px; }
+.imonitor-add input[type='password'] { font-family: 'JetBrains Mono', monospace; }
+.imonitor-note { margin: 6px 0 12px; color: var(--text-2); }
+.imonitor-daily, .imonitor-log { margin-top: 18px; }
+.imonitor-daily .set-desc { margin-bottom: 8px; }
+.imonitor-table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12px; }
+.imonitor-table th { text-align: left; font-weight: 500; color: var(--text-3); padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); }
+.imonitor-table td { padding: 5px 8px 5px 0; color: var(--text-2); border-bottom: 1px solid var(--line); vertical-align: top; }
+.imonitor-table td code { font-family: 'JetBrains Mono', monospace; font-size: 11px; word-break: break-all; }
+.imonitor-table tr.bad td:last-child { color: var(--error); }

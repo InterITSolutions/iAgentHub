@@ -33,6 +33,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 interface Entry {
   meta: HubSession;
   proc?: pty.IPty;
+  /** When its program ended by itself, and whether the user ended it; for reopening after Windows stops the app. */
+  endedAt?: number;
+  userEnded?: boolean;
   buffer: string;
   /** Total characters ever emitted for this entry; terminal chunks are positioned by it. */
   offset: number;
@@ -125,8 +128,9 @@ function buildCodexLaunch(
   extraSystem = '',
   trustDirs: string[] = [],
   addDir?: string,
+  more = '',
 ): { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string } {
-  const sys = 'developer_instructions=' + JSON.stringify(CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : '') + (extraSystem ? ` ${extraSystem}` : ''));
+  const sys = 'developer_instructions=' + JSON.stringify(CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : '') + more + (extraSystem ? ` ${extraSystem}` : ''));
   // Folders the user lets iAgentHub trust: trusted for this run only, Codex's own settings file is not touched.
   // Written with TOML's single-quoted strings and no double quotes: Windows PowerShell 5.1 splits an argument that has
   // double quotes and spaces (a folder like "My Projects"). A folder name with a single quote is left to Codex to ask.
@@ -167,8 +171,8 @@ function buildCodexLaunch(
   return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: prompt, sysEnv: sys, exe: found?.file, trustEnv: trust, addDirEnv: addDir };
 }
 
-function buildLaunch(claudeArgs: string[], prompt?: string, extraSystem = ''): { file: string; args: string[]; promptEnv?: string; sysEnv: string } {
-  const system = extraSystem ? `${HUB_SYSTEM_PROMPT} ${extraSystem}` : HUB_SYSTEM_PROMPT;
+function buildLaunch(claudeArgs: string[], prompt?: string, extraSystem = '', more = ''): { file: string; args: string[]; promptEnv?: string; sysEnv: string } {
+  const system = HUB_SYSTEM_PROMPT + more + (extraSystem ? ` ${extraSystem}` : '');
   if (process.platform === 'win32') {
     const pwsh = findOnPath('pwsh.exe');
     let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; try { claude ' + claudeArgs.join(' ') + ' --append-system-prompt $env:IAGENTHUB_SYSTEM';
@@ -373,6 +377,26 @@ const CODEX_SERVER_PROMPT =
   'The user approves each server in iAgentHub for a limited time. If the answer says it is waiting for approval, run the same request again. ' +
   'If the user says no, do not ask again. Never read files of Remote Desktop Manager or of iAgentHub yourself, and never try to read passwords.';
 
+/** Added when the user allowed iMonitoring for this agent (Settings → iMonitoring). The details come from GET /imon. */
+const IMON_PROMPT = (() => {
+  const win = process.platform === 'win32';
+  const curl = win ? 'curl.exe' : 'curl';
+  const hdr = win
+    ? '-H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN"'
+    : '-H "X-iAgentHub-Id: $IAGENTHUB_ID" -H "X-iAgentHub-Token: $IAGENTHUB_TOKEN"';
+  return (
+    ' iAgentHub is also connected to iMonitoring, the user\'s monitoring: devices, sensors, alarms and their history, read-only, without you ever seeing its key. ' +
+    'Use it when the user asks about monitoring, alarms, errors or the state of their machines, or when a task tells you to check it. ' +
+    `First see the tenants and paths: ${curl} -s http://127.0.0.1:47821/imon ${hdr}. ` +
+    `Then read a path, for example: ${curl} -s "http://127.0.0.1:47821/imon/v1/alarms?status=active" ${hdr} (add -H "X-Tenant: <name>" when there is more than one tenant). ` +
+    'To look into a machine behind an alarm, ask for it through server access as usual if it is among your servers; the user approves it. ' +
+    'Say what you found and what you suggest; change nothing on a machine unless the user asks you to.'
+  );
+})();
+
+/** An instance whose program ended this recently, not by the user, still counts as open when the app ends. */
+const JUST_ENDED_MS = 15_000;
+
 const INHERITED_SESSION_VARS = new Set(['CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_EFFORT', 'AI_AGENT', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION']);
 
 /** The terminal shows the prompt of a shell: PowerShell, or the usual prompt on macOS and Linux. */
@@ -414,6 +438,8 @@ export class SessionManager extends EventEmitter {
 
   /** Whether an agent may use Server access; set by the app from the user's choice. */
   mayUseServers: (agent: AgentKind) => boolean = (a) => a === 'claude';
+  /** Whether an agent may read iMonitoring; set by the app (Settings → iMonitoring). */
+  mayUseMonitoring: (agent: AgentKind) => boolean = () => false;
   /** Set by the app: Claude starts with Claude in Chrome turned on (Settings → Browser). */
   claudeChrome: () => boolean = () => false;
   /** Whether iAgentHub answers Claude's "trust this folder" question with Yes. */
@@ -476,7 +502,9 @@ export class SessionManager extends EventEmitter {
       .filter((e) => e.meta.managed)
       .map((e) => {
         const { activity: _a, waitingReason: _w, alive: _l, ranThisRun: _r, ...rest } = e.meta;
-        return rest;
+        // Kept up to date while the app runs, so the list survives when Windows ends the app without closing it
+        // (shutdown, restart, too little memory). Closing the app normally sets it in killAll.
+        return this.closing ? rest : { ...rest, openAtExit: this.wasRunning(e) };
       });
     try {
       fs.mkdirSync(path.dirname(this.storeFile), { recursive: true });
@@ -693,15 +721,16 @@ export class SessionManager extends EventEmitter {
     const codex = agentOf(e.meta) === 'codex';
     // Server access as the user set it for this agent, for team instances too; each server is still approved by the user.
     const servers = this.mayUseServers(codex ? 'codex' : 'claude');
+    const monitoring = this.mayUseMonitoring(codex ? 'codex' : 'claude');
     if (codex) keepUserAccess(e.meta.cwd);
     const manager = e.meta.team?.role === 'manager';
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
     const trustDirs = codex && this.claudeTrust() ? [...new Set([this.runDir(e.meta), path.resolve(e.meta.cwd)])] : [];
     const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string } = codex
-      ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined)
-      : buildLaunch(this.claudeChrome() ? [...claudeArgs, '--chrome'] : claudeArgs, prompt, manager ? this.managerPrompt() : '');
-    // The key for server access goes only to agents the user allowed it.
-    e.token = servers ? randomBytes(32).toString('hex') : undefined;
+      ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined, monitoring ? IMON_PROMPT : '')
+      : buildLaunch(this.claudeChrome() ? [...claudeArgs, '--chrome'] : claudeArgs, prompt, manager ? this.managerPrompt() : '', monitoring ? IMON_PROMPT : '');
+    // The key for server access and iMonitoring goes only to agents the user allowed one of them; each checks its own allowance.
+    e.token = servers || monitoring ? randomBytes(32).toString('hex') : undefined;
     e.teamToken = manager ? randomBytes(32).toString('hex') : undefined;
     const env = childEnv(e.meta.id, e.token ?? '', spec.promptEnv, spec.sysEnv);
     if (e.teamToken) env.IAGENTHUB_TEAM_TOKEN = e.teamToken;
@@ -735,6 +764,10 @@ export class SessionManager extends EventEmitter {
     e.startPrompt = codex ? undefined : prompt || undefined;
     e.reported = false;
     e.agentEnded = false;
+    e.endedAt = undefined;
+    e.userEnded = false;
+    // Running now: whether it is reopened later follows its program from here on.
+    e.meta.openAtExit = false;
     e.meta.alive = true;
     this.setStatus(e, 'starting', { activity: undefined, waitingReason: undefined });
 
@@ -743,10 +776,13 @@ export class SessionManager extends EventEmitter {
       if (e.proc !== proc) return;
       this.flush(e);
       e.proc = undefined;
+      e.endedAt = Date.now();
       clearTimeout(e.startTimer);
       clearInterval(e.codexTimer);
       e.codexTimer = undefined;
       this.setStatus(e, 'ended', { alive: false, activity: undefined, waitingReason: undefined });
+      // Saved again once it no longer counts as just stopped (see wasRunning).
+      setTimeout(() => this.scheduleSave(), JUST_ENDED_MS + 1000).unref();
     });
 
     clearTimeout(e.startTimer);
@@ -1154,6 +1190,7 @@ export class SessionManager extends EventEmitter {
 
   kill(id: string) {
     const e = this.entries.get(id);
+    if (e) e.userEnded = true;
     try {
       e?.proc?.kill();
     } catch {
@@ -1313,6 +1350,15 @@ export class SessionManager extends EventEmitter {
     if (any) this.changed();
   }
 
+  /**
+   * Whether to offer it again after the app ends: running, still waiting to be reopened, or stopped only moments ago
+   * without the user ending it (Windows ends the programs in the terminals first when it shuts down).
+   */
+  private wasRunning(e: Entry): boolean {
+    if (e.proc || e.meta.openAtExit) return true;
+    return !!e.endedAt && !e.userEnded && Date.now() - e.endedAt < JUST_ENDED_MS;
+  }
+
   aliveCount(): number {
     return [...this.entries.values()].filter((e) => e.proc).length;
   }
@@ -1322,7 +1368,7 @@ export class SessionManager extends EventEmitter {
     const first = !this.closing;
     this.closing = true;
     for (const e of this.entries.values()) {
-      if (first && e.meta.managed) e.meta.openAtExit = !!e.proc;
+      if (first && e.meta.managed) e.meta.openAtExit = this.wasRunning(e);
       try {
         e.proc?.kill();
       } catch {

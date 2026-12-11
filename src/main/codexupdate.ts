@@ -36,6 +36,40 @@ function updateCommand(how: CodexUpdateState['how']): { file: string; args: stri
   return null;
 }
 
+/** The version winget offers for Codex; winget gets new versions days after GitHub. Undefined when it can not tell. */
+function wingetOffers(): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    let out = '';
+    let p: ReturnType<typeof spawn>;
+    try {
+      p = spawn('winget', ['show', '--id', 'OpenAI.Codex', '-e', '--source', 'winget', '--accept-source-agreements', '--disable-interactivity'], { windowsHide: true });
+    } catch {
+      return resolve(undefined);
+    }
+    const timer = setTimeout(() => p.kill(), 60_000);
+    p.stdout?.on('data', (b: Buffer) => (out += b.toString('utf8')));
+    p.on('error', () => resolve(undefined));
+    p.on('close', () => {
+      clearTimeout(timer);
+      // "Version: 0.174.0" (the label is in the system's language).
+      resolve(/^\s*[\p{L} ]{2,24}:\s*v?(\d+\.\d+\.\d+)\s*$/mu.exec(out)?.[1]);
+    });
+  });
+}
+
+/** winget's exit codes are HRESULTs; shown the way winget documents them. */
+export function exitText(code: number | null): string {
+  if (code === null) return 'it was stopped';
+  const hex = code < 0 || code > 0x7fffffff ? '0x' + (code >>> 0).toString(16).toUpperCase() : '';
+  const known: Record<string, string> = {
+    '0x8A15002B': 'winget has no newer Codex yet',
+    '0x8A150014': 'winget can not find Codex',
+    '0x8A15010D': 'Codex is running, so it can not be replaced',
+    '0x8A150056': 'the installer is in use',
+  };
+  return hex ? (known[hex] ? `${known[hex]} (${hex})` : `code ${hex}`) : `code ${code}`;
+}
+
 type Deps = {
   enabled: () => boolean;
   /** Codex instances open in iAgentHub; on Windows their program can not be replaced while they run. */
@@ -97,9 +131,15 @@ export class CodexUpdater extends EventEmitter {
         return this.state();
       }
       const installed = /(\d+\.\d+\.\d+)/.exec(cs.version ?? '')?.[1];
-      const latest = await this.latest();
+      const how = codexInstaller(codexCommand()?.file);
+      let latest = await this.latest();
+      // Installed with winget: only what winget offers can be installed that way; GitHub is days ahead of it.
+      if (how === 'winget' && latest && installed && newerVersion(latest, installed)) {
+        const offered = await wingetOffers();
+        if (offered) latest = newerVersion(latest, offered) ? offered : latest;
+      }
       const available = !!(installed && latest && newerVersion(latest, installed));
-      this.set({ installed, latest, available, checkedAt: Date.now(), how: codexInstaller(codexCommand()?.file), error: undefined });
+      this.set({ installed, latest, available, checkedAt: Date.now(), how, error: undefined });
       if (available && latest && this.told() !== latest) {
         this.remember(latest);
         this.emit('notify', this.state());
@@ -151,10 +191,18 @@ export class CodexUpdater extends EventEmitter {
         p.stdout.on('data', onData);
         p.stderr.on('data', onData);
         p.on('error', reject);
-        p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`The update stopped with code ${code}.`))));
+        p.on('close', (code) => (code === 0 ? resolve() : reject(Object.assign(new Error(`The update stopped: ${exitText(code)}.`), { code }))));
       });
       refreshPath();
     } catch (e) {
+      // The installer can end with an error although Codex is up to date (winget: "no newer version"). Look first.
+      refreshPath();
+      this.set({ updating: false });
+      const st = await this.check();
+      if (st.installed && !st.available) {
+        log(`Codex is ${st.installed}, the newest ${how === 'winget' ? 'winget offers' : 'there is'}.`);
+        return st;
+      }
       this.set({ updating: false, error: (e as Error).message });
       throw e;
     }

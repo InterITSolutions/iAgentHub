@@ -13,11 +13,11 @@ const FOR: { key: string; label: string; agents: AgentKind[] }[] = [
   { key: 'both', label: 'Both', agents: ['claude', 'codex'] },
 ];
 
-/** Which agents may ask for one server. */
-function ServerAgents({ value, onChange, disabled }: { value: AgentKind[]; onChange: (a: AgentKind[]) => void; disabled?: boolean }) {
+/** Which agents may ask for one server (also used for iMonitoring tenants). */
+export function ServerAgents({ value, onChange, disabled, label = 'Who may ask for this server' }: { value: AgentKind[]; onChange: (a: AgentKind[]) => void; disabled?: boolean; label?: string }) {
   const now = value.includes('claude') && value.includes('codex') ? 'both' : value.includes('codex') ? 'codex' : value.includes('claude') ? 'claude' : '';
   return (
-    <div className="segmented small access-for" role="radiogroup" aria-label="Who may ask for this server" title={now ? undefined : 'For nobody yet: choose who may ask for it'}>
+    <div className="segmented small access-for" role="radiogroup" aria-label={label} title={now ? undefined : 'For nobody yet: choose who may use it'}>
       {FOR.map((f) => (
         <button
           key={f.key}

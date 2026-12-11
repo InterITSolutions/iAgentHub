@@ -5,6 +5,7 @@ import { CHANGELOG } from './changelog';
 import { Modal } from './Modals';
 import { AccessPanel } from './Access';
 import { GooglePanel } from './Google';
+import { IMonitoringPanel } from './IMonitoring';
 import { AgentsPanel } from './Agents';
 import { PromptsPanel, SchedulesPanel, TelegramPanel, UpdatesPanel } from './Extras';
 import { SetupPanel } from './Setup';
@@ -14,7 +15,7 @@ import { BrowserPanel } from './Browser';
 import { ConfirmButton, Toggle } from './ui';
 import { dateLabel, formatBytes } from './util';
 
-type Section = 'browser' | 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'schedules' | 'updates' | 'programs' | 'github' | 'access' | 'google' | 'projects' | 'status' | 'terminal' | 'about' | 'statistics';
+type Section = 'browser' | 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'schedules' | 'updates' | 'programs' | 'github' | 'access' | 'imonitoring' | 'google' | 'projects' | 'status' | 'terminal' | 'about' | 'statistics';
 
 /** Settings in groups: what the app does, the agents, the accounts it connects to, where data is kept, and the app itself. */
 export const SECTIONS: { id: Section; label: string; group: string }[] = [
@@ -30,6 +31,7 @@ export const SECTIONS: { id: Section; label: string; group: string }[] = [
   { id: 'google', label: 'Google', group: 'Connections' },
   { id: 'telegram', label: 'Telegram', group: 'Connections' },
   { id: 'access', label: 'Server access', group: 'Connections' },
+  { id: 'imonitoring', label: 'iMonitoring', group: 'Connections' },
   { id: 'storage', label: 'Where data is stored', group: 'Data' },
   { id: 'devices', label: 'Devices', group: 'Data' },
   { id: 'programs', label: 'Programs', group: 'iAgentHub' },
@@ -480,6 +482,7 @@ export function SettingsModal({
           {section === 'updates' && <UpdatesPanel prefs={prefs} onPrefs={onPrefs} />}
           {section === 'access' && <AccessPanel prefs={prefs} onPrefs={onPrefs} />}
           {section === 'google' && <GooglePanel />}
+          {section === 'imonitoring' && <IMonitoringPanel prefs={prefs} />}
           {section === 'projects' && <ProjectsSection prefs={prefs} onPrefs={onPrefs} />}
           {section === 'status' && <StatusSection hooks={hooks} onHooks={onHooks} />}
           {section === 'terminal' && <TerminalSection prefs={prefs} onPrefs={onPrefs} />}

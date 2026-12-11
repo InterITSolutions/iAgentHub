@@ -642,6 +642,36 @@ export interface SavedPrompt {
   send: boolean;
 }
 
+/** One iMonitoring tenant, reached with its API key (the key itself never leaves the main process). */
+export interface IMonitoringConnection {
+  id: string;
+  name: string;
+  url: string;
+  /** The start and end of the key, to recognise it. */
+  keyHint: string;
+  agents: AgentKind[];
+  tenant?: { id: string; name?: string | null; slug?: string | null };
+  checkedAt?: number;
+  error?: string;
+}
+
+export interface IMonitoringLogItem {
+  at: number;
+  instance: string;
+  tenant: string;
+  path: string;
+  /** HTTP status from iMonitoring; 0 when it could not be reached. */
+  status: number;
+  ms?: number;
+}
+
+export interface IMonitoringState {
+  /** Whether the system can seal the key; without it no key is saved. */
+  secure: boolean;
+  connections: IMonitoringConnection[];
+  log: IMonitoringLogItem[];
+}
+
 export interface TelegramState {
   /** A bot is set up (its token is stored, encrypted). */
   configured: boolean;
@@ -867,6 +897,13 @@ export interface HubApi {
   telegramTest(): Promise<TelegramState>;
   telegramForget(): Promise<TelegramState>;
   onTelegram(cb: (t: TelegramState) => void): () => void;
+  imonitoring(): Promise<IMonitoringState>;
+  imonitoringAdd(input: { url: string; key: string; agents?: AgentKind[] }): Promise<IMonitoringState>;
+  imonitoringRemove(id: string): Promise<IMonitoringState>;
+  imonitoringSetAgents(id: string, agents: AgentKind[]): Promise<IMonitoringState>;
+  imonitoringRename(id: string, name: string): Promise<IMonitoringState>;
+  imonitoringTest(id: string): Promise<IMonitoringState>;
+  onIMonitoring(cb: (s: IMonitoringState) => void): () => void;
   updates(check?: boolean): Promise<UpdateState>;
   updateInstall(): Promise<UpdateState>;
   onUpdate(cb: (u: UpdateState) => void): () => void;
