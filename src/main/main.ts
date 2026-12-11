@@ -589,6 +589,7 @@ async function init() {
       return teams.handle({ route: c.route, method: c.method, hubId: c.hubId, token: h('x-iagenthub-team'), to: h('x-to'), body: c.body });
     },
     onStatusLine: (body) => usage.report(body),
+    onChat: (c) => (chats ? chats.send(c.hubId, c.body) : { status: 503, text: 'iAgentHub is still starting.' }),
   });
   if (!srv.ok) hookServerError = srv.error;
 

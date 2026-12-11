@@ -18,6 +18,8 @@ export type HookHandlers = {
   onAccess?: (c: AccessCall) => Promise<{ status: number; text: string }>;
   /** A team's manager asking iAgentHub (/team/...). */
   onTeam?: (c: AccessCall & { method: string }) => Promise<{ status: number; text: string }>;
+  /** An agent of a shared chat writes to the other one. */
+  onChat?: (c: AccessCall) => { status: number; text: string };
   /** Claude Code's status line report; the answer is the text it shows. */
   onStatusLine?: (body: string) => string;
 };
@@ -37,13 +39,14 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
       const isHook = route.startsWith('/hook');
       const isAccess = route.startsWith('/access/');
       const isTeam = route.startsWith('/team/');
+      const isChat = route === '/chat/send';
       const isStatus = route === '/status';
       // Browsers send an Origin header; Claude's curl does not. A web page must never reach these.
       const fromPage = !!req.headers.origin;
       if (
         !ALLOWED_HOSTS.has(req.headers.host ?? '') ||
         fromPage ||
-        !(isOpen || isHook || isAccess || isStatus || isTeam) ||
+        !(isOpen || isHook || isAccess || isStatus || isTeam || isChat) ||
         (req.method !== 'POST' && !((isAccess || isTeam) && req.method === 'GET'))
       ) {
         res.writeHead(404);
@@ -67,6 +70,17 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
           }
           res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
           res.end(text);
+          return;
+        }
+        if (isChat) {
+          let r: { status: number; text: string } = { status: 404, text: 'Not available.' };
+          try {
+            r = h.onChat?.({ route, hubId, headers: req.headers, query: url.searchParams, body }) ?? r;
+          } catch (e) {
+            r = { status: 500, text: (e as Error).message };
+          }
+          res.writeHead(r.status, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end(r.text);
           return;
         }
         if (isAccess || isTeam) {

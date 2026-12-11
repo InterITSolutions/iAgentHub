@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.22 (11 Dec 2026)
+
+- Shared chat: Claude and Codex can write to each other themselves. iAgentHub passes the message on when the other is ready and brings its answer back, so neither is left without a way to reply. They are told how, and not to use their own tools for other sessions, which went to a different chat
+- Shared chat: after 8 messages between the two without you, they stop and wait for you
+
 ## 1.6.21 (10 Dec 2026)
 
 - Telegram: a message to an instance is sent, not left in its input: Enter comes once the agent has the whole text (as with messages lined up in iAgentHub). If it was not taken, Telegram says so

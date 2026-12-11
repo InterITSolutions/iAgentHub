@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.22',
+    date: '11 Dec 2026',
+    items: [
+      "Shared chat: Claude and Codex can write to each other themselves. iAgentHub passes the message on when the other is ready and brings its answer back, so neither is left without a way to reply. They are told how, and not to use their own tools for other sessions, which went to a different chat",
+      "Shared chat: after 8 messages between the two without you, they stop and wait for you",
+    ],
+  },
+  {
     version: '1.6.21',
     date: '10 Dec 2026',
     items: [
