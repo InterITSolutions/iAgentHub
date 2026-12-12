@@ -204,7 +204,7 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
         <li>Status, task, last answer, title and token use come from Codex's own conversation files. iAgentHub reads them; it never changes Codex's settings or sign-in.</li>
         <li>Files Codex changes show up under Files, and it can open files and images in the editor, just like Claude. Server access stays with Claude Code, where iAgentHub can enforce its safety rules.</li>
         <li>A separate working copy is made with Git for Codex, the same way Claude Code makes one.</li>
-        <li>Email with your signature works only with Claude Code, through the Google connection.</li>
+        <li>Email: with Claude Code, iAgentHub adds your signature itself and asks you before anything is sent. Codex is told to add it and to show you every email first, but iAgentHub can not stop what Codex sends.</li>
       </ul>
       {error && <div className="git-error">{error}</div>}
       {log.length > 0 && (

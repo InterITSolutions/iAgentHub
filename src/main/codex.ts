@@ -2,17 +2,23 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
+import zlib from 'node:zlib';
 import type { HistoryItem, SearchHit, UsageWindow } from '../shared/types';
 
 /**
  * Codex CLI keeps each conversation as a "rollout" file in ~/.codex/sessions/YYYY/MM/DD.
+ * Older conversations Codex packs into rollout-….jsonl.zst next to it; when one is opened again, Codex unpacks it into a
+ * plain .jsonl and goes on writing there. iAgentHub reads the packed ones too, and always prefers the plain file.
  * iAgentHub only reads those files and session_index.jsonl (the titles). It never reads or changes
  * Codex's sign-in (auth.json) or its settings (config.toml).
  */
 export const CODEX_HOME = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const SESSIONS = path.join(CODEX_HOME, 'sessions');
 const INDEX = path.join(CODEX_HOME, 'session_index.jsonl');
-const ID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+const ID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(\.zst)?$/i;
+/** A conversation Codex packed (zstd). It never changes; when it is continued Codex writes a plain .jsonl. */
+export const isPacked = (file: string) => file.toLowerCase().endsWith('.jsonl.zst');
 const MAX_LINE = 4 * 1024 * 1024;
 
 export interface CodexRollout {
@@ -20,6 +26,8 @@ export interface CodexRollout {
   id: string;
   mtime: number;
   size: number;
+  /** .jsonl.zst: read only through readCodexInfo, never followed or searched as text. */
+  packed?: boolean;
 }
 
 /** Every rollout file, newest first. */
@@ -40,7 +48,7 @@ export async function listCodexRollouts(): Promise<CodexRollout[]> {
         if (!m) continue;
         try {
           const st = await fs.stat(p);
-          if (st.size > 0) out.push({ file: p, id: m[1].toLowerCase(), mtime: st.mtimeMs, size: st.size });
+          if (st.size > 0) out.push({ file: p, id: m[1].toLowerCase(), mtime: st.mtimeMs, size: st.size, packed: !!m[2] });
         } catch {
           /* gone */
         }
@@ -48,12 +56,15 @@ export async function listCodexRollouts(): Promise<CodexRollout[]> {
     }
   };
   await walk(SESSIONS, 0);
-  return out.sort((a, b) => b.mtime - a.mtime);
+  // A packed conversation that was opened again also has its plain file: that one is the conversation.
+  const plain = new Set(out.filter((r) => !r.packed).map((r) => r.id));
+  return out.filter((r) => !r.packed || !plain.has(r.id)).sort((a, b) => b.mtime - a.mtime);
 }
 
-/** The rollout file of one conversation. */
-export function findCodexRollout(id: string): string | undefined {
+/** The rollout file of one conversation: the plain one, else the packed one (unless `plainOnly`). */
+export function findCodexRollout(id: string, plainOnly = false): string | undefined {
   const want = `${id.toLowerCase()}.jsonl`;
+  let packed: string | undefined;
   const look = (dir: string, depth: number): string | undefined => {
     let names: fsSync.Dirent[];
     try {
@@ -68,11 +79,36 @@ export function findCodexRollout(id: string): string | undefined {
       if (depth < 3 && n.isDirectory()) {
         const f = look(p, depth + 1);
         if (f) return f;
-      } else if (depth === 3 && n.isFile() && n.name.toLowerCase().endsWith(want)) return p;
+      } else if (depth === 3 && n.isFile()) {
+        const low = n.name.toLowerCase();
+        if (low.endsWith(want)) return p;
+        if (!packed && low.endsWith(`${want}.zst`)) packed = p;
+      }
     }
     return undefined;
   };
-  return look(SESSIONS, 0);
+  return look(SESSIONS, 0) ?? (plainOnly ? undefined : packed);
+}
+
+/** Every file of one conversation (plain and packed), for deleting it. */
+export function codexRolloutFiles(id: string): string[] {
+  const want = `${id.toLowerCase()}.jsonl`;
+  const out: string[] = [];
+  const look = (dir: string, depth: number) => {
+    let names: fsSync.Dirent[];
+    try {
+      names = fsSync.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const n of names) {
+      const p = path.join(dir, n.name);
+      if (depth < 3 && n.isDirectory()) look(p, depth + 1);
+      else if (depth === 3 && n.isFile() && (n.name.toLowerCase().endsWith(want) || n.name.toLowerCase().endsWith(`${want}.zst`))) out.push(p);
+    }
+  };
+  look(SESSIONS, 0);
+  return out;
 }
 
 let titleCache: { mtime: number; map: Map<string, string> } | null = null;
@@ -129,6 +165,8 @@ export interface CodexEvent {
   cwd?: string;
   id?: string;
   at?: number;
+  /** meta: a subagent's conversation. */
+  sub?: boolean;
   files?: { path: string; kind: 'new' | 'edited' }[];
   model?: string;
   usage?: { context: number; contextMax: number; totalIn: number; totalOut: number; model?: string };
@@ -192,7 +230,12 @@ export function parseCodexLine(line: string, cwd = ''): CodexEvent | null {
   }
   const p = obj.payload ?? {};
   const at = obj.timestamp ? Date.parse(obj.timestamp) : undefined;
-  if (obj.type === 'session_meta') return { kind: 'meta', id: String(p.id ?? p.session_id ?? ''), cwd: typeof p.cwd === 'string' ? p.cwd : undefined, at };
+  if (obj.type === 'session_meta') {
+    // A helper conversation Codex started itself (a subagent), not one the user had.
+    const src = p.source as { subagent?: unknown } | string | undefined;
+    const sub = p.thread_source === 'subagent' || (!!src && typeof src === 'object' && 'subagent' in src) || undefined;
+    return { kind: 'meta', id: String(p.id ?? p.session_id ?? ''), cwd: typeof p.cwd === 'string' ? p.cwd : undefined, at, sub };
+  }
   if (obj.type === 'response_item') {
     if (p.type === 'message') {
       if (p.role === 'user') {
@@ -273,6 +316,8 @@ export interface CodexInfo {
   firstPrompt?: string;
   lastPrompt?: string;
   lastAssistant?: string;
+  /** A helper conversation Codex started itself: not listed in Past conversations. */
+  subagent?: boolean;
   mtime: number;
 }
 
@@ -282,8 +327,57 @@ async function readRange(fh: fs.FileHandle, pos: number, len: number): Promise<s
   return buf.subarray(0, bytesRead).toString('utf8');
 }
 
+const packedInfo = new Map<string, CodexInfo>();
+
+/**
+ * The start of a packed conversation: folder, first and last request near the start, an answer.
+ * Packed files can unpack to over a GB, so only the start is read (up to the first answer, at most 4 MB).
+ * The result is kept: a packed file does not change.
+ */
+async function readPackedInfo(file: string): Promise<CodexInfo | null> {
+  let st: fsSync.Stats;
+  try {
+    st = await fs.stat(file);
+  } catch {
+    return null;
+  }
+  const key = `${file}|${st.size}|${st.mtimeMs}`;
+  const known = packedInfo.get(key);
+  if (known) return { ...known, title: codexTitles().get(known.id) };
+  const id = ID_RE.exec(path.basename(file))?.[1]?.toLowerCase() ?? '';
+  const info: CodexInfo = { id, mtime: st.mtimeMs };
+  const input = fsSync.createReadStream(file);
+  const unzip = zlib.createZstdDecompress();
+  const rl = readline.createInterface({ input: input.pipe(unzip), crlfDelay: Infinity });
+  let read = 0;
+  try {
+    for await (const l of rl) {
+      read += l.length + 1;
+      const e = parseCodexLine(l);
+      if (e?.kind === 'meta' && e.cwd && !info.cwd) {
+        info.cwd = e.cwd;
+        if (e.sub) info.subagent = true;
+      } else if (e?.kind === 'prompt') {
+        info.firstPrompt ??= e.text;
+        info.lastPrompt = e.text;
+      } else if (e && (e.kind === 'answer' || (e.kind === 'done' && e.text))) info.lastAssistant = e.text;
+      if ((info.firstPrompt && info.lastAssistant) || read > 4 * 1024 * 1024) break;
+    }
+  } catch {
+    if (!info.cwd) return null;
+  } finally {
+    rl.close();
+    unzip.destroy();
+    input.destroy();
+  }
+  if (packedInfo.size > 2000) packedInfo.clear();
+  packedInfo.set(key, info);
+  return { ...info, title: codexTitles().get(id) };
+}
+
 /** The start and the end of a rollout: folder, first and last request, last answer. */
 export async function readCodexInfo(file: string): Promise<CodexInfo | null> {
+  if (isPacked(file)) return readPackedInfo(file);
   let fh: fs.FileHandle | undefined;
   try {
     fh = await fs.open(file, 'r');
@@ -296,8 +390,10 @@ export async function readCodexInfo(file: string): Promise<CodexInfo | null> {
     const take = (l: string) => {
       const e = parseCodexLine(l);
       if (!e) return;
-      if (e.kind === 'meta' && e.cwd && !info.cwd) info.cwd = e.cwd;
-      else if (e.kind === 'prompt') {
+      if (e.kind === 'meta' && e.cwd && !info.cwd) {
+        info.cwd = e.cwd;
+        if (e.sub) info.subagent = true;
+      } else if (e.kind === 'prompt') {
         info.firstPrompt ??= e.text;
         info.lastPrompt = e.text;
       } else if (e.kind === 'answer' || (e.kind === 'done' && e.text)) info.lastAssistant = e.text;
@@ -321,6 +417,7 @@ export async function readCodexInfo(file: string): Promise<CodexInfo | null> {
 
 /** The first line (session_meta) of a rollout: its id and folder. */
 export async function readCodexMeta(file: string): Promise<{ id: string; cwd?: string; at?: number } | null> {
+  if (isPacked(file)) return null;
   let fh: fs.FileHandle | undefined;
   try {
     fh = await fs.open(file, 'r');
@@ -418,7 +515,7 @@ export async function findNewRollout(cwd: string, since: number, taken: Set<stri
     }
     for (const n of names) {
       const m = ID_RE.exec(n);
-      if (!m || taken.has(m[1].toLowerCase())) continue;
+      if (!m || m[2] || taken.has(m[1].toLowerCase())) continue;
       const file = path.join(dir, n);
       try {
         const st = await fs.stat(file);
@@ -439,7 +536,7 @@ export async function findNewRollout(cwd: string, since: number, taken: Set<stri
 
 /** The newest plan limits Codex wrote into any conversation (also ones from the editor or another terminal). */
 export async function latestCodexLimits(): Promise<{ limits: NonNullable<CodexEvent['limits']>; at: number } | null> {
-  const files = (await listCodexRollouts()).slice(0, 3);
+  const files = (await listCodexRollouts()).filter((f) => !f.packed).slice(0, 3);
   for (const f of files) {
     let fh: fs.FileHandle | undefined;
     try {
@@ -473,7 +570,7 @@ export async function listCodexHistory(limit = 80): Promise<HistoryItem[]> {
     Array.from({ length: 6 }, async () => {
       for (let f = queue.shift(); f; f = queue.shift()) {
         const info = await readCodexInfo(f.file);
-        if (!info?.cwd || !(info.firstPrompt || info.title)) continue;
+        if (!info?.cwd || info.subagent || !(info.firstPrompt || info.title)) continue;
         results.set(f.file, { sessionId: f.id, cwd: info.cwd, title: info.title, firstPrompt: info.firstPrompt, lastPrompt: info.lastPrompt, mtime: f.mtime, agent: 'codex' });
       }
     }),
@@ -489,7 +586,8 @@ export async function listCodexHistory(limit = 80): Promise<HistoryItem[]> {
 /** Full-text search through Codex conversations. */
 export async function searchCodex(terms: string[], limit: number, stillWanted: () => boolean, snippetAround: (text: string, lower: string, term: string) => string): Promise<SearchHit[]> {
   const hits: SearchHit[] = [];
-  const queue = await listCodexRollouts();
+  // Packed conversations unpack to GBs: Past conversations finds them by title and first message instead.
+  const queue = (await listCodexRollouts()).filter((f) => !f.packed);
   await Promise.all(
     Array.from({ length: 3 }, async () => {
       for (let f = queue.shift(); f; f = queue.shift()) {

@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import type { AgentKind, CreateOptions, HubSession, SharedChat, SharedChatTurn } from '../shared/types';
-import { findCodexRollout, parseCodexLine } from './codex';
+import { findCodexRollout, isPacked, parseCodexLine } from './codex';
 import { HOOK_PORT } from './hooks';
 import { findTranscript } from './transcripts';
 
@@ -55,24 +56,43 @@ function claudeText(content: unknown): string | null {
   return parts.join('\n');
 }
 
+/** The end of an old Codex conversation Codex packed: unpacked here if it is not too big, else null. */
+function packedTail(file: string, maxBytes: number): string | null {
+  try {
+    if (fs.statSync(file).size > 32 * 1024 * 1024) return null;
+    const raw = zlib.zstdDecompressSync(fs.readFileSync(file), { maxOutputLength: 256 * 1024 * 1024 });
+    const text = raw.subarray(Math.max(0, raw.length - maxBytes)).toString('utf8');
+    // The first line may be cut.
+    return raw.length > maxBytes ? text.slice(text.indexOf('\n') + 1) : text;
+  } catch {
+    return null;
+  }
+}
+
 /** What the user and the agent said at the end of a conversation file, oldest first. */
 export function recentTurns(file: string, agent: AgentKind, maxBytes = TAIL_BYTES): SharedChatTurn[] {
   let text = '';
-  try {
-    const fd = fs.openSync(file, 'r');
+  if (isPacked(file)) {
+    const t = packedTail(file, maxBytes);
+    if (t === null) return [];
+    text = t;
+  } else {
     try {
-      const size = fs.fstatSync(fd).size;
-      const len = Math.min(size, maxBytes);
-      const buf = Buffer.alloc(len);
-      fs.readSync(fd, buf, 0, len, size - len);
-      text = buf.toString('utf8');
-      // The first line may be cut.
-      if (len < size) text = text.slice(text.indexOf('\n') + 1);
-    } finally {
-      fs.closeSync(fd);
+      const fd = fs.openSync(file, 'r');
+      try {
+        const size = fs.fstatSync(fd).size;
+        const len = Math.min(size, maxBytes);
+        const buf = Buffer.alloc(len);
+        fs.readSync(fd, buf, 0, len, size - len);
+        text = buf.toString('utf8');
+        // The first line may be cut.
+        if (len < size) text = text.slice(text.indexOf('\n') + 1);
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      return [];
     }
-  } catch {
-    return [];
   }
   const turns: SharedChatTurn[] = [];
   const add = (w: SharedChatTurn['who'], t: string, at: number) => {

@@ -22,11 +22,12 @@ function readFileFor(p: string): FileContent {
 import { startHookServer, type AccessCall } from './hookServer';
 import { AccessManager, guardToolUse } from './access';
 import { GoogleManager, mailWithSignature } from './google';
+import { MicrosoftManager, codexMailPrompt, microsoftGuard } from './microsoft';
 import { Autopilot } from './autopilot';
 import { UndoStore } from './undo';
 import { UsageTracker } from './usage';
 import { codexLogin, codexState, github, githubLogin, githubLogout, githubPublish, githubUseIdentity, installTool, refreshPath, remoteInfo, secretScan, setVisibility, tools } from './setup';
-import { CODEX_HOME, findCodexRollout, latestCodexLimits } from './codex';
+import { CODEX_HOME, codexRolloutFiles, latestCodexLimits } from './codex';
 import { ConvList } from './convlist';
 import { browserState, installChrome, installNode, openExtensionPage, removePlaywright, setupPlaywright } from './browser';
 import { buildDaily, dailyText } from './daily';
@@ -50,7 +51,7 @@ import { SessionManager } from './sessions';
 import { onHostGone, recentOutput } from './ptyclient';
 import { gpuHardware, logDir, startLog, watchWindow, windowReport, windowStack } from './applog';
 import { StorageManager } from './storage';
-import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, searchTranscripts } from './transcripts';
+import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, searchTranscripts, warmCodexHistory } from './transcripts';
 import { CLAUDE_DIR, PROJECTS_DIR } from './paths';
 import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, registerMediaScheme, saveForAgent } from './media';
 import { DeviceManager, type Collection } from './devices/devices';
@@ -63,6 +64,7 @@ let win: BrowserWindow | null = null;
 let manager: SessionManager;
 let access: AccessManager;
 let google: GoogleManager;
+const microsoft = new MicrosoftManager();
 let usage: UsageTracker;
 let autopilot: Autopilot;
 let groups: GroupStore;
@@ -374,6 +376,7 @@ async function init() {
   manager.mayUseServers = (agent) => access.usable(agent);
   // Told about iMonitoring only when the user allowed at least one tenant for this agent.
   manager.mayUseMonitoring = (agent) => imon?.usable(agent) ?? false;
+  manager.codexMail = () => (google ? codexMailPrompt(google.signature()) : '');
   manager.managerPrompt = managerPrompt;
   manager.claudeChrome = () => !!prefs.data.claudeChrome;
   manager.claudeTrust = () => !!prefs.data.claudeTrust;
@@ -443,6 +446,7 @@ async function init() {
   convList = new ConvList(path.join(hubDir, 'conversations.json'));
   access = new AccessManager(hubDir, userData);
   access.defaultAgents = serverAgents;
+  if (!app.isPackaged && process.env.IAGENTHUB_TEST_RDM_LIST) access.fakeList = process.env.IAGENTHUB_TEST_RDM_LIST;
   access.agentOf = (hubId) => manager.list().find((x) => x.id === hubId)?.agent ?? 'claude';
   access.fillAgents(serverAgents());
   imon = new IMonitoringManager(path.join(hubDir, 'imonitoring.json'));
@@ -578,6 +582,8 @@ async function init() {
       // Every email Claude writes gets the user's signature, and nothing goes out without the user's OK.
       const tool = String(p.tool_name ?? '');
       const mail = mailWithSignature(tool, (p.tool_input ?? {}) as Record<string, unknown>, google.signature());
+      const ms = microsoftGuard(tool, (p.tool_input ?? {}) as Record<string, unknown>, google.signature());
+      if (ms) return ms;
       if (mail)
         return {
           decision: 'ask',
@@ -641,6 +647,8 @@ async function init() {
   const codexLimits = () => void latestCodexLimits().then((r) => r && usage.reportCodex(r.limits, r.at)).catch(() => {});
   codexLimits();
   setInterval(codexLimits, 90_000).unref();
+  // Old Codex conversations are packed; reading their start once now keeps Past conversations quick.
+  setTimeout(warmCodexHistory, 20_000).unref();
 
   buildMenu();
   registerIpc();
@@ -783,7 +791,18 @@ function createWindow() {
   if (process.env.IAGENTHUB_TEST_ACCESS)
     win.webContents.once('did-finish-load', () =>
       setTimeout(
-        () => access.simulateRequest({ instance: 'Check the backup disk', entryId: 'dev', entryName: 'db-server', host: '192.0.2.10', kind: 'ssh', detail: 'df -h /var/lib/postgresql && systemctl status postgresql --no-pager' }),
+        () =>
+          access.simulateRequest({
+            instance: 'Check the backup disk',
+            entryId: 'dev',
+            entryName: 'db-server',
+            host: '192.0.2.10',
+            kind: 'ssh',
+            detail: 'df -h /var/lib/postgresql && systemctl status postgresql --no-pager',
+            agent: 'claude',
+            // IAGENTHUB_TEST_ACCESS=unlisted: as if the server were not on the list.
+            ...(process.env.IAGENTHUB_TEST_ACCESS === 'unlisted' ? { unlisted: true } : {}),
+          }),
         2500,
       ),
     );
@@ -1138,8 +1157,8 @@ function registerIpc() {
     const parts = (): string[] => {
       const out: string[] = [];
       if (agent === 'codex') {
-        const f = findCodexRollout(id);
-        if (f && inside(f, path.join(CODEX_HOME, 'sessions'))) out.push(f);
+        // The plain file and the packed one Codex made of it earlier: both are this conversation.
+        for (const f of codexRolloutFiles(id)) if (inside(f, path.join(CODEX_HOME, 'sessions'))) out.push(f);
         return out;
       }
       const file = findTranscript(id);
@@ -1175,6 +1194,8 @@ function registerIpc() {
   });
   ipcMain.handle('hub:usage', () => usage.state());
   ipcMain.handle('hub:google', (_e, refresh?: boolean) => (refresh ? google.refresh() : google.state()));
+  ipcMain.handle('hub:microsoft', (_e, refresh?: boolean) => (refresh ? microsoft.refresh() : microsoft.state()));
+  ipcMain.handle('hub:microsoftLogin', (_e, name: string) => microsoft.login(String(name), (l) => send('hub:setupLog', l)));
   const agentArg = (a: unknown): AgentKind => (a === 'codex' ? 'codex' : 'claude');
   ipcMain.handle('hub:googleConnect', (_e, id: string, secret: string, keys: GoogleKey[], agents: AgentKind[]) =>
     google.connect(id, secret, Array.isArray(keys) ? keys : [], (l) => send('hub:setupLog', l), Array.isArray(agents) ? agents.map(agentArg) : ['claude']),
@@ -1186,7 +1207,10 @@ function registerIpc() {
   ipcMain.handle('hub:access', (_e, refresh?: boolean) => access.load(!!refresh));
   ipcMain.handle('hub:accessSetAllowed', (_e, ids: string[]) => access.setAllowed(Array.isArray(ids) ? ids : []));
   ipcMain.handle('hub:accessSetAgents', (_e, id: string, agents: AgentKind[]) => access.setAgents(String(id), Array.isArray(agents) ? agents : []));
-  ipcMain.handle('hub:accessDecide', (_e, id: string, choice: AccessChoice) => access.decide(String(id), choice));
+  ipcMain.handle('hub:accessDecide', (_e, id: string, choice: AccessChoice, keep?: boolean) => access.decide(String(id), choice, keep !== false));
+  ipcMain.handle('hub:accessSetAskUnlisted', (_e, agents: AgentKind[]) => access.setAskUnlisted(Array.isArray(agents) ? agents : []));
+  ipcMain.handle('hub:accessSetSource', (_e, src: { kind?: string; url?: string; key?: string; secret?: string }) => access.setSource(src ?? {}));
+  ipcMain.handle('hub:accessInspectSource', () => access.inspectSource());
   ipcMain.handle('hub:accessRevoke', (_e, id: string) => access.revoke(String(id)));
   ipcMain.handle('hub:accessForgetPin', (_e, key: string) => access.forgetPin(String(key)));
   ipcMain.handle('hub:accessInstall', (_e, part: 'pwsh' | 'module' | 'poshSsh' | 'rdm') => {

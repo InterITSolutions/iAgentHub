@@ -321,7 +321,7 @@ export class TelegramManager extends EventEmitter {
     const cmd = visible(r.detail);
     // One line each: a title the agent made up can not look like another line of this message.
     const line = (s: string, max: number) => visible(String(s)).replace(/\s+/g, ' ').trim().slice(0, max);
-    const head = `Server: ${line(r.entryName, 80)} (${line(r.host, 120)})\n${r.kind === 'ssh' ? 'Runs a command' : 'Calls the web API'}. Asked by: ${line(r.instance, 60)} (${r.agent === 'codex' ? 'Codex' : 'Claude'})`;
+    const head = `Server: ${line(r.entryName, 80)} (${line(r.host, 120)})\n${r.kind === 'ssh' ? 'Runs a command' : 'Calls the web API'}. Asked by: ${line(r.instance, 60)} (${r.agent === 'codex' ? 'Codex' : 'Claude'})${r.unlisted ? `\nNot on your list: allowing it also adds it to the list for ${r.agent === 'codex' ? 'Codex' : 'Claude'}.` : ''}`;
     if (head.length + cmd.length > MAX_APPROVAL) return this.send(`${head}\n\nThe command is too long to show here whole (${cmd.length} characters). Answer it in iAgentHub.`);
     const start = `${head}\n\n`;
     const entities = [{ type: 'pre', offset: start.length, length: cmd.length }];

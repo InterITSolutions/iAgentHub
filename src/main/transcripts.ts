@@ -163,6 +163,13 @@ async function listTranscriptFiles(): Promise<{ file: string; mtime: number; siz
   return files;
 }
 
+const CODEX_HISTORY_MAX = 1000;
+
+/** Reads the start of every Codex conversation once, so Past conversations opens quickly later. */
+export function warmCodexHistory() {
+  void listCodexHistory(CODEX_HISTORY_MAX).catch(() => {});
+}
+
 /** Recent Claude Code conversations from ~/.claude/projects, newest first. */
 export async function listHistory(limit = 80): Promise<HistoryItem[]> {
   if (historyCache && Date.now() - historyCache.at < 15_000) return historyCache.items;
@@ -218,9 +225,9 @@ export async function listHistory(limit = 80): Promise<HistoryItem[]> {
     if (r) out.push({ ...r, agent: 'claude' });
     if (out.length >= limit) break;
   }
-  // Codex conversations join the same list, newest first.
-  const codex = await listCodexHistory(limit).catch(() => [] as HistoryItem[]);
-  const all = [...out, ...codex].sort((a, b) => b.mtime - a.mtime).slice(0, limit + Math.min(codex.length, 40));
+  // Codex conversations join the same list, newest first: all of them, also the old ones Codex packed.
+  const codex = await listCodexHistory(CODEX_HISTORY_MAX).catch(() => [] as HistoryItem[]);
+  const all = [...out, ...codex].sort((a, b) => b.mtime - a.mtime);
   historyCache = { at: Date.now(), items: all };
   return all;
 }
@@ -335,6 +342,8 @@ export async function searchInstanceFiles(items: { id: string; file: string; age
     Array.from({ length: 4 }, async () => {
       for (let it = queue.shift(); it; it = queue.shift()) {
         if (gen !== instanceSearchGen) return;
+        // A packed Codex conversation (opened, not continued yet) is not searched as text.
+        if (it.file.toLowerCase().endsWith('.zst')) continue;
         let content: string;
         try {
           content = await fs.readFile(it.file, 'utf8');

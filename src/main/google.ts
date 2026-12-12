@@ -27,7 +27,7 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return e;
 }
 
-function claude(args: string[], opts: { timeout?: number; extraEnv?: Record<string, string>; log?: (l: string) => void } = {}): Promise<{ code: number; out: string }> {
+export function claude(args: string[], opts: { timeout?: number; extraEnv?: Record<string, string>; log?: (l: string) => void } = {}): Promise<{ code: number; out: string }> {
   return new Promise((resolve, reject) => {
     const p = spawn('claude', args, { windowsHide: true, env: env(opts.extraEnv) });
     let out = '';
@@ -60,7 +60,7 @@ function claude(args: string[], opts: { timeout?: number; extraEnv?: Record<stri
 
 type Status = GoogleState['services'][number]['status'];
 
-function parseStatus(s: string): Status {
+export function parseStatus(s: string): Status {
   if (/connected/i.test(s) && !/not connected|disconnected/i.test(s)) return 'connected';
   if (/auth/i.test(s)) return 'needs-login';
   if (/fail|error|✗/i.test(s)) return 'failed';
@@ -263,7 +263,7 @@ function escapeHtml(t: string): string {
   return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function textToHtml(t: string): string {
+export function textToHtml(t: string): string {
   return escapeHtml(t)
     .split(/\r?\n/)
     .join('<br>');

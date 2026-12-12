@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentKind, CreateOptions, HubSession, ResumeOptions, SessionStatus, Snapshot } from '../shared/types';
-import { CodexFollower, codexTitles, findCodexRollout, findNewRollout, parseCodexLine, readCodexInfo, type CodexEvent } from './codex';
+import { CodexFollower, codexTitles, findCodexRollout, findNewRollout, isPacked, parseCodexLine, readCodexInfo, type CodexEvent } from './codex';
 import { describeTool } from './describe';
 import type { HookPayload } from './hookServer';
 import { isNetworkPath } from './media';
@@ -64,6 +64,8 @@ interface Entry {
   codexFollower?: CodexFollower;
   codexTimer?: NodeJS.Timeout;
   codexBusy?: boolean;
+  /** Continuing a packed conversation: Codex unpacks it into a plain file first; that file is followed once it stops growing. */
+  codexUnpack?: { id: string; size: number };
   /** Waiting on a question Codex shows in the terminal (approval, folder trust). */
   codexAsk?: boolean;
   /** Messages Codex got in this run, as its conversation file shows them. */
@@ -351,8 +353,8 @@ const HUB_SYSTEM_PROMPT =
   '(paths are under /api2/json; a body is sent as JSON when it starts with {). Web entries also take SSH on port 22. ' +
   'The user approves each server in iAgentHub for a limited time. If the answer says it is waiting for approval, run the same request again. ' +
   'If the user says no, do not ask again. Never try to read passwords from Remote Desktop Manager yourself. ' +
-  'When you write an email for the user, do not add a signature or a name block at the end: iAgentHub adds the user’s own signature when the email is saved or sent. ' +
-  'Put formatted text in htmlBody and the same text without formatting in body. ' +
+  'When you write an email for the user (Gmail, or Outlook through Microsoft 365), do not add a signature or a name block at the end: iAgentHub adds the user’s own signature when the email is saved or sent. ' +
+  'In Gmail, put formatted text in htmlBody and the same text without formatting in body. ' +
   'Before you send, reply to or forward an email, show the user the recipients, subject and full text and wait for their OK; iAgentHub asks them to confirm as well.';
 
 /**
@@ -440,6 +442,8 @@ export class SessionManager extends EventEmitter {
   mayUseServers: (agent: AgentKind) => boolean = (a) => a === 'claude';
   /** Whether an agent may read iMonitoring; set by the app (Settings → iMonitoring). */
   mayUseMonitoring: (agent: AgentKind) => boolean = () => false;
+  /** Set by the app: what Codex is told about the email signature and about confirming what goes out. */
+  codexMail: () => string = () => '';
   /** Set by the app: Claude starts with Claude in Chrome turned on (Settings → Browser). */
   claudeChrome: () => boolean = () => false;
   /** Whether iAgentHub answers Claude's "trust this folder" question with Yes. */
@@ -727,7 +731,7 @@ export class SessionManager extends EventEmitter {
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
     const trustDirs = codex && this.claudeTrust() ? [...new Set([this.runDir(e.meta), path.resolve(e.meta.cwd)])] : [];
     const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string } = codex
-      ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined, monitoring ? IMON_PROMPT : '')
+      ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined, (monitoring ? IMON_PROMPT : '') + this.codexMail())
       : buildLaunch(this.claudeChrome() ? [...claudeArgs, '--chrome'] : claudeArgs, prompt, manager ? this.managerPrompt() : '', monitoring ? IMON_PROMPT : '');
     // The key for server access and iMonitoring goes only to agents the user allowed one of them; each checks its own allowance.
     e.token = servers || monitoring ? randomBytes(32).toString('hex') : undefined;
@@ -799,11 +803,14 @@ export class SessionManager extends EventEmitter {
     clearInterval(e.codexTimer);
     e.codexSince = Date.now();
     e.codexFollower = undefined;
+    e.codexUnpack = undefined;
     e.codexAsk = false;
     // Continuing a conversation: only what is written from now on counts for the status.
     if (resumed && e.meta.claudeSessionId) {
       const file = findCodexRollout(e.meta.claudeSessionId);
-      if (file) {
+      // An old packed conversation: Codex writes it out as a plain file when it opens it, and goes on there.
+      if (file && isPacked(file)) e.codexUnpack = { id: e.meta.claudeSessionId, size: -1 };
+      else if (file) {
         e.meta.transcriptPath = file;
         e.codexFollower = new CodexFollower(file, true);
         void e.codexFollower.read();
@@ -816,10 +823,26 @@ export class SessionManager extends EventEmitter {
     if (e.codexBusy || !e.proc) return;
     e.codexBusy = true;
     try {
+      const plain = !e.codexFollower && e.codexUnpack ? findCodexRollout(e.codexUnpack.id, true) : undefined;
+      if (plain && e.codexUnpack) {
+        const { size } = await fs.promises.stat(plain);
+        // Still being written out: what is there is the old conversation, not something new.
+        if (size !== e.codexUnpack.size) {
+          e.codexUnpack.size = size;
+          return;
+        }
+        e.codexUnpack = undefined;
+        e.meta.transcriptPath = plain;
+        e.codexFollower = new CodexFollower(plain, true);
+        await e.codexFollower.read();
+        this.changed();
+        return;
+      }
       if (!e.codexFollower) {
         const taken = new Set([...this.entries.values()].filter((x) => x !== e && agentOf(x.meta) === 'codex' && x.meta.claudeSessionId).map((x) => x.meta.claudeSessionId.toLowerCase()));
         const found = await findNewRollout(this.runDir(e.meta), e.codexSince ?? Date.now(), taken);
         if (!found) return;
+        e.codexUnpack = undefined;
         e.meta.claudeSessionId = found.id;
         e.meta.transcriptPath = found.file;
         e.codexFollower = new CodexFollower(found.file);

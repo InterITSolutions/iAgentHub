@@ -550,6 +550,8 @@ export interface AccessRequest {
   at: number;
   /** The agent of the instance that asks (iAgentHub's own record, not what the request says). */
   agent?: AgentKind;
+  /** The server is not on the agent's list; allowing it can also add it there. */
+  unlisted?: boolean;
 }
 
 export interface AccessLogItem {
@@ -588,15 +590,27 @@ export interface BrowserState {
   canInstall: boolean;
 }
 
+/** Where Server access takes the servers from. rdm: Remote Desktop Manager on this computer (the default). */
+export interface AccessSource {
+  kind: 'rdm' | 'dvls' | 'hub';
+  url?: string;
+  /** The end of the application key, to recognise it; the secret never leaves the main process. */
+  key?: string;
+}
+
 export interface AccessState {
   pwsh: string | null;
+  source: AccessSource;
   /** Remote Desktop Manager itself; null where it can not be checked (not Windows). */
   rdmApp: boolean | null;
   module: boolean;
   poshSsh: boolean;
   dataSource: string;
   error?: string;
-  entries: AccessEntry[] | null;
+  /** Left out when only other things changed: keep the list you have. null: it could not be read. */
+  entries?: AccessEntry[] | null;
+  /** Agents that may ask for a server that is not ticked. */
+  askUnlisted: AgentKind[];
   allowed: string[];
   /** For each allowed server: the agents that may ask for it. */
   agents: Record<string, AgentKind[]>;
@@ -607,6 +621,14 @@ export interface AccessState {
 }
 
 export type AccessChoice = 'deny' | 'once' | '30m' | '2h' | '8h';
+
+/** Microsoft 365 as Claude Code has it from the Claude account (claude.ai connectors). */
+export interface MicrosoftState {
+  checked: boolean;
+  error?: string;
+  connectors: { name: string; status: 'connected' | 'needs-login' | 'failed' | 'missing' | 'unknown'; detail?: string }[];
+  connectorsUrl: string;
+}
 
 /** gmail: Gmail adds the signature set up in Gmail. custom: the one saved in the app. none: no signature. */
 export interface MailSignature {
@@ -828,6 +850,8 @@ export interface HubApi {
   uninstallHooks(): Promise<HooksState>;
   openFolder(p: string): Promise<void>;
   openExternal(url: string): Promise<void>;
+  microsoft(refresh?: boolean): Promise<MicrosoftState>;
+  microsoftLogin(name: string): Promise<MicrosoftState>;
   /** Notes in iAgentHub's log that the window froze or failed. */
   logReport(kind: string, text: string): void;
   /** Opens the folder with iAgentHub's log. */
@@ -979,7 +1003,10 @@ export interface HubApi {
   browserRemovePlaywright(): Promise<BrowserState>;
   /** Which agents may ask for this server: Claude, Codex or both. */
   accessSetAgents(id: string, agents: AgentKind[]): Promise<AccessState>;
-  accessDecide(requestId: string, choice: AccessChoice): Promise<AccessState>;
+  accessDecide(requestId: string, choice: AccessChoice, keep?: boolean): Promise<AccessState>;
+  accessSetAskUnlisted(agents: AgentKind[]): Promise<AccessState>;
+  accessSetSource(s: { kind: AccessSource['kind']; url?: string; key?: string; secret?: string }): Promise<AccessState>;
+  accessInspectSource(): Promise<{ ok: boolean; error?: string; count?: number; listFields?: string[]; entryFields?: string[]; secretFields?: string[]; found?: { host: boolean; user: boolean } }>;
   accessRevoke(grantId: string | 'all'): Promise<AccessState>;
   accessForgetPin(key: string): Promise<AccessState>;
   accessInstall(part: 'pwsh' | 'module' | 'poshSsh' | 'rdm'): Promise<AccessState>;

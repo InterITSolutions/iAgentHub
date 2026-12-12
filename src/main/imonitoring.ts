@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { safeStorage } from 'electron';
+import { AGENT_KINDS, AGENT_NAME } from '../shared/agents';
 import type { AgentKind, IMonitoringConnection, IMonitoringLogItem, IMonitoringState } from '../shared/types';
 
 /**
@@ -11,8 +12,7 @@ import type { AgentKind, IMonitoringConnection, IMonitoringLogItem, IMonitoringS
  * so a key that may also write (changes:write) is still only read with here.
  */
 
-const ALL_AGENTS: AgentKind[] = ['claude', 'codex'];
-const AGENT_NAME: Record<AgentKind, string> = { claude: 'Claude Code', codex: 'Codex' };
+const ALL_AGENTS = AGENT_KINDS;
 const TIMEOUT_MS = 30_000;
 /** The most an agent gets back from one request; the rest is cut off with a note. */
 const MAX_ANSWER = 1_000_000;

@@ -1,6 +1,43 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.27',
+    date: '12 Dec 2026',
+    items: [
+      "Past conversations shows all your Codex conversations, also the older ones Codex packs to save space (.jsonl.zst), including ones you had in the Codex app or in VS Code. Before, only Codex conversations that were not packed yet were listed, and at most 40",
+      "Continuing an old packed Codex conversation goes on in the same conversation: Codex unpacks it and iAgentHub follows it from there, as with any other. Before, it started a new conversation",
+      "Past conversations no longer lists the helper conversations Codex starts for its own subagents. Deleting a Codex conversation also deletes its packed copy",
+      "Old packed Codex conversations are found by title, first request and folder; the full-text search covers the ones that are not packed",
+    ],
+  },
+  {
+    version: '1.6.26',
+    date: '11 Dec 2026',
+    items: [
+      "Server access: optionally take the servers from a Devolutions Server or Devolutions Hub Business with an application key and secret, under Where the servers come from. Remote Desktop Manager on this computer stays the default and works exactly as before. iAgentHub signs in and reads the list before it switches, keeps the secret sealed with the system key store, and Use Remote Desktop Manager again removes it",
+      "Server access: Check the fields shows which fields a Devolutions Server or Hub returns for one entry, without their values, to sort out a list that stays empty",
+      "Server access: a Remote Desktop Manager data source with exactly one server now shows that server",
+    ],
+  },
+  {
+    version: '1.6.25',
+    date: '11 Dec 2026',
+    items: [
+      "Microsoft 365: Settings → Microsoft shows whether Claude Code has the Microsoft 365 connector of your Claude account (Outlook mail and calendar, OneDrive, SharePoint, Teams) and how to connect it, and how to connect the Microsoft apps in Codex with /apps. iAgentHub does not sign in to Microsoft and keeps no Microsoft token",
+      "Microsoft 365 with Claude Code: sending, forwarding or replying to an email, saving a draft, sending a Teams message, changing or answering a calendar event and changing automatic replies always ask you first. The signature saved in the app is added to Outlook mail and drafts",
+      "Codex is now told which email signature to add and to show you every email, message or calendar change before it goes out",
+    ],
+  },
+  {
+    version: '1.6.24',
+    date: '11 Dec 2026',
+    items: [
+      "Server access with many servers: the list no longer draws every server at once. Ticked servers are shown, the rest you find by searching (name, address or folder) or by opening a folder, so thousands of entries open in a moment. Folders sort in natural order (Folder 5 before Folder 49)",
+      "Server access: an agent can ask for a server that is not ticked by its exact name or address. iAgentHub asks you whether to allow it and, if you keep the box ticked, adds it to the list for that agent. Agents never see the names of servers that are not on their list. Choose who may ask this way under Servers that are not on the list (by default the agents that already have a ticked server)",
+      "Server access and iMonitoring: who may use a server or tenant is now a switch per agent instead of Claude, Codex or Both, ready for more agents",
+    ],
+  },
+  {
     version: '1.6.23',
     date: '11 Dec 2026',
     items: [

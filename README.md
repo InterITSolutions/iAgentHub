@@ -26,12 +26,13 @@ A desktop app for Windows and Mac that runs several [Claude Code](https://docs.a
 - **Image and video preview.** Pictures, videos and sounds an agent makes open in the same place: zoom and move an image, copy it, or play a video. New ones show as thumbnails in Files, and a click on a media path in the terminal opens it.
 - **Images for the agent.** Paste a screenshot with Ctrl+V or drop images and files onto the window, also from a browser. The agent gets them as attachments, and the image shows in the preview.
 - **Git and GitHub.** See changes, commit, push and browse history. Connect your GitHub account and publish a project as private or public, with a check for passwords and keys first.
-- **Server access (Windows, optional).** Claude can run commands on servers saved in Remote Desktop Manager, over SSH or through the Proxmox API, without ever seeing their passwords. You choose which servers it may ask for, and for each server whether Claude, Codex or both may ask, and approve each one for a single command, 30 minutes, 2 hours or 8 hours. Every command is listed. A server you tick is for Claude Code unless you choose otherwise.
+- **Server access (Windows, optional).** Claude can run commands on servers saved in Remote Desktop Manager, over SSH or through the Proxmox API, without ever seeing their passwords. Optionally the servers come from a Devolutions Server or Devolutions Hub Business instead, with an application key, so Remote Desktop Manager does not have to be installed. You choose which servers it may ask for, and for each server whether Claude, Codex or both may ask, and approve each one for a single command, 30 minutes, 2 hours or 8 hours. Every command is listed. A server you tick is for Claude Code unless you choose otherwise.
 - **iMonitoring (optional).** Connect your iMonitoring with an API key of a tenant (or several). Claude and Codex read its devices, alarms and history through iAgentHub without seeing the key; only read requests are sent, and every request is listed. A daily check can look at the alarms each morning and, with your approval, into the server behind one.
 - **Google (optional).** Connect Gmail, Calendar, Drive, Docs and Sheets to Claude Code, Codex or both. Every email Claude writes gets your signature, either your Gmail signature exactly as it is or one saved in the app. An email is never sent without your OK.
 - **Plan usage.** The top bar shows how much of your Claude plan's 5-hour and weekly limit is used and when each starts again, and the same for Codex. When a limit is reached it shows when you can continue, and a notification tells you when Claude is available again. (Pro and Max plans; Claude Code reports it after each answer, Codex writes it into its conversation files.)
+- **Microsoft 365 (optional).** Outlook mail and calendar, OneDrive, SharePoint and Teams through the agents' own accounts: the Microsoft 365 connector of your Claude account, and the Microsoft apps in Codex. iAgentHub never signs in to Microsoft. With Claude Code it adds your signature to Outlook mail and asks you before an email, a Teams message or a calendar change goes out.
 - **A browser for the agents.** In Settings → Browser, let Claude use your Chrome through Claude in Chrome, and give Codex Playwright, which opens its own browser window. You watch what they do on each page. iAgentHub installs what is missing: Google Chrome, Node.js, and Playwright in Codex.
-- **Past conversations.** Claude and Codex conversations in one list. Search them by title and full text and continue them. Right-click one to remove it from the list (it stays saved) or to delete it for good, after a confirmation.
+- **Past conversations.** Claude and Codex conversations in one list, also the older Codex conversations Codex packs to save space. Search them by title and full text and continue them (old packed Codex conversations by title, first request and folder). Right-click one to remove it from the list (it stays saved) or to delete it for good, after a confirmation.
 - **New versions.** iAgentHub tells you when a new release is out and, on Windows, installs it with one click. The installer says whether it installs or updates, and from which version to which.
 - **Everything in one data folder.** Settings shows where every piece of Claude data is stored and can move it into one folder that you back up.
 
@@ -94,7 +95,7 @@ How it stays safe:
 ## Server access
 
 1. Settings → **Server access**. Install what is missing: Remote Desktop Manager, PowerShell 7, the Remote Desktop Manager module and the SSH module. Open Remote Desktop Manager once after installing it.
-2. Tick the servers Claude may ask for. Servers that are not ticked are refused without asking you.
+2. Tick the servers Claude may ask for. Ticked servers are listed; find others by searching by name, address or folder, or open a folder. Under **Servers that are not on the list**, choose which agents may ask for an unticked server by its exact name or address: iAgentHub then asks you whether to allow it and can add it to their list. Agents never see the names of servers that are not on their list.
 3. Under **Who may use servers**, choose Claude Code, Codex or both. Claude Code only is the default. The choice applies to instances started after it.
 4. When an instance needs a server, a window asks you. Allow it for one command or for a set time, or say no. A set time also covers the other commands that instance is already waiting to run on that server. **Later** puts it aside: **Approval waiting** stays at the top of the window until you answer, and the instance keeps waiting.
 
@@ -107,6 +108,16 @@ How it stays safe:
 - Claude Code is stopped from reading Remote Desktop Manager passwords itself. Codex has no hooks, so iAgentHub can not stop it the same way; it is told not to, and every server still needs your approval.
 
 This keeps the agents to what you approve. It is not a locked wall: any program running under your own user account can open Remote Desktop Manager too.
+
+### Devolutions Server or Hub (optional)
+
+Remote Desktop Manager on this computer stays the default. If your servers are in a Devolutions Server or Devolutions Hub Business, you can use it directly instead, under **Where the servers come from**:
+
+1. In Devolutions Server, add an application identity (Administration → Application identities); in Devolutions Hub, add an application user (Administration → Application users). Give it access only to the vaults with the servers you want here.
+2. Choose **Devolutions Server** or **Devolutions Hub Business**, paste the address, the application key and the secret, and press **Connect**. iAgentHub signs in and reads the list first; only when that works does it switch. It needs PowerShell 7 and the Devolutions module, not Remote Desktop Manager.
+3. Everything else stays the same: ticking servers, the approval for each one, remembered server keys, and the log.
+
+The secret is sealed with Windows' key store (DPAPI) and only goes to the helper that signs in; the agents never see it. **Use Remote Desktop Manager again** removes the connection and its secret. This follows Devolutions' documentation (`New-DSSession -AsApplication`, `Get-DSEntry`, `Get-DSEntrySensitiveData`; `Connect-HubAccount`, `Get-HubEntryResolved`) and has not been tried against every version yet; if the list stays empty or a sign-in fails, **Check the fields** shows the field names that came back, without their values.
 
 ## iMonitoring
 
@@ -131,11 +142,20 @@ Two ways, both in Settings → **Google**:
 - **From iAgentHub.** Google asks for your own free sign-in client the first time. The page links to Google's setup and shows the two addresses to paste there. You then paste the Client ID and secret, choose the services and whether they are for Claude Code, Codex or both, and sign in with Google. iAgentHub does not keep the secret; the agent stores the sign-in. With Codex, iAgentHub can not add your signature or ask before an email is sent.
 - **Through your Claude account.** On claude.ai, open Settings → Connectors and turn on Gmail, Google Calendar and Google Drive. They then appear in every Claude Code instance and on the same page. This needs a paid Claude plan.
 
-Signature: choose **Use my Gmail signature** to get exactly the signature set up in Gmail, or save one in the app by pasting it with its formatting, as HTML or as plain text, with a preview. iAgentHub adds it to every email and draft Claude Code writes, so it does not depend on Claude remembering. Before an email is sent, replied to or forwarded, Claude Code asks you to confirm. With Codex this depends on Codex's own approval setting, and the signature is not added.
+Signature: choose **Use my Gmail signature** to get exactly the signature set up in Gmail, or save one in the app by pasting it with its formatting, as HTML or as plain text, with a preview. iAgentHub adds it to every email and draft Claude Code writes, so it does not depend on Claude remembering. Before an email is sent, replied to or forwarded, Claude Code asks you to confirm. Codex has no hooks, so iAgentHub tells it which signature to add and to show you every email before it goes out; it can not check what Codex sends.
+
+## Microsoft 365
+
+iAgentHub is not registered with Microsoft and keeps no Microsoft token. The agents bring Microsoft 365 with their own accounts, and Settings → **Microsoft** shows how:
+
+- **Claude Code.** On claude.ai, open the connectors, choose **Microsoft 365** and connect a personal account (Outlook mail, calendar, OneDrive) or a work or school account (also SharePoint and Teams; a Microsoft 365 administrator allows it once). It then appears in every Claude Code instance, and the page shows whether it is connected.
+- **Codex.** In a Codex instance, type `/apps` and connect the Microsoft apps of your ChatGPT account.
+
+With Claude Code, sending, forwarding or replying to an email, saving a draft, sending a Teams message, changing or answering a calendar event and changing automatic replies always ask you first. The signature saved in the app is added to every email and draft; Outlook adds no signature of its own to mail sent this way, so choose **Use a signature saved here** to have one. Reading and searching does not ask.
 
 ## Privacy
 
-iAgentHub has no account, no server and no tracking. It talks only to the programs on your computer and to the services you connect yourself: GitHub, Google, iMonitoring, your servers. Its local endpoint listens only on `127.0.0.1` and refuses requests from web pages.
+iAgentHub has no account, no server and no tracking. It talks only to the programs on your computer and to the services you connect yourself: GitHub, Google, Microsoft (through Claude or Codex), iMonitoring, your servers. Its local endpoint listens only on `127.0.0.1` and refuses requests from web pages.
 
 ## Where data is stored
 
@@ -144,7 +164,7 @@ iAgentHub has no account, no server and no tracking. It talks only to the progra
 | Data folder | `Documents/iAgentHub` by default; change it in Settings. |
 | Instance list and settings | `<data folder>/iagenthub` |
 | Conversations and memory | `~/.claude/projects`. Settings can move them into the data folder and leave a link behind. |
-| Codex conversations | `~/.codex/sessions`, kept by Codex; iAgentHub only reads them. |
+| Codex conversations | `~/.codex/sessions` (older ones packed by Codex as `.jsonl.zst`), kept by Codex; iAgentHub only reads them. |
 | Google for Codex | `~/.codex/config.toml`, written only when you add Google to Codex. |
 | Paired computers | `devices.json` in the app folder (not the data folder), with the pairing keys encrypted by the operating system. |
 | Undo copies | `undo` in the app folder, only on this computer: files as they were before each request, for up to 30 days and 500 MB. |
