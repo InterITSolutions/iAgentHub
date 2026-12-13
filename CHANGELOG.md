@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.28 (13 Dec 2026)
+
+- Switching to another instance no longer moves the whole window up so that only its lower part shows, until the window was made smaller and larger again
+- The terminal shown is fitted to its place at once, also when the window changed size while it was hidden or when Windows took the window for hidden for a moment, and again when it changes between drawing with the graphics card and without it (the two give a slightly different column width)
+
 ## 1.6.27 (12 Dec 2026)
 
 - Past conversations shows all your Codex conversations, also the older ones Codex packs to save space (.jsonl.zst), including ones you had in the Codex app or in VS Code. Before, only Codex conversations that were not packed yet were listed, and at most 40

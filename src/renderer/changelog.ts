@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.28',
+    date: '13 Dec 2026',
+    items: [
+      "Switching to another instance no longer moves the whole window up so that only its lower part shows, until the window was made smaller and larger again",
+      "The terminal shown is fitted to its place at once, also when the window changed size while it was hidden or when Windows took the window for hidden for a moment, and again when it changes between drawing with the graphics card and without it (the two give a slightly different column width)",
+    ],
+  },
+  {
     version: '1.6.27',
     date: '12 Dec 2026',
     items: [

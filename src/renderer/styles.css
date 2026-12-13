@@ -32,7 +32,9 @@
 }
 
 * { box-sizing: border-box; }
-html, body, #root { margin: 0; height: 100%; overflow: hidden; }
+/* Clip, not hidden: a hidden box can still be scrolled by the browser (bringing a focused or typed-in field into view),
+   which moved the whole window up until it was resized. A clipped one never scrolls. */
+html, body, #root { margin: 0; height: 100%; overflow: hidden; overflow: clip; }
 button { font: inherit; color: inherit; }
 input, textarea { font: inherit; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
@@ -207,7 +209,8 @@ input, textarea { font: inherit; }
 .s-error .brief-now dd { color: var(--error); }
 
 .stage { flex: 1; min-height: 0; position: relative; background: var(--ink-0); }
-.term-host { position: absolute; inset: 0; padding: 10px 4px 6px 16px; display: none; }
+/* A terminal a little larger than its place for a moment (before it is fitted) stays inside it. */
+.term-host { position: absolute; inset: 0; padding: 10px 4px 6px 16px; display: none; overflow: clip; }
 .term-host.is-visible { display: block; }
 .term-host .xterm { height: 100%; }
 .term-host .xterm-viewport { background-color: var(--ink-0) !important; }

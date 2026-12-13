@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -138,6 +138,12 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
       // Hidden terminals give it up: a window has only about 16 of them, and with 30 instances the oldest
       // would be lost and made again over and over. Without it, the plain renderer is used.
       let gl: WebglAddon | null = null;
+      // The two ways of drawing give a cell a slightly different width (the graphics card rounds it to whole screen
+      // pixels), so the same columns take a different width: the terminal on screen is fitted again after a change.
+      // Not while the window is hidden: nobody sees it, and the agent would redraw for nothing.
+      const refitShown = () => {
+        if (visibleRef.current && isPageShown()) fitRef.current?.();
+      };
       const setGl = (on: boolean) => {
         if (on && !gl) {
           try {
@@ -145,16 +151,19 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
             a.onContextLoss(() => {
               if (gl === a) gl = null;
               a.dispose();
+              refitShown();
             });
             term.loadAddon(a);
             gl = a;
           } catch {
             gl = null;
           }
+          refitShown();
         } else if (!on && gl) {
           const a = gl;
           gl = null;
           a.dispose();
+          refitShown();
         }
       };
       glRef.current = setGl;
@@ -322,7 +331,8 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
   const [pageOn, setPageOn] = useState(isPageShown);
   useEffect(() => onPageShown(setPageOn), []);
   // Shown: drawn by the graphics card. Hidden for a while: it gives that up (switching back and forth keeps it).
-  useEffect(() => {
+  // Before the screen is drawn, so the terminal shown is already drawn the right way and at the right size.
+  useLayoutEffect(() => {
     if (!gpu || !pageOn) {
       glRef.current?.(false);
       return;
@@ -334,6 +344,13 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
     const t = setTimeout(() => glRef.current?.(false), 8000);
     return () => clearTimeout(t);
   }, [visible, gpu, pageOn]);
+
+  // Fitted as soon as it is shown, before the screen is drawn. Waiting for the next frame was not enough: the window
+  // was resized while it was hidden, or no frame came (Windows took the window for hidden), and a terminal taller or
+  // wider than its place was shown.
+  useLayoutEffect(() => {
+    if (visible) fitRef.current?.();
+  }, [visible]);
 
   // Every pane refits when the layout changes.
   const boxKey = box ? JSON.stringify(box) : '';
@@ -365,6 +382,6 @@ export function refitTerminals() {
 export function focusTerminalSoon() {
   requestAnimationFrame(() => {
     const ta = document.querySelector<HTMLTextAreaElement>('.term-host.is-visible.is-focused .xterm-helper-textarea');
-    ta?.focus();
+    ta?.focus({ preventScroll: true });
   });
 }
