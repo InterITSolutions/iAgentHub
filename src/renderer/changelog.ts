@@ -1,6 +1,19 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.29',
+    date: '13 Dec 2026',
+    items: [
+      "Server access: for each ticked server you choose what runs without asking. Ask (the default) asks for every command, as before. Read runs at once only commands iAgentHub can tell just read (cat, grep, journalctl, systemctl status, apt list, docker ps, pct list and the like, and GET calls of the Proxmox API); anything that could change something, or that it can not tell, still asks you, and the window says why. Read & write runs everything without asking. Each command is still listed, with whether it ran without asking",
+      "iMonitoring: the agents now know the full set of security paths: risk and what makes up the score per device, what is installed, what is new (score changes, new and fixed findings, new packages), findings with CVE, CVSS and EPSS, score history and what to patch. Settings \u2192 iMonitoring notices by itself when iMonitoring starts to give them, and says so when Security Posture is off for a tenant",
+      "The list has an Active switch next to the search: it shows only the instances that run and hides the closed ones, and says how many are hidden. A search still finds the closed ones. The choice is kept on this computer",
+      "iMonitoring: Claude and Codex can read security findings (vulnerabilities) where iMonitoring gives them through its API: the risk per device, open findings with CVE, severity, known exploited and the fixed version, and what to update. Settings \u2192 iMonitoring shows for each tenant whether they are there and whether its key may read them",
+      "Any chat can open another one with a task when you ask it, for example \"open a Codex chat that writes the tests\": Claude or Codex, with the model it picks or the default, in the same folder or on its own Git branch. iAgentHub asks you first (you can let that chat open more without asking for 30 minutes). The new chat starts on the task at once, and each answer it gives comes back to the first chat as a report, which can send it the next task, see what it does or stop its current step",
+      "In the list, the chats one chat opened show right under it, set in with a line to it, and that chat shows how many it opened, as a manager and its workers do in a team. One shown elsewhere (in another group) says which chat it came from",
+      "A chat opened this way can not open more chats, and at most 8 are open from one chat at a time. Its reports are treated as the other agent's words, not yours",
+    ],
+  },
+  {
     version: '1.6.28',
     date: '13 Dec 2026',
     items: [

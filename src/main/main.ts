@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { CreateOptions, DataChunk, HooksState, HubSession, Prefs, ResumeOptions } from '../shared/types';
 import { git, gitCommit, gitDiff, gitInit, gitPush, gitState } from './git';
 import { localDay } from '../shared/activityDate';
-import type { AccessChoice, AccessRequest, FileContent, GoogleKey, MailSignature } from '../shared/types';
+import type { AccessChoice, AccessMode, AccessRequest, FileContent, GoogleKey, MailSignature } from '../shared/types';
 
 function readFileFor(p: string): FileContent {
   if (isNetworkPath(p)) throw new Error('Files on other computers (\\\\server\\share) open only outside iAgentHub.');
@@ -41,6 +41,7 @@ import { CodexUpdater } from './codexupdate';
 import { ScheduleManager } from './schedules';
 import { branchInfo, mergeBranch, removeCopy } from './team';
 import { managerPrompt, TeamManager } from './teams';
+import { OpenChats, openChatsPrompt } from './openchats';
 import { ChatManager } from './chats';
 import type { AgentKind, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
@@ -80,6 +81,7 @@ let storage: StorageManager;
 let devices: DeviceManager;
 let teams: TeamManager;
 let chats: ChatManager;
+let openChats: OpenChats | undefined;
 let convList: ConvList;
 /** Last known: Codex is installed, so a team may use it. */
 let codexInstalled = false;
@@ -138,7 +140,7 @@ const LOCAL_PREFS = new Set(['accessAgents']);
 function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Prefs> {
   const c: Record<string, unknown> = {};
   for (const k of allowed) if (k in patch) c[k] = patch[k];
-  for (const k of ['notifications', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
+  for (const k of ['notifications', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro', 'activeOnly']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
   if ('projectsRoot' in c && c.projectsRoot !== undefined && typeof c.projectsRoot !== 'string') delete c.projectsRoot;
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
   if ('defaultAgent' in c) c.defaultAgent = c.defaultAgent === 'codex' ? 'codex' : 'claude';
@@ -378,6 +380,7 @@ async function init() {
   manager.mayUseMonitoring = (agent) => imon?.usable(agent) ?? false;
   manager.codexMail = () => (google ? codexMailPrompt(google.signature()) : '');
   manager.managerPrompt = managerPrompt;
+  manager.openChatsPrompt = openChatsPrompt;
   manager.claudeChrome = () => !!prefs.data.claudeChrome;
   manager.claudeTrust = () => !!prefs.data.claudeTrust;
 
@@ -520,6 +523,20 @@ async function init() {
     },
   });
   teams.on('changed', (t) => send('hub:teams', t));
+  openChats = new OpenChats({
+    sessions: manager,
+    queue: (id, text, from) => {
+      try {
+        autopilot.add(id, { text, from });
+      } catch (e) {
+        console.error('[chats] could not line up a message', e);
+      }
+    },
+    interrupt: (id) => manager.interrupt(id),
+    models: () => teams.models(),
+    codexInstalled: () => codexInstalled,
+    ask: (a, openerId) => askOpenChat(a, openerId),
+  });
   chats = new ChatManager(path.join(hubDir, 'chats.json'), {
     sessions: manager,
     queue: (id, text, from) => {
@@ -602,6 +619,19 @@ async function init() {
     },
     onStatusLine: (body) => usage.report(body),
     onChat: (c) => (chats ? chats.send(c.hubId, c.body) : { status: 503, text: 'iAgentHub is still starting.' }),
+    onChats: (c) => {
+      if (!openChats) return Promise.resolve({ status: 503, text: 'iAgentHub is still starting.' });
+      const v = c.headers['x-iagenthub-chats'];
+      const to = c.headers['x-to'];
+      return openChats.handle({
+        route: c.route,
+        method: c.method,
+        hubId: c.hubId,
+        token: String((Array.isArray(v) ? v[0] : v) ?? '').trim(),
+        to: String((Array.isArray(to) ? to[0] : to) ?? '').trim(),
+        body: c.body,
+      });
+    },
     onMonitoring: (c) => handleMonitoring(c),
   });
   if (!srv.ok) hookServerError = srv.error;
@@ -886,8 +916,36 @@ async function handleMonitoring(c: AccessCall): Promise<{ status: number; text: 
   return imon.handle({ route: c.route, query: q.toString(), tenant, agent, instance: displayName(s) });
 }
 
+/** One chat asks to open another: the user decides. Several questions wait their turn. */
+let askChain: Promise<unknown> = Promise.resolve();
+function askOpenChat(a: { opener: string; name: string; agent: string; folder: string; task: string }, openerId: string): Promise<'yes' | 'always' | 'no'> {
+  const run = async (): Promise<'yes' | 'always' | 'no'> => {
+    if (!win || win.isDestroyed()) return 'no';
+    focusWindow();
+    send('hub:select', openerId);
+    const task = a.task.length > 900 ? `${a.task.slice(0, 900)}…` : a.task;
+    const r = await dialog.showMessageBox(win, {
+      type: 'question',
+      title: 'Open a new chat?',
+      message: `"${a.opener}" wants to open a new chat`,
+      detail: `Name: ${a.name}\nAgent: ${a.agent}\nFolder: ${a.folder}\n\nTask:\n${task}`,
+      buttons: ['Open it', 'No'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+      checkboxLabel: 'Let this chat open more chats without asking for 30 minutes',
+    });
+    if (r.response !== 0) return 'no';
+    return r.checkboxChecked ? 'always' : 'yes';
+  };
+  const p = askChain.then(run, run);
+  askChain = p.catch(() => undefined);
+  return p;
+}
+
 function onStatus(s: HubSession, prev: string) {
   teams?.onStatus(s, prev);
+  openChats?.onStatus(s, prev);
   chats?.onStatus(s, prev);
   const waiting = manager.list().filter((x) => x.status === 'waiting').length;
   if (isMac) app.dock?.setBadge(waiting ? String(waiting) : '');
@@ -973,7 +1031,7 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro', 'activeOnly'];
     prefs.set(cleanPrefs(patch ?? {}, allowed));
     const p = fullPrefs();
     send('hub:prefs', p);
@@ -1207,6 +1265,7 @@ function registerIpc() {
   ipcMain.handle('hub:access', (_e, refresh?: boolean) => access.load(!!refresh));
   ipcMain.handle('hub:accessSetAllowed', (_e, ids: string[]) => access.setAllowed(Array.isArray(ids) ? ids : []));
   ipcMain.handle('hub:accessSetAgents', (_e, id: string, agents: AgentKind[]) => access.setAgents(String(id), Array.isArray(agents) ? agents : []));
+  ipcMain.handle('hub:accessSetMode', (_e, id: string, mode: AccessMode) => access.setMode(String(id), mode));
   ipcMain.handle('hub:accessDecide', (_e, id: string, choice: AccessChoice, keep?: boolean) => access.decide(String(id), choice, keep !== false));
   ipcMain.handle('hub:accessSetAskUnlisted', (_e, agents: AgentKind[]) => access.setAskUnlisted(Array.isArray(agents) ? agents : []));
   ipcMain.handle('hub:accessSetSource', (_e, src: { kind?: string; url?: string; key?: string; secret?: string }) => access.setSource(src ?? {}));

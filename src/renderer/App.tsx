@@ -42,6 +42,36 @@ function Logo() {
   );
 }
 
+/**
+ * Chats that another chat opened come right after it, oldest first, so they show under it. One whose opener is not in
+ * the same list keeps its place.
+ */
+function nestOpened(items: HubSession[]): HubSession[] {
+  const ids = new Set(items.map((s) => s.id));
+  const under = (s: HubSession) => !!s.openedBy && s.openedBy.id !== s.id && ids.has(s.openedBy.id);
+  const kids = new Map<string, HubSession[]>();
+  for (const s of items) if (under(s)) (kids.get(s.openedBy!.id) ?? kids.set(s.openedBy!.id, []).get(s.openedBy!.id)!).push(s);
+  const out: HubSession[] = [];
+  const seen = new Set<string>();
+  const put = (s: HubSession) => {
+    if (seen.has(s.id)) return;
+    seen.add(s.id);
+    out.push(s);
+    for (const k of kids.get(s.id) ?? []) put(k);
+  };
+  for (const s of items) if (!under(s)) put(s);
+  for (const s of items) put(s);
+  return out;
+}
+
+/** How a row stands to the chats around it: under the chat that opened it, or the opener of some. */
+type RowNest = { nested: boolean; from?: string; opened: number };
+function nestInfo(s: HubSession, list: HubSession[], all: HubSession[]): RowNest {
+  const nested = !!s.openedBy && list.some((x) => x.id === s.openedBy!.id);
+  const opener = s.openedBy && !nested ? all.find((x) => x.id === s.openedBy!.id) : undefined;
+  return { nested, from: opener ? displayName(opener) : undefined, opened: all.filter((x) => x.openedBy?.id === s.id && x.alive).length };
+}
+
 function SessionRow({
   s,
   selected,
@@ -50,6 +80,7 @@ function SessionRow({
   onClick,
   onMenu,
   snippet,
+  nest,
 }: {
   s: HubSession;
   selected: boolean;
@@ -59,10 +90,12 @@ function SessionRow({
   onMenu?: (s: HubSession, x: number, y: number) => void;
   /** Where the search words were found in the conversation. */
   snippet?: string;
+  nest?: RowNest;
 }) {
   const branch = s.gitBranch && s.gitBranch !== 'HEAD' ? s.gitBranch : '';
-  return (
+  const row = (
     <button
+      title={s.openedBy ? `Opened by another chat as "${s.openedBy.name}"` : undefined}
       className={`row s-${s.status} ${selected ? 'selected' : ''} ${side ? 'side' : ''} ${s.managed && s.alive && s.status === 'ended' ? 'shell-only' : ''}`}
       onClick={onClick}
       onContextMenu={
@@ -84,6 +117,8 @@ function SessionRow({
         <span className="row-folder">
           <span className="truncate">{folderName(s.worktreePath || s.cwd)}</span>
           {branch && <span className="branch">{branch}</span>}
+          {nest?.from && <span className="opened-from">from {nest.from}</span>}
+          {!!nest?.opened && <span className="opened-count" title="Chats it opened, shown under it">{nest.opened} opened</span>}
           {index !== undefined && index < 9 && <kbd>{MOD}{index + 1}</kbd>}
         </span>
         <span className="row-status">{statusLine(s)}</span>
@@ -91,6 +126,7 @@ function SessionRow({
       </span>
     </button>
   );
+  return nest?.nested ? <div className="nest">{row}</div> : row;
 }
 
 function Group({ title, children, count }: { title: string; count: number; children: React.ReactNode }) {
@@ -781,21 +817,23 @@ export function App() {
   const activeGroups = useMemo(() => {
     const act = sessions.filter((s) => s.managed && s.alive).sort((a, b) => a.createdAt - b.createdAt);
     const groups = new Map<string, { name: string; items: HubSession[] }>();
+    const byId = new Map(act.map((s) => [s.id, s]));
     for (const s of act) {
-      const p = projectOf(s.cwd, root);
+      // A chat another one opened goes with that one, also when it works on a branch in a folder of its own.
+      const p = projectOf((s.openedBy && byId.get(s.openedBy.id)?.cwd) || s.cwd, root);
       if (!groups.has(p.key)) groups.set(p.key, { name: p.name, items: [] });
       groups.get(p.key)!.items.push(s);
     }
-    return [...groups.values()];
+    return [...groups.values()].map((g) => ({ ...g, items: nestOpened(g.items) }));
   }, [sessions, root]);
   const active = useMemo(() => activeGroups.flatMap((g) => g.items), [activeGroups]);
-  const closed = useMemo(() => sessions.filter((s) => s.managed && !s.alive).sort((a, b) => b.updatedAt - a.updatedAt), [sessions]);
+  const closed = useMemo(() => nestOpened(sessions.filter((s) => s.managed && !s.alive).sort((a, b) => b.updatedAt - a.updatedAt)), [sessions]);
   const external = useMemo(() => sessions.filter((s) => !s.managed).sort((a, b) => b.updatedAt - a.updatedAt), [sessions]);
   // Groups the user made: open instances first, then closed ones. They leave the Active and Closed lists.
   const userGroups = useMemo(() => {
     const m = new Map<string, HubSession[]>();
     for (const s of [...active, ...closed]) if (s.group) (m.get(s.group) ?? m.set(s.group, []).get(s.group)!).push(s);
-    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { sensitivity: 'base' })).map(([name, items]) => ({ name, items }));
+    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { sensitivity: 'base' })).map(([name, items]) => ({ name, items: nestOpened(items) }));
   }, [active, closed]);
   const groupNames = useMemo(() => userGroups.map((g) => g.name), [userGroups]);
   const shownActiveGroups = useMemo(() => activeGroups.map((g) => ({ ...g, items: g.items.filter((s) => !s.group) })).filter((g) => g.items.length), [activeGroups]);
@@ -826,15 +864,19 @@ export function App() {
       clearTimeout(t);
     };
   }, [q]);
+  // "Active only": closed instances leave the list. A search still finds them, so nothing is lost.
+  const activeOnly = !!prefs?.activeOnly && !q;
   const shows = useCallback(
     (s: HubSession) => {
+      if (activeOnly && !s.alive) return false;
       if (!q) return true;
       if (said.has(s.id)) return true;
       const hay = [displayName(s), s.name, s.aiTitle, s.firstPrompt, s.lastAssistant, s.summary, s.cwd, s.worktreePath, s.gitBranch, s.group].filter(Boolean).join('\n').toLowerCase();
       return q.split(/\s+/).every((t) => hay.includes(t));
     },
-    [q, said],
+    [q, said, activeOnly],
   );
+  const hiddenClosed = activeOnly ? sessions.filter((s) => !s.alive).length : 0;
   const collapsedSaved = useMemo(() => new Set(prefs?.collapsedGroups ?? []), [prefs]);
   // While searching every group is open, so a hit is never hidden.
   const collapsed = useMemo(() => (q ? new Set<string>() : collapsedSaved), [q, collapsedSaved]);
@@ -1273,6 +1315,14 @@ export function App() {
                   <svg width="10" height="10" viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
                 </button>
               )}
+              <button
+                className={`active-only ${prefs?.activeOnly ? 'on' : ''}`}
+                aria-pressed={!!prefs?.activeOnly}
+                title={prefs?.activeOnly ? 'Showing only running instances. Click to show closed ones too.' : 'Show only running instances'}
+                onClick={() => updatePrefs({ activeOnly: !prefs?.activeOnly })}
+              >
+                Active
+              </button>
             </div>
           )}
           <div className="groups">
@@ -1323,6 +1373,7 @@ export function App() {
                     onClick={() => select(s.id)}
                     onMenu={(x, mx, my) => setGroupMenu({ s: x, x: mx, y: my })}
                     snippet={q ? said.get(s.id) : undefined}
+                    nest={nestInfo(s, g.items, sessions)}
                   />
                 ))}
               </UserGroup>
@@ -1348,6 +1399,7 @@ export function App() {
                       onClick={() => select(s.id)}
                       onMenu={(x, mx, my) => setGroupMenu({ s: x, x: mx, y: my })}
                       snippet={q ? said.get(s.id) : undefined}
+                      nest={nestInfo(s, g.items, sessions)}
                     />
                   ))}
                 </div>
@@ -1367,9 +1419,18 @@ export function App() {
                   onClick={() => select(s.id)}
                   onMenu={(x, mx, my) => setGroupMenu({ s: x, x: mx, y: my })}
                   snippet={q ? said.get(s.id) : undefined}
+                  nest={nestInfo(s, seenClosed, sessions)}
                 />
               ))}
             </Group>
+            {hiddenClosed > 0 && (
+              <p className="sidebar-hint">
+                {hiddenClosed} closed {hiddenClosed === 1 ? 'instance is' : 'instances are'} hidden.{' '}
+                <button className="link-btn" onClick={() => updatePrefs({ activeOnly: false })}>
+                  Show all
+                </button>
+              </p>
+            )}
             {sessions.length === 0 && <p className="sidebar-empty">Instances you start show up here.</p>}
             {!q && sessions.length > 0 && userGroups.length === 0 && <p className="sidebar-hint">Right-click an instance to put it in a group.</p>}
           </div>

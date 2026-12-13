@@ -18,6 +18,8 @@ export type HookHandlers = {
   onAccess?: (c: AccessCall) => Promise<{ status: number; text: string }>;
   /** A team's manager asking iAgentHub (/team/...). */
   onTeam?: (c: AccessCall & { method: string }) => Promise<{ status: number; text: string }>;
+  /** An instance opening another chat, or talking to one it opened (/chats/...). */
+  onChats?: (c: AccessCall & { method: string }) => Promise<{ status: number; text: string }>;
   /** An agent of a shared chat writes to the other one. */
   onChat?: (c: AccessCall) => { status: number; text: string };
   /** An agent reading iMonitoring (/imon, /imon/v1/...). */
@@ -42,6 +44,7 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
       const isAccess = route.startsWith('/access/');
       const isTeam = route.startsWith('/team/');
       const isChat = route === '/chat/send';
+      const isChats = route.startsWith('/chats/');
       const isImon = route === '/imon' || route.startsWith('/imon/');
       const isStatus = route === '/status';
       // Browsers send an Origin header; Claude's curl does not. A web page must never reach these.
@@ -49,9 +52,9 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
       if (
         !ALLOWED_HOSTS.has(req.headers.host ?? '') ||
         fromPage ||
-        !(isOpen || isHook || isAccess || isStatus || isTeam || isChat || isImon) ||
+        !(isOpen || isHook || isAccess || isStatus || isTeam || isChat || isChats || isImon) ||
         (isImon && req.method !== 'GET') ||
-        (req.method !== 'POST' && !((isAccess || isTeam || isImon) && req.method === 'GET'))
+        (req.method !== 'POST' && !((isAccess || isTeam || isChats || isImon) && req.method === 'GET'))
       ) {
         res.writeHead(404);
         res.end();
@@ -87,9 +90,16 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
           res.end(r.text);
           return;
         }
-        if (isAccess || isTeam || isImon) {
+        if (isAccess || isTeam || isChats || isImon) {
           const call = { route, hubId, headers: req.headers, query: url.searchParams, body };
-          const handler = isImon ? h.onMonitoring?.(call) : isTeam ? (h.onTeam ? h.onTeam({ ...call, method: req.method ?? 'GET' }) : undefined) : h.onAccess?.(call);
+          const method = req.method ?? 'GET';
+          const handler = isImon
+            ? h.onMonitoring?.(call)
+            : isTeam
+              ? h.onTeam?.({ ...call, method })
+              : isChats
+                ? h.onChats?.({ ...call, method })
+                : h.onAccess?.(call);
           const reply = handler ?? Promise.resolve({ status: 404, text: 'Not available.' });
           reply
             .catch((e: Error) => ({ status: 500, text: e.message }))

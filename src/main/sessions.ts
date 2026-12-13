@@ -59,6 +59,8 @@ interface Entry {
   token?: string;
   /** The same for a team's manager: requests to /team must carry it. Never saved. */
   teamToken?: string;
+  /** Key for opening other chats (/chats/...). */
+  chatsToken?: string;
   // Codex: no hooks, so its conversation file is followed instead.
   codexSince?: number;
   codexFollower?: CodexFollower;
@@ -352,6 +354,7 @@ const HUB_SYSTEM_PROMPT =
   'Call the Proxmox API of a web entry: curl.exe -s -X POST http://127.0.0.1:47821/access/api -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN" -H "X-Entry: <server name>" -H "X-Method: GET" -H "X-Path: /nodes" ' +
   '(paths are under /api2/json; a body is sent as JSON when it starts with {). Web entries also take SSH on port 22. ' +
   'The user approves each server in iAgentHub for a limited time. If the answer says it is waiting for approval, run the same request again. ' +
+  'Some servers run reading commands without asking (the list says which): plain reading commands such as cat, grep, journalctl, systemctl status, apt list or docker ps, and GET calls of the API, run at once; anything that could change something, or that iAgentHub can not tell is only reading, waits for the user’s approval. ' +
   'If the user says no, do not ask again. Never try to read passwords from Remote Desktop Manager yourself. ' +
   'When you write an email for the user (Gmail, or Outlook through Microsoft 365), do not add a signature or a name block at the end: iAgentHub adds the user’s own signature when the email is saved or sent. ' +
   'In Gmail, put formatted text in htmlBody and the same text without formatting in body. ' +
@@ -377,6 +380,7 @@ const CODEX_SERVER_PROMPT =
   'See which servers you may ask for: curl.exe -s http://127.0.0.1:47821/access/list -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN". ' +
   'Run a shell command over SSH: curl.exe -s -X POST http://127.0.0.1:47821/access/ssh -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN" -H "X-Entry: <server name>" --data-binary "<command>". ' +
   'The user approves each server in iAgentHub for a limited time. If the answer says it is waiting for approval, run the same request again. ' +
+  'Some servers run reading commands without asking (the list says which): plain reading commands such as cat, grep, journalctl, systemctl status, apt list or docker ps, and GET calls of the API, run at once; anything that could change something, or that iAgentHub can not tell is only reading, waits for the user’s approval. ' +
   'If the user says no, do not ask again. Never read files of Remote Desktop Manager or of iAgentHub yourself, and never try to read passwords.';
 
 /** Added when the user allowed iMonitoring for this agent (Settings → iMonitoring). The details come from GET /imon. */
@@ -450,6 +454,8 @@ export class SessionManager extends EventEmitter {
   claudeTrust: () => boolean = () => false;
   /** Extra instructions for a team's manager. */
   managerPrompt: () => string = () => '';
+  /** How to open another chat with a task; set by the app. */
+  openChatsPrompt: () => string = () => '';
 
   constructor(private storeFile: string) {
     super();
@@ -569,6 +575,7 @@ export class SessionManager extends EventEmitter {
       ranThisRun: true,
       model: model || undefined,
       team: o.team,
+      openedBy: o.openedBy,
     };
     const args = ['--session-id', id];
     if (o.worktree) {
@@ -605,6 +612,7 @@ export class SessionManager extends EventEmitter {
       ranThisRun: true,
       model: String(o.model ?? '').trim() || undefined,
       team: o.team,
+      openedBy: o.openedBy,
     };
     if (o.worktree) {
       // Codex has no worktree option of its own, so the app makes one the same way Claude Code does.
@@ -728,17 +736,23 @@ export class SessionManager extends EventEmitter {
     const monitoring = this.mayUseMonitoring(codex ? 'codex' : 'claude');
     if (codex) keepUserAccess(e.meta.cwd);
     const manager = e.meta.team?.role === 'manager';
+    // Any instance may open other chats when the user asks it, except one that was opened that way or works in a team.
+    const opener = !e.meta.openedBy && !e.meta.team;
+    const opens = opener ? this.openChatsPrompt() : '';
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
     const trustDirs = codex && this.claudeTrust() ? [...new Set([this.runDir(e.meta), path.resolve(e.meta.cwd)])] : [];
     const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string } = codex
-      ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined, (monitoring ? IMON_PROMPT : '') + this.codexMail())
-      : buildLaunch(this.claudeChrome() ? [...claudeArgs, '--chrome'] : claudeArgs, prompt, manager ? this.managerPrompt() : '', monitoring ? IMON_PROMPT : '');
+      ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined, (monitoring ? IMON_PROMPT : '') + this.codexMail() + opens)
+      : buildLaunch(this.claudeChrome() ? [...claudeArgs, '--chrome'] : claudeArgs, prompt, manager ? this.managerPrompt() : '', (monitoring ? IMON_PROMPT : '') + opens);
     // The key for server access and iMonitoring goes only to agents the user allowed one of them; each checks its own allowance.
     e.token = servers || monitoring ? randomBytes(32).toString('hex') : undefined;
     e.teamToken = manager ? randomBytes(32).toString('hex') : undefined;
+    e.chatsToken = opener ? randomBytes(32).toString('hex') : undefined;
     const env = childEnv(e.meta.id, e.token ?? '', spec.promptEnv, spec.sysEnv);
     if (e.teamToken) env.IAGENTHUB_TEAM_TOKEN = e.teamToken;
     else delete env.IAGENTHUB_TEAM_TOKEN;
+    if (e.chatsToken) env.IAGENTHUB_CHATS_TOKEN = e.chatsToken;
+    else delete env.IAGENTHUB_CHATS_TOKEN;
     if (spec.exe) env.IAGENTHUB_CODEX_EXE = spec.exe;
     else delete env.IAGENTHUB_CODEX_EXE;
     if (spec.trustEnv) env.IAGENTHUB_TRUST = spec.trustEnv;
@@ -1472,6 +1486,13 @@ export class SessionManager extends EventEmitter {
   /** A request to /team comes from the manager's own terminal. */
   teamTokenMatches(id: string, token: string): boolean {
     const t = this.entries.get(id)?.teamToken;
+    if (!t || !token || token.length !== t.length) return false;
+    return timingSafeEqual(Buffer.from(token), Buffer.from(t));
+  }
+
+  /** A request to /chats comes from that instance's own terminal. */
+  chatsTokenMatches(id: string, token: string): boolean {
+    const t = this.entries.get(id)?.chatsToken;
     if (!t || !token || token.length !== t.length) return false;
     return timingSafeEqual(Buffer.from(token), Buffer.from(t));
   }

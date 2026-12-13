@@ -101,6 +101,15 @@ export function IMonitoringPanel({ prefs }: { prefs: Prefs }) {
                   {c.tenant?.slug ? ` · tenant ${c.tenant.slug}` : ''} · key <code>{c.keyHint}</code>
                   {c.checkedAt ? ` · checked ${dateLabel(c.checkedAt)}` : ''}
                 </div>
+                {!c.error && c.security && (
+                  <div className="set-desc">
+                    {c.security === 'available'
+                      ? 'Security findings (vulnerabilities): the agents can read them.'
+                      : c.security === 'not-allowed'
+                        ? 'Security findings: this key may not read them. Give it security:read in iMonitoring → Settings → API access, then press Check.'
+                        : 'Security findings: this iMonitoring does not give them through its API yet.'}
+                  </div>
+                )}
                 {c.error && <div className="git-error">{c.error}</div>}
               </div>
               <div className="prompt-actions">

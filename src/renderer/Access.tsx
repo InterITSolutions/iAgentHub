@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AccessChoice, AccessEntry, AccessRequest, AccessSource, AccessState, AgentKind, Prefs } from '../shared/types';
+import type { AccessChoice, AccessEntry, AccessMode, AccessRequest, AccessSource, AccessState, AgentKind, Prefs } from '../shared/types';
 import { AGENT_KINDS, AGENT_LABEL } from '../shared/agents';
 import { visible } from '../shared/visible';
 import { AgentScope } from './Agents';
@@ -45,6 +45,43 @@ export function ServerAgents({
           </button>
         );
       })}
+    </div>
+  );
+}
+
+const MODES: { id: AccessMode; label: string; title: string }[] = [
+  { id: 'ask', label: 'Ask', title: 'Every command waits for your approval.' },
+  {
+    id: 'read',
+    label: 'Read',
+    title:
+      'Commands that only read (cat, grep, journalctl, systemctl status, apt list, docker ps and the like, and GET calls of the API) run without asking. Anything that could change something, or that iAgentHub can not tell is only reading, waits for your approval.',
+  },
+  { id: 'write', label: 'Read & write', title: 'Every command runs without asking. Each one is still written to the log below.' },
+];
+
+/** What a server runs without asking. */
+function ServerMode({ value, onChange, disabled }: { value: AccessMode; onChange: (m: AccessMode) => void; disabled?: boolean }) {
+  return (
+    <div className="segmented small access-mode" role="group" aria-label="What runs without asking">
+      {MODES.map((m) => (
+        <button
+          key={m.id}
+          type="button"
+          aria-pressed={value === m.id}
+          className={`${value === m.id ? 'on' : ''} mode-${m.id}`}
+          disabled={disabled}
+          title={m.title}
+          onClick={(ev) => {
+            ev.preventDefault();
+            if (value === m.id) return;
+            if (m.id === 'write' && !window.confirm('Let agents run every command on this server without asking? Use this only for a server where a mistake does no harm.')) return;
+            onChange(m.id);
+          }}
+        >
+          {m.label}
+        </button>
+      ))}
     </div>
   );
 }
@@ -300,6 +337,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
 
   const setAllowed = (ids: string[]) => void act('allow', () => hub.accessSetAllowed(ids));
   const setAgents = (id: string, a: AgentKind[]) => void act('agents', () => hub.accessSetAgents(id, a));
+  const setMode = (id: string, m: AccessMode) => void act('mode', () => hub.accessSetMode(id, m));
   const codexServers = (st?.allowed ?? []).filter((id) => st?.agents?.[id]?.includes('codex')).length;
   const toggle = (id: string, on: boolean) => setAllowed(on ? [...allowed, id] : [...allowed].filter((x) => x !== id));
   const toggleGroup = (items: AccessEntry[], on: boolean) => {
@@ -316,6 +354,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
       </span>
       <span className="access-host">{e.missing ? `No longer in ${remote ? 'the server list' : 'Remote Desktop Manager'}` : kindLabel(e)}</span>
       {allowed.has(e.id) ? <ServerAgents value={st?.agents?.[e.id] ?? ['claude']} onChange={(a) => setAgents(e.id, a)} disabled={!!busy} /> : <span />}
+      {allowed.has(e.id) ? <ServerMode value={st?.modes?.[e.id] ?? 'ask'} onChange={(m) => setMode(e.id, m)} disabled={!!busy} /> : <span />}
       {e.missing || remote ? (
         <span />
       ) : (
@@ -430,7 +469,9 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
         </button>
       </div>
       <p className="set-desc">
-        Ticking a server does not allow anything yet; iAgentHub still asks you every time. Next to each ticked server, choose who may ask for it.
+        Ticking a server does not allow anything yet; iAgentHub still asks you every time. Next to each ticked server, choose who may ask for it, and what
+        runs without asking: <b>Ask</b> (nothing), <b>Read</b> (only commands iAgentHub can tell just read, such as cat, grep, journalctl, systemctl status, apt
+        list or docker ps, and GET calls of the API; anything else still asks) or <b>Read &amp; write</b> (everything).
       </p>
       {codexServers > 0 && !(prefs.accessAgents ?? ['claude']).includes('codex') && (
         <p className="agent-scope-note">
@@ -607,6 +648,11 @@ export function AccessPrompt({ req, more, onDone, onLater }: { req: AccessReques
               Also add it to the list for {who}, so it can ask for it again. Without this, only what you allow now is allowed.
             </span>
           </label>
+        )}
+        {req.notReadOnly && (
+          <p className="ap-notread">
+            This server runs reading commands without asking, but this one is not only reading: <b>{req.notReadOnly}</b>.
+          </p>
         )}
         <div className="ap-label">{req.kind === 'ssh' ? 'First command' : 'First request'}</div>
         <pre className="ap-cmd">{visible(req.detail)}</pre>

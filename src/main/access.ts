@@ -5,10 +5,11 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AccessChoice, AccessEntry, AccessSource, AccessGrant, AccessLogItem, AccessPin, AccessRequest, AccessState, AgentKind } from '../shared/types';
+import type { AccessChoice, AccessEntry, AccessMode, AccessSource, AccessGrant, AccessLogItem, AccessPin, AccessRequest, AccessState, AgentKind } from '../shared/types';
 import { AGENT_KINDS, AGENT_NAME, knownAgents } from '../shared/agents';
 import { isMailSend } from './google';
 import { isNetworkPath } from './media';
+import { apiReadOnlyReason, readOnlyReason } from './readonly';
 import HELPER from './rdm-helper.ps1';
 
 const isWin = process.platform === 'win32';
@@ -25,6 +26,8 @@ type Pending = AccessRequest & { waiters: Waiter[]; match: string };
 type Saved = {
   allowed?: string[];
   agents?: Record<string, AgentKind[]>;
+  /** What each ticked server runs without asking. Missing: ask (nothing). */
+  modes?: Record<string, AccessMode>;
   pins?: Record<string, { fp: string; keyName?: string; at: number }>;
   /** Agents that may ask for a server that is not ticked; the user is asked to allow it. Missing: the agents that have a ticked server. */
   askUnlisted?: AgentKind[];
@@ -206,6 +209,27 @@ export class AccessManager extends EventEmitter {
     return this.state();
   }
 
+  /** What this server runs without asking. A server not on the list always asks. */
+  modeOf(id: string): AccessMode {
+    if (!(this.saved.allowed ?? []).includes(id)) return 'ask';
+    const m = this.saved.modes?.[id];
+    return m === 'read' || m === 'write' ? m : 'ask';
+  }
+
+  setMode(id: string, mode: AccessMode): AccessState {
+    if (!['ask', 'read', 'write'].includes(mode)) throw new Error('Choose Ask, Read or Read and write.');
+    if (!(this.saved.allowed ?? []).includes(id)) throw new Error('Tick the server first.');
+    const modes = (this.saved.modes ??= {});
+    if (mode === 'ask') delete modes[id];
+    else modes[id] = mode;
+    this.save();
+    const name = this.entries?.find((e) => e.id === id)?.name ?? id;
+    const text = mode === 'write' ? 'Runs everything without asking' : mode === 'read' ? 'Runs reading commands without asking' : 'Asks for every command';
+    this.addLog({ instance: 'You', entryName: name, kind: 'access', detail: text, result: 'approved' });
+    this.changed();
+    return this.state();
+  }
+
   /** Files Claude must not change: the approved list and the helper. */
   protectedFiles(): string[] {
     return [this.file, this.logFile, this.helperFile];
@@ -228,6 +252,7 @@ export class AccessManager extends EventEmitter {
       askUnlisted: this.askUnlisted(),
       allowed: this.saved.allowed ?? [],
       agents: Object.fromEntries((this.saved.allowed ?? []).map((id) => [id, this.agentsFor(id)])),
+      modes: Object.fromEntries((this.saved.allowed ?? []).map((id) => [id, this.modeOf(id)])),
       grants: this.grants,
       pending: this.pending.map(({ waiters: _w, match: _m, ...r }) => r),
       log: this.log.slice(0, 200),
@@ -320,6 +345,8 @@ export class AccessManager extends EventEmitter {
     const agents = (this.saved.agents ??= {});
     for (const id of next) if (!agents[id]) agents[id] = cleanAgents(this.defaultAgents());
     for (const id of Object.keys(agents)) if (!next.includes(id)) delete agents[id];
+    // An unticked server forgets what it ran without asking; ticked again, it asks for everything.
+    for (const id of Object.keys(this.saved.modes ?? {})) if (!next.includes(id)) delete this.saved.modes![id];
     this.save();
     // Taking an entry off the list ends its approvals too.
     const removed = this.grants.filter((g) => !next.includes(g.entryId));
@@ -472,7 +499,16 @@ export class AccessManager extends EventEmitter {
     const lines = list.map((e) => {
       const g = this.activeGrant(hubId, e.id);
       const kind = e.type === 'WebBrowser' ? `web ${e.host}:${e.port || 443} (API and SSH on port 22)` : `SSH ${e.host}${e.port ? ':' + e.port : ''}`;
-      const state = g ? (g.until === 0 ? 'approved for one command' : `approved, ${remaining(g.until)} left`) : 'needs approval';
+      const mode = this.modeOf(e.id);
+      const state = g
+        ? g.until === 0
+          ? 'approved for one command'
+          : `approved, ${remaining(g.until)} left`
+        : mode === 'write'
+          ? 'runs every command without asking'
+          : mode === 'read'
+            ? 'reading commands run without asking; anything else needs approval'
+            : 'needs approval';
       return `- ${e.name} | ${kind} | ${state}`;
     });
     return { status: 200, text: `Servers you may ask for (the user approves each one):\n${lines.join('\n')}\n${ask}` };
@@ -539,16 +575,26 @@ export class AccessManager extends EventEmitter {
     const deniedUntil = this.denied.get(`${hubId}|${e.id}`);
     if (deniedUntil && deniedUntil > Date.now()) return { status: 403, text: `The user said no to ${e.name}. Do not ask again unless the user asks you to.` };
 
+    // What the server runs without asking (Settings → Server access): everything, or only what is proven to read.
+    const mode = found.unlisted ? 'ask' : this.modeOf(e.id);
+    const notRead = mode === 'read' ? (kind === 'ssh' ? readOnlyReason(detail) : apiReadOnlyReason(opts.method)) : undefined;
+    const unasked = mode === 'write' ? 'ran without asking (read and write)' : mode === 'read' && notRead === null ? 'ran without asking (read-only)' : '';
+
     const match = crypto.createHash('sha256').update(`${kind}\n${detail}`).digest('hex');
-    let grant = this.activeGrant(hubId, e.id, match);
-    if (!grant) {
-      const r = await this.waitForUser({ hubId, instance, entryId: e.id, entryName: e.name, host: e.host, kind, detail, agent, ...(found.unlisted ? { unlisted: true } : {}) }, match);
-      if (r === 'timeout') return { status: 202, text: `Waiting for the user to approve ${e.name} in iAgentHub. Run the same request again to keep waiting.` };
-      if (r === 'deny') return { status: 403, text: `The user said no to ${e.name}. Do not ask again unless the user asks you to.` };
-      grant = this.activeGrant(hubId, e.id, match);
-      if (!grant) return { status: 403, text: 'The approval ended before the command ran.' };
+    if (!unasked) {
+      let grant = this.activeGrant(hubId, e.id, match);
+      if (!grant) {
+        const r = await this.waitForUser(
+          { hubId, instance, entryId: e.id, entryName: e.name, host: e.host, kind, detail, agent, ...(found.unlisted ? { unlisted: true } : {}), ...(notRead ? { notReadOnly: notRead } : {}) },
+          match,
+        );
+        if (r === 'timeout') return { status: 202, text: `Waiting for the user to approve ${e.name} in iAgentHub${notRead ? ` (this is not only reading: ${notRead})` : ''}. Run the same request again to keep waiting.` };
+        if (r === 'deny') return { status: 403, text: `The user said no to ${e.name}. Do not ask again unless the user asks you to.` };
+        grant = this.activeGrant(hubId, e.id, match);
+        if (!grant) return { status: 403, text: 'The approval ended before the command ran.' };
+      }
+      if (grant.until === 0) this.grants = this.grants.filter((g) => g.id !== grant!.id);
     }
-    if (grant.until === 0) this.grants = this.grants.filter((g) => g.id !== grant!.id);
 
     const pins = (this.saved.pins ??= {});
     const timeout = Math.min(Math.max(Number(opts.timeout) || 120, 5), 600);
@@ -587,7 +633,7 @@ export class AccessManager extends EventEmitter {
     }
     if (kind === 'ssh') {
       const exit = Number(res.exitStatus ?? 0);
-      this.addLog({ instance, entryName: e.name, kind, detail, result: 'ok', note: `exit ${exit}` });
+      this.addLog({ instance, entryName: e.name, kind, detail, result: 'ok', note: `exit ${exit}${unasked ? ' · ' + unasked : ''}` });
       this.changed();
       let text = String(res.output ?? '');
       if (res.error) text += (text ? '\n' : '') + '[stderr]\n' + String(res.error);
@@ -595,7 +641,7 @@ export class AccessManager extends EventEmitter {
       return { status: 200, text: `${text}${text.endsWith('\n') || !text ? '' : '\n'}[exit ${exit}]\n` };
     }
     const status = Number(res.status ?? 0);
-    this.addLog({ instance, entryName: e.name, kind, detail, result: status >= 400 ? 'error' : 'ok', note: `HTTP ${status}` });
+    this.addLog({ instance, entryName: e.name, kind, detail, result: status >= 400 ? 'error' : 'ok', note: `HTTP ${status}${unasked ? ' · ' + unasked : ''}` });
     this.changed();
     let text = String(res.output ?? '');
     if (text.length > 200_000) text = text.slice(0, 200_000) + '\n[output cut at 200 KB]';

@@ -16,6 +16,10 @@ const ALL_AGENTS = AGENT_KINDS;
 const TIMEOUT_MS = 30_000;
 /** The most an agent gets back from one request; the rest is cut off with a note. */
 const MAX_ANSWER = 1_000_000;
+/** How old the answer to "can security be read" may be before an agent's look at the list checks it again. */
+const SECURITY_RECHECK_MS = 15 * 60_000;
+/** iMonitoring's answer when Security Posture is off for the tenant (its plan or its setting). */
+const NOT_ENABLED = /not enabled/i;
 const LOG_KEEP = 200;
 
 type Saved = {
@@ -97,7 +101,7 @@ function errorOf(body: string): string {
 export class IMonitoringManager extends EventEmitter {
   private saved: Saved = {};
   private log: IMonitoringLogItem[] = [];
-  private checks = new Map<string, { at: number; error?: string }>();
+  private checks = new Map<string, { at: number; error?: string; security?: IMonitoringConnection['security'] }>();
   private logFile: string;
 
   constructor(private file: string) {
@@ -145,6 +149,7 @@ export class IMonitoringManager extends EventEmitter {
           tenant: c.tenant,
           checkedAt: this.checks.get(c.id)?.at,
           error: this.checks.get(c.id)?.error,
+          security: this.checks.get(c.id)?.security,
         }),
       ),
       log: this.log.slice(0, 50),
@@ -235,6 +240,23 @@ export class IMonitoringManager extends EventEmitter {
     return { id: t.id, name: typeof t.name === 'string' ? t.name : null, slug: typeof t.slug === 'string' ? t.slug : null };
   }
 
+  /**
+   * Whether this iMonitoring gives security findings through its API, and whether the key may read them. iMonitoring lists
+   * its paths at /api/v1 (all of them, and the ones this key may use). Unknown when that can not be read.
+   */
+  private async securityOf(url: string, key: string): Promise<IMonitoringConnection['security']> {
+    try {
+      const r = await this.fetchWith(url, key, '/api/v1');
+      if (r.status !== 200) return undefined;
+      const j = JSON.parse(r.body) as { endpoints?: unknown; allowed_endpoints?: unknown };
+      const sec = (v: unknown) => (Array.isArray(v) ? v : []).some((p) => typeof p === 'string' && p.startsWith('/api/v1/security'));
+      if (!sec(j.endpoints)) return 'missing';
+      return sec(j.allowed_endpoints) ? 'available' : 'not-allowed';
+    } catch {
+      return undefined;
+    }
+  }
+
   /** A name that tells tenants apart: the tenant's own name, or the address. */
   private nameFor(url: string, t: { id: string; name?: string | null; slug?: string | null }, except?: string): string {
     const base = short(t.name || t.slug || new URL(url).host, 60);
@@ -261,11 +283,11 @@ export class IMonitoringManager extends EventEmitter {
       same.keyHint = hintOf(key);
       same.tenant = tenant;
       if (input.agents) same.agents = cleanAgents(input.agents);
-      this.checks.set(same.id, { at: Date.now() });
+      this.checks.set(same.id, { at: Date.now(), security: await this.securityOf(url, key) });
     } else {
       const id = randomUUID();
       this.list.push({ id, name: this.nameFor(url, tenant), url, key: sealed, keyHint: hintOf(key), agents: input.agents ? cleanAgents(input.agents) : [...ALL_AGENTS], tenant, addedAt: Date.now() });
-      this.checks.set(id, { at: Date.now() });
+      this.checks.set(id, { at: Date.now(), security: await this.securityOf(url, key) });
     }
     this.save();
     return this.state();
@@ -308,7 +330,7 @@ export class IMonitoringManager extends EventEmitter {
       const t = await this.tenantOf(c.url, key);
       if (c.tenant?.id && t.id !== c.tenant.id) throw new Error('The key now belongs to another tenant. Enter the key again.');
       c.tenant = t;
-      this.checks.set(id, { at: Date.now() });
+      this.checks.set(id, { at: Date.now(), security: await this.securityOf(c.url, key) });
       this.save();
     } catch (e) {
       this.checks.set(id, { at: Date.now(), error: (e as Error).message });
@@ -317,13 +339,54 @@ export class IMonitoringManager extends EventEmitter {
     return this.state();
   }
 
+  /**
+   * Whether security can be read, checked again when it is older than SECURITY_RECHECK_MS: iMonitoring may get the
+   * security paths, or the key the right to read them, after the tenant was added. A failed check keeps the old answer.
+   */
+  private async refreshSecurity(list: Conn[]) {
+    const old = list.filter((c) => {
+      const k = this.checks.get(c.id);
+      return !k?.error && (!k || Date.now() - k.at > SECURITY_RECHECK_MS);
+    });
+    let changed = false;
+    await Promise.all(
+      old.map(async (c) => {
+        const key = this.keyOf(c);
+        if (!key) return;
+        const before = this.checks.get(c.id);
+        const security = (await this.securityOf(c.url, key)) ?? before?.security;
+        this.checks.set(c.id, { at: Date.now(), security });
+        if (security !== before?.security) changed = true;
+      }),
+    );
+    if (changed) this.changed();
+  }
+
+  /** What an answer to a security path says about security on that tenant, shown in Settings and to the agents. */
+  private noteSecurity(c: Conn, apiPath: string, status: number, why: string) {
+    if (!apiPath.startsWith('/api/v1/security')) return;
+    const k = this.checks.get(c.id);
+    const next: IMonitoringConnection['security'] =
+      status === 200 ? 'available' : status === 403 && !NOT_ENABLED.test(why) ? 'not-allowed' : status === 404 && /^\/api\/v1\/security\/summary/.test(apiPath) ? 'missing' : k?.security;
+    if (next !== k?.security) {
+      this.checks.set(c.id, { at: Date.now(), error: k?.error, security: next });
+      this.changed();
+    }
+  }
+
   /** The tenants this agent may read, and how to ask. */
   private index(agent: AgentKind): string {
     const mine = this.list.filter((c) => c.agents.includes(agent));
+    const secText: Record<string, string> = {
+      available: 'security: readable',
+      'not-allowed': 'security: this key may not read it (it needs security:read)',
+      missing: 'security: this iMonitoring does not give it yet',
+    };
     const lines = mine.map((c) => {
       const t = c.tenant;
-      const err = this.checks.get(c.id)?.error;
-      return `- ${c.name}${t?.slug ? ` (tenant ${t.slug})` : ''}, ${new URL(c.url).host}${err ? ` (last check failed: ${err})` : ''}`;
+      const k = this.checks.get(c.id);
+      const sec = k?.security ? `, ${secText[k.security]}` : '';
+      return `- ${c.name}${t?.slug ? ` (tenant ${t.slug})` : ''}, ${new URL(c.url).host}${sec}${k?.error ? ` (last check failed: ${k.error})` : ''}`;
     });
     return [
       'iMonitoring, read-only, through iAgentHub. You never see the key.',
@@ -340,6 +403,19 @@ export class IMonitoringManager extends EventEmitter {
       'Newer iMonitoring also answers: /v1/devices/<id>, /v1/devices/<id>/sensors, /v1/sensors/<id>/history?from=<ISO time>&to=<ISO time>,',
       '/v1/alarms/<id>, /v1/events?since=<ISO time>, and since= and device_id= on /v1/alarms. A 404 means this iMonitoring does not have that yet.',
       '',
+      'Security (vulnerabilities), where iMonitoring has it (the same key reads it, only for this tenant):',
+      '/v1/security/summary: the tenant at a glance: devices by risk level, highest risk, findings by severity, known exploited (KEV), open remediation',
+      '/v1/security/devices?level=critical,high&min_risk=0..100&kev=true&q=<name or address>&limit=1..200: devices with risk score (0-100), level, counts, missing updates, highest risk first',
+      '/v1/security/devices/<id>: one device: risk score and its breakdown (which part of the score comes from what), coverage, missing updates, criticality and exposure, totals, top findings, what to patch and how much it would lower the score, last scan',
+      '/v1/security/devices/<id>/components?q=&type=&with_findings=true&since=<ISO time>&limit=1..500: what is installed (package, version, type) and its open findings',
+      '/v1/security/devices/<id>/findings?view=actionable|vendor_pending|review|excepted|resolved|all&severity=critical,high&kev=true&since=<ISO time>: findings (CVE, CVSS, EPSS, known exploited, package, fixed version)',
+      '/v1/security/devices/<id>/changes?since=<ISO time>: what is new: score changes and why, new or fixed findings, newly installed packages, scans that found changes',
+      '/v1/security/devices/<id>/history?days=1..365: the risk score over time',
+      '/v1/security/findings?view=&severity=&kev=true&device_id=<id>&since=<ISO time>: findings across all devices; /v1/security/findings/<id>: one finding with its history',
+      '/v1/security/remediation?status=active&priority=patch_now&device_id=<id>: what to do (update a package to a version, restart needed or not), by priority, with the devices it affects',
+      'Lists take limit= and cursor= (next_cursor of the answer). A 404 on these means this iMonitoring does not have them yet; a 403 says why.',
+      'Use them for questions about vulnerabilities, patches and security risk. Findings tell you what to look at; check on the machine before you claim it is affected.',
+      '',
       'To look into a machine behind an alarm, find it among the servers you may ask for (by name or address) and ask for it as usual; the user approves it.',
       'Tell the user what you found and what you suggest. Change nothing on a machine unless the user asks you to.',
     ].join('\n');
@@ -355,7 +431,10 @@ export class IMonitoringManager extends EventEmitter {
           ? `iMonitoring is not allowed for ${AGENT_NAME[call.agent]}. The user can allow it in iAgentHub → Settings → iMonitoring.`
           : 'iMonitoring is not connected. The user can connect it in iAgentHub → Settings → iMonitoring with an API key of their tenant.',
       };
-    if (call.route === '/imon' || call.route === '/imon/') return { status: 200, text: this.index(call.agent) + '\n' };
+    if (call.route === '/imon' || call.route === '/imon/') {
+      await this.refreshSecurity(mine);
+      return { status: 200, text: this.index(call.agent) + '\n' };
+    }
     const apiPath = cleanPath(call.route, call.query);
     if (!apiPath) return { status: 400, text: 'Ask for a path like /imon/v1/alarms?status=active. GET /imon lists the paths.' };
     let c: Conn | undefined;
@@ -378,6 +457,7 @@ export class IMonitoringManager extends EventEmitter {
       return { status: 502, text: (e as Error).message };
     }
     this.addLog({ instance: call.instance, tenant: c.name, path: shown, status: r.status, ms: Date.now() - started });
+    this.noteSecurity(c, apiPath, r.status, r.status === 200 ? '' : errorOf(r.body));
     if (r.status === 200) {
       const cut = r.body.length > MAX_ANSWER;
       return { status: 200, text: cut ? r.body.slice(0, MAX_ANSWER) + `\n\n[iAgentHub: cut off after ${MAX_ANSWER} characters; ask for less, for example with limit= or a shorter time.]` : r.body };
@@ -389,6 +469,10 @@ export class IMonitoringManager extends EventEmitter {
       this.changed();
       return { status: 401, text: `iMonitoring refused the key of "${c.name}": ${why}. Tell the user; they can enter a new key in iAgentHub → Settings → iMonitoring.` };
     }
+    if (r.status === 403 && apiPath.startsWith('/api/v1/security') && NOT_ENABLED.test(why))
+      return { status: 403, text: `Security Posture is not turned on for "${c.name}" in iMonitoring (${why}). There are no security findings to read. Tell the user if they asked about them.` };
+    if (r.status === 403 && apiPath.startsWith('/api/v1/security'))
+      return { status: 403, text: `The key of "${c.name}" may not read security findings: ${why}. The user can give it security:read (or Read only) in iMonitoring → Settings → API access.` };
     if (r.status === 403) return { status: 403, text: `The key of "${c.name}" may not read ${shown}: ${why}. The user can give it more read rights in iMonitoring → Settings → API access.` };
     if (r.status === 404) return { status: 404, text: `iMonitoring has no ${shown.split('?')[0]} (${why}). It may not have this yet, or the id is wrong. GET /imon lists the paths.` };
     if (r.status === 423) return { status: 423, text: `iMonitoring says the tenant "${c.name}" is expired or blocked: ${why}.` };

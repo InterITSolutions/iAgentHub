@@ -166,6 +166,7 @@ const api: HubApi = {
   browserSetup: (part) => ipcRenderer.invoke('hub:browserSetup', part),
   browserRemovePlaywright: () => ipcRenderer.invoke('hub:browserRemovePlaywright'),
   accessSetAgents: (id, agents) => ipcRenderer.invoke('hub:accessSetAgents', id, agents),
+  accessSetMode: (id, mode) => ipcRenderer.invoke('hub:accessSetMode', id, mode),
   accessDecide: (id, choice, keep) => ipcRenderer.invoke('hub:accessDecide', id, choice, keep),
   accessSetAskUnlisted: (agents) => ipcRenderer.invoke('hub:accessSetAskUnlisted', agents),
   accessSetSource: (src) => ipcRenderer.invoke('hub:accessSetSource', src),

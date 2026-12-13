@@ -104,6 +104,15 @@ export interface HubSession {
   model?: string;
   /** Its place in a team led by a manager. */
   team?: TeamRef;
+  /** Another instance opened it with a task (asked by the user there); its answers go back to that one. */
+  openedBy?: OpenedBy;
+}
+
+export interface OpenedBy {
+  /** The instance that opened it. */
+  id: string;
+  /** Its short name, as that instance calls it. */
+  name: string;
 }
 
 export interface TeamRef {
@@ -349,6 +358,8 @@ export interface Prefs {
   overviewIntro?: boolean;
   /** Sidebar groups shown folded on this computer. */
   collapsedGroups?: string[];
+  /** The list shows only instances that run (not closed ones) on this computer. */
+  activeOnly?: boolean;
 }
 
 export type StorageItemState = 'linked' | 'local' | 'elsewhere' | 'missing';
@@ -480,6 +491,8 @@ export interface CreateOptions {
   model?: string;
   /** Set by iAgentHub for team instances only. */
   team?: TeamRef;
+  /** Set by iAgentHub for an instance another one opened. */
+  openedBy?: OpenedBy;
   cols: number;
   rows: number;
 }
@@ -552,6 +565,8 @@ export interface AccessRequest {
   agent?: AgentKind;
   /** The server is not on the agent's list; allowing it can also add it there. */
   unlisted?: boolean;
+  /** The server reads without asking, and this is why the command is not read-only. */
+  notReadOnly?: string;
 }
 
 export interface AccessLogItem {
@@ -614,6 +629,8 @@ export interface AccessState {
   allowed: string[];
   /** For each allowed server: the agents that may ask for it. */
   agents: Record<string, AgentKind[]>;
+  /** For each allowed server: what runs without asking. */
+  modes: Record<string, AccessMode>;
   grants: AccessGrant[];
   pending: AccessRequest[];
   log: AccessLogItem[];
@@ -621,6 +638,12 @@ export interface AccessState {
 }
 
 export type AccessChoice = 'deny' | 'once' | '30m' | '2h' | '8h';
+
+/**
+ * What a server runs without asking. ask: nothing (the default). read: commands that only read (checked by iAgentHub)
+ * and GET calls of the web API; anything else is asked as always. write: everything.
+ */
+export type AccessMode = 'ask' | 'read' | 'write';
 
 /** Microsoft 365 as Claude Code has it from the Claude account (claude.ai connectors). */
 export interface MicrosoftState {
@@ -675,6 +698,8 @@ export interface IMonitoringConnection {
   tenant?: { id: string; name?: string | null; slug?: string | null };
   checkedAt?: number;
   error?: string;
+  /** Security findings (vulnerabilities) through the API: there and readable with this key, not in this iMonitoring yet, or not for this key. */
+  security?: 'available' | 'missing' | 'not-allowed';
 }
 
 export interface IMonitoringLogItem {
@@ -1003,6 +1028,7 @@ export interface HubApi {
   browserRemovePlaywright(): Promise<BrowserState>;
   /** Which agents may ask for this server: Claude, Codex or both. */
   accessSetAgents(id: string, agents: AgentKind[]): Promise<AccessState>;
+  accessSetMode(id: string, mode: AccessMode): Promise<AccessState>;
   accessDecide(requestId: string, choice: AccessChoice, keep?: boolean): Promise<AccessState>;
   accessSetAskUnlisted(agents: AgentKind[]): Promise<AccessState>;
   accessSetSource(s: { kind: AccessSource['kind']; url?: string; key?: string; secret?: string }): Promise<AccessState>;
