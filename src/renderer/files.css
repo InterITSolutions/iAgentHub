@@ -229,3 +229,13 @@
 .access-source-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .access-inspect { display: flex; flex-direction: column; gap: 6px; }
 .access-inspect .setup-log { max-height: 260px; }
+.mon-watch { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--ink-4); border-radius: var(--radius-s); background: rgba(255, 255, 255, 0.02); }
+.mon-watch-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--text-2); }
+.mon-watch-form { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.mon-watch-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.mon-watch select, .mon-watch input[type='number'] { color: var(--text); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); padding: 6px 8px; font: inherit; font-size: 13px; }
+
+.access-legend { display: grid; gap: 6px; margin: 4px 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--ink-2); font-size: 12px; line-height: 1.5; color: var(--muted); }
+.access-legend > div { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; }
+.access-legend b { color: var(--text); font-weight: 600; }
+.access-legend i { font-style: normal; color: var(--text); }

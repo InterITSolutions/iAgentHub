@@ -1,16 +1,19 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
+import dns from 'node:dns';
+import net from 'node:net';
 import { safeStorage } from 'electron';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AccessChoice, AccessEntry, AccessMode, AccessSource, AccessGrant, AccessLogItem, AccessPin, AccessRequest, AccessRoAccount, AccessRoPlan, AccessState, AccessTimeGrant, AgentKind } from '../shared/types';
+import type { AccessChoice, AccessEntry, AccessMode, AccessSource, AccessGrant, AccessLogItem, AccessMaintSnapshot, AccessPin, AccessRequest, AccessRoAccount, AccessRoPlan, AccessState, AccessTimeGrant, AgentKind } from '../shared/types';
 import { AGENT_KINDS, AGENT_NAME, knownAgents } from '../shared/agents';
 import { isMailSend } from './google';
 import { isNetworkPath } from './media';
 import { apiReadOnlyReason, readOnlyReason } from './readonly';
 import {
+  AGENT_SUDO,
   RO_DEFAULT_USER,
   RO_ERROR,
   RO_OK,
@@ -133,6 +136,12 @@ function fakeAnswer(input: Record<string, unknown>): HelperResult {
   else if (cmd === WIN_VERIFY) output = process.env.IAGENTHUB_TEST_WIN_VERIFY ?? `${String(input.roDomain)}\\${String(input.roUser)}\nS-1-5-21-1-2-3-1001\nFalse`;
   else if (cmd.includes('pveum user token add')) output = JSON.stringify({ 'full-tokenid': `${arg('U')}!${arg('T')}`, value: crypto.randomUUID() });
   else if (cmd.includes(RO_OK)) output = process.env.IAGENTHUB_TEST_RO_FAIL && (cmd.includes('useradd') || cmd.includes('New-LocalUser')) ? `${RO_ERROR}: ${process.env.IAGENTHUB_TEST_RO_FAIL}` : RO_OK;
+  // A test Proxmox: IAGENTHUB_TEST_PVE='{"/cluster/resources?type=vm":[...]}' answers those reading calls.
+  if (input.action === 'api' && process.env.IAGENTHUB_TEST_PVE) {
+    const pve = JSON.parse(process.env.IAGENTHUB_TEST_PVE) as Record<string, unknown>;
+    const p = String(input.path ?? '');
+    if (String(input.method ?? 'GET') === 'GET') return pve[p] === undefined ? { ok: true, output: '{"data":null}', status: 500 } : { ok: true, output: JSON.stringify({ data: pve[p] }), status: 200 };
+  }
   return { ok: true, output, exitStatus: 0, status: 200 };
 }
 
@@ -233,7 +242,7 @@ export class AccessManager extends EventEmitter {
    * Approves a time ahead for changes: from date and time (local), for minutes, on these ticked servers, for one
    * scheduled task's instances or, without a task, for any instance of the agent.
    */
-  addTimeGrant(g: { entryIds: string[]; date: string; time: string; minutes: number; agent: AgentKind; scheduleId?: string }): AccessState {
+  addTimeGrant(g: { entryIds: string[]; date: string; time: string; minutes: number; agent: AgentKind; scheduleId?: string; snapshots?: AccessMaintSnapshot[] }): AccessState {
     const allowed = new Set(this.saved.allowed ?? []);
     const ids = [...new Set((g.entryIds ?? []).map(String))].filter((id) => allowed.has(id));
     if (!ids.length) throw new Error('Pick at least one ticked server.');
@@ -251,13 +260,191 @@ export class AccessManager extends EventEmitter {
     const scheduleId = g.scheduleId ? String(g.scheduleId) : undefined;
     const scheduleName = scheduleId ? this.scheduleName(scheduleId) : undefined;
     if (scheduleId && !scheduleName) throw new Error('That scheduled task no longer exists.');
-    const t: AccessTimeGrant = { id: crypto.randomUUID(), entryIds: ids, start, end, agent, ...(scheduleId ? { scheduleId, scheduleName } : {}), at: Date.now() };
+    // Snapshots come only from a maintenance time iAgentHub checked itself (main), and only with its task.
+    const snapshots = scheduleId ? (g.snapshots ?? []).filter((x) => ids.includes(x.serverId)) : [];
+    const t: AccessTimeGrant = {
+      id: crypto.randomUUID(),
+      entryIds: ids,
+      start,
+      end,
+      agent,
+      ...(scheduleId ? { scheduleId, scheduleName } : {}),
+      ...(snapshots.length ? { snapshots } : {}),
+      at: Date.now(),
+    };
     (this.saved.timeGrants ??= []).push(t);
     this.save();
     const names = ids.map((id) => this.entries?.find((e) => e.id === id)?.name ?? id).join(', ');
-    this.addLog({ instance: 'You', entryName: names, kind: 'access', detail: `Changes approved ${dayAt(start)} to ${hhmm(end)} for ${scheduleName ? `the scheduled task ${scheduleName}` : `any ${AGENT_NAME[agent]} instance`}`, result: 'approved' });
+    this.addLog({ instance: 'You', entryName: names, kind: 'access', detail: `Changes approved ${dayAt(start)} to ${hhmm(end)} for ${scheduleName ? `the scheduled task ${scheduleName}` : `any ${AGENT_NAME[agent]} instance`}${snapshots.length ? `, and snapshots of ${snapshots.map((x) => `VM ${x.vmid} on ${x.pveName}`).join(', ')}` : ''}`, result: 'approved' });
     this.changed();
     return this.state();
+  }
+
+  /**
+   * The servers an agent names for a maintenance time: only ticked servers on its own list (a time for changes is never
+   * asked for a server the user did not tick for it).
+   */
+  async maintenanceTargets(names: string[], agent: AgentKind): Promise<{ ids: string[]; names: string[] } | { error: string }> {
+    if (!this.entries) await this.load();
+    const ids: string[] = [];
+    for (const n of names) {
+      const f = this.findEntry(String(n), agent);
+      if ('error' in f) return { error: f.error };
+      if (f.unlisted) return { error: `"${f.entry.name}" is not on your list. A time for changes is only for servers the user ticked for you.` };
+      if (!ids.includes(f.entry.id)) ids.push(f.entry.id);
+    }
+    if (!ids.length) return { error: 'Name at least one server from /access/list in "servers".' };
+    return { ids, names: ids.map((id) => this.entries?.find((e) => e.id === id)?.name ?? id) };
+  }
+
+  /**
+   * The VMs to snapshot before a maintenance: each named server's VM on a Proxmox host on the agent's list, checked by
+   * iAgentHub itself with reading calls (by the VM's address, or by its name when the address can not be read).
+   */
+  async maintenanceSnapshots(reqs: unknown, serverIds: string[], agent: AgentKind): Promise<{ list: AccessMaintSnapshot[] } | { error: string }> {
+    if (reqs === undefined || reqs === null) return { list: [] };
+    if (!Array.isArray(reqs)) return { error: '"snapshots" is a list: [{"server":"name","pve":"its Proxmox host from the list","vmid":105}].' };
+    const list: AccessMaintSnapshot[] = [];
+    const vmsOf = new Map<string, { vmid: number; node: string; type: string; name: string }[]>();
+    for (const r of reqs.slice(0, 100)) {
+      const o = (r ?? {}) as { server?: unknown; pve?: unknown; vmid?: unknown };
+      const sf = this.findEntry(String(o.server ?? ''), agent);
+      if ('error' in sf) return { error: `snapshots: ${sf.error}` };
+      const server = sf.entry;
+      if (!serverIds.includes(server.id)) return { error: `snapshots: ${server.name} is not one of "servers".` };
+      if (list.some((x) => x.serverId === server.id)) return { error: `snapshots: ${server.name} is there twice.` };
+      const pf = this.findEntry(String(o.pve ?? ''), agent);
+      if ('error' in pf) return { error: `snapshots: ${pf.error}` };
+      const pve = pf.entry;
+      if (pf.unlisted) return { error: `snapshots: "${pve.name}" is not on your list.` };
+      if (pve.type !== 'WebBrowser') return { error: `snapshots: ${pve.name} is not the web entry of a Proxmox host; name the one with port 8006.` };
+      const vmid = Number(o.vmid);
+      if (!Number.isInteger(vmid) || vmid < 100 || vmid > 999_999_999) return { error: `snapshots: "vmid" of ${server.name} is its VM's number on Proxmox, for example 105.` };
+      let vms = vmsOf.get(pve.id);
+      if (!vms) {
+        const j = await this.pveGet(pve, '/cluster/resources?type=vm');
+        if (!Array.isArray(j)) return { error: `snapshots: ${pve.name} did not list its VMs${j && typeof j === 'object' && 'error' in j ? `: ${(j as { error: string }).error}` : ''}.` };
+        vms = j
+          .map((v) => v as { vmid?: unknown; node?: unknown; type?: unknown; name?: unknown; template?: unknown })
+          .filter((v) => (v.type === 'qemu' || v.type === 'lxc') && !v.template)
+          .map((v) => ({ vmid: Number(v.vmid), node: String(v.node ?? ''), type: String(v.type), name: String(v.name ?? '') }));
+        vmsOf.set(pve.id, vms);
+      }
+      const vm = vms.find((v) => v.vmid === vmid);
+      if (!vm || !/^[A-Za-z0-9.-]+$/.test(vm.node)) return { error: `snapshots: ${pve.name} has no VM ${vmid}.` };
+      const [want, have] = await Promise.all([addressesOf(server.host), this.vmAddresses(pve, vm)]);
+      let match: AccessMaintSnapshot['match'] | null = null;
+      if (have.length && want.some((a) => have.includes(a))) match = 'address';
+      else if (have.length && want.length)
+        return { error: `snapshots: VM ${vmid} (${vm.name}) on ${pve.name} has the address ${have.slice(0, 3).join(', ')}, ${server.name} has ${want.slice(0, 3).join(', ')}. That is not its VM.` };
+      else if (namesMatch(server.name, vm.name) || namesMatch(server.host ?? '', vm.name)) match = 'name';
+      if (!match) return { error: `snapshots: iAgentHub could not tell that VM ${vmid} (${vm.name}) on ${pve.name} is ${server.name}: neither its address nor its name match.` };
+      list.push({ serverId: server.id, serverName: server.name, pveId: pve.id, pveName: pve.name, node: vm.node, type: vm.type as 'qemu' | 'lxc', vmid, vmName: vm.name, match });
+    }
+    return { list };
+  }
+
+  /** One reading call of a Proxmox API by iAgentHub itself (with the read-only token when there is one): its data, or why not. */
+  private async pveGet(e: AccessEntry, apiPath: string): Promise<unknown> {
+    const ro = this.roFor(e.id, 'api');
+    const res = await this.call(e, 'api', { method: 'GET', path: apiPath, timeout: 30 }, ro && ro !== 'locked' ? ro : null);
+    const status = Number(res.status ?? 0);
+    this.addLog({ instance: 'iAgentHub (checking a maintenance plan)', entryName: e.name, kind: 'api', detail: `GET ${apiPath}`, result: res.ok && status < 400 ? 'ok' : 'error', note: res.ok ? `HTTP ${status}` : res.error });
+    this.changed();
+    if (!res.ok) return { error: res.error ?? 'no answer' };
+    if (status >= 400) return { error: `HTTP ${status}` };
+    try {
+      return (JSON.parse(String(res.output ?? '')) as { data?: unknown }).data ?? null;
+    } catch {
+      return { error: 'its answer was not JSON' };
+    }
+  }
+
+  /** The addresses a VM reports: the guest agent (qemu) or its interfaces (lxc), else the addresses in its config. */
+  private async vmAddresses(e: AccessEntry, vm: { vmid: number; node: string; type: string }): Promise<string[]> {
+    const out = new Set<string>();
+    const add = (a: unknown) => {
+      const ip = String(a ?? '').split('/')[0].trim();
+      if (net.isIP(ip) && !/^(127\.|::1$|fe80:)/i.test(ip)) out.add(ip.toLowerCase());
+    };
+    const base = `/nodes/${vm.node}/${vm.type}/${vm.vmid}`;
+    if (vm.type === 'lxc') {
+      const j = await this.pveGet(e, `${base}/interfaces`);
+      if (Array.isArray(j)) for (const i of j as { inet?: unknown; inet6?: unknown }[]) (add(i.inet), add(i.inet6));
+    } else {
+      const j = (await this.pveGet(e, `${base}/agent/network-get-interfaces`)) as { result?: { 'ip-addresses'?: { 'ip-address'?: unknown }[] }[] } | null;
+      for (const i of Array.isArray(j?.result) ? j!.result : []) for (const a of i['ip-addresses'] ?? []) add(a['ip-address']);
+    }
+    if (!out.size) {
+      const c = await this.pveGet(e, `${base}/config`);
+      if (c && typeof c === 'object' && !('error' in c))
+        for (const [k, v] of Object.entries(c as Record<string, unknown>)) if (/^(net|ipconfig)\d+$/.test(k)) for (const m of String(v).matchAll(/\bip6?=([0-9a-fA-F.:]+)/g)) add(m[1]);
+    }
+    return [...out];
+  }
+
+  /**
+   * A Proxmox API call a maintenance task may make in its time without asking: on a host whose VM it maintains, and only
+   * for that VM: make a snapshot named iagenthub-…, roll back to or remove such a snapshot, or start the VM.
+   */
+  private snapshotGrantFor(hubId: string, entryId: string, agent: AgentKind, method?: string, apiPath?: string, body?: string): { grant: AccessTimeGrant; what: string } | undefined {
+    let p = String(apiPath ?? '');
+    if (!p.startsWith('/')) p = '/' + p;
+    p = p.replace(/^\/api2\/json/, '');
+    if (/[?#%\\]|\.\.|\/\//.test(p)) return undefined;
+    const m = /^\/nodes\/([A-Za-z0-9.-]+)\/(qemu|lxc)\/(\d+)\/(snapshot|snapshot\/([A-Za-z][A-Za-z0-9_-]*)|snapshot\/([A-Za-z][A-Za-z0-9_-]*)\/rollback|status\/start)$/.exec(p);
+    if (!m) return undefined;
+    const [, node, type, id, action, delName, backName] = m;
+    const verb = String(method ?? 'GET').toUpperCase();
+    let fields: Record<string, string> = {};
+    const raw = String(body ?? '').trim();
+    if (raw) {
+      try {
+        const o = raw.startsWith('{') ? (JSON.parse(raw) as Record<string, unknown>) : Object.fromEntries(new URLSearchParams(raw));
+        if (!o || typeof o !== 'object' || Array.isArray(o)) return undefined;
+        fields = Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'object' ? '\u0000' : String(v)]));
+      } catch {
+        return undefined;
+      }
+    }
+    const only = (...keys: string[]) => Object.keys(fields).every((k) => keys.includes(k));
+    const ours = (n: string | undefined) => !!n && /^iagenthub-[A-Za-z0-9_-]{1,30}$/.test(n);
+    let what: string;
+    if (action === 'snapshot' && verb === 'POST' && only('snapname', 'description', 'vmstate') && ours(fields.snapname) && /^(|0|false)$/.test(fields.vmstate ?? ''))
+      what = `snapshot ${fields.snapname} of VM ${id}`;
+    else if (delName && verb === 'DELETE' && !raw && ours(delName)) what = `snapshot ${delName} of VM ${id} removed`;
+    else if (backName && verb === 'POST' && only('start') && ours(backName)) what = `VM ${id} rolled back to ${backName}`;
+    else if (action === 'status/start' && verb === 'POST' && !raw) what = `VM ${id} started`;
+    else return undefined;
+    const now = Date.now();
+    const sid = this.scheduleOf(hubId);
+    const grant = (this.saved.timeGrants ?? []).find(
+      (t) =>
+        t.start <= now &&
+        now < t.end &&
+        t.agent === agent &&
+        !!t.scheduleId &&
+        t.scheduleId === sid &&
+        (t.snapshots ?? []).some((x) => x.pveId === entryId && x.node === node && x.type === type && x.vmid === Number(id)),
+    );
+    return grant ? { grant, what } : undefined;
+  }
+
+  /** A maintenance task said it is done: its approved time ends now, not at its end. */
+  endMaintenance(hubId: string): number {
+    const sid = this.scheduleOf(hubId);
+    if (!sid) return 0;
+    const now = Date.now();
+    const done = (this.saved.timeGrants ?? []).filter((t) => t.scheduleId === sid && t.start <= now && now < t.end);
+    if (!done.length) return 0;
+    this.saved.timeGrants = this.saved.timeGrants!.filter((t) => !done.includes(t));
+    this.save();
+    for (const t of done) {
+      const names = t.entryIds.map((x) => this.entries?.find((e) => e.id === x)?.name ?? x).join(', ');
+      this.addLog({ instance: t.scheduleName ?? 'Scheduled task', entryName: names, kind: 'access', detail: `Approved time ended at ${hhmm(now)}: the task said it is done`, result: 'revoked' });
+    }
+    this.changed();
+    return done.length;
   }
 
   removeTimeGrant(id: string): AccessState {
@@ -762,13 +949,17 @@ export class AccessManager extends EventEmitter {
     // On Ask, reading runs unasked only as the read-only account, never with the full one.
     const readUnasked = notRead === null && (mode === 'read' || mode === 'write' || !!as);
     const tg = !found.unlisted && !readUnasked && mode !== 'write' ? this.timeGrantFor(hubId, e.id, agent) : undefined;
+    // In a maintenance time: on the Proxmox host, only the snapshots of the VMs it maintains (and starting them).
+    const sg = !tg && !found.unlisted && !readUnasked && mode !== 'write' && kind === 'api' ? this.snapshotGrantFor(hubId, e.id, agent, opts.method, opts.path, opts.body) : undefined;
     const unasked = readUnasked
       ? `ran without asking (read-only${as ? ', as ' + ('roUser' in as ? as.roUser : 'the read-only token') : ''})`
       : mode === 'write'
         ? 'ran without asking (read and write)'
         : tg
           ? `ran in the time you approved for changes (until ${hhmm(tg.end)}${tg.scheduleName ? ', ' + tg.scheduleName : ''})`
-          : '';
+          : sg
+            ? `ran in the time you approved for changes (${sg.what}, until ${hhmm(sg.grant.end)}${sg.grant.scheduleName ? ', ' + sg.grant.scheduleName : ''})`
+            : '';
 
     // After a no, this instance does not ask again for a while; what runs as the read-only account asks nobody.
     const deniedUntil = this.denied.get(`${hubId}|${e.id}`);
@@ -792,7 +983,15 @@ export class AccessManager extends EventEmitter {
 
     const timeout = Math.min(Math.max(Number(opts.timeout) || 120, 5), 600);
     // A PowerShell command that runs unasked is checked once more by the server's own PowerShell before it runs.
-    const res = await this.call(e, kind, { ...opts, timeout, mustRead: readUnasked && mode !== 'write' }, as);
+    // sudo in an agent's command, with the account from Remote Desktop Manager: sudo gets that account's password from
+    // iAgentHub on its input (never in the command), so it works where sudo asks for one.
+    const withSudo = kind === 'ssh' && !as && /(^|[^\w-])sudo\b/.test(detail);
+    const res = await this.call(
+      e,
+      kind,
+      { ...opts, ...(withSudo ? { command: AGENT_SUDO + String(opts.command ?? ''), sudo: true } : {}), timeout, mustRead: readUnasked && mode !== 'write' },
+      as,
+    );
     if (!res.ok) {
       const changedKey = res.code === 'host-key-changed' || res.code === 'cert-changed';
       this.addLog({ instance, entryName: e.name, kind, detail, result: changedKey ? 'blocked' : 'error', note: res.error });
@@ -1460,4 +1659,25 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
       reason: 'iAgentHub blocks reading Remote Desktop Manager passwords and changing its access settings. To run something on a server, use the iAgentHub access endpoint (/access/ssh, /access/ps or /access/api); the user approves it there.',
     };
   return null;
+}
+
+/** The addresses of a server's host: the address itself, or what its name resolves to. */
+async function addressesOf(host: string | undefined): Promise<string[]> {
+  const h = String(host ?? '').trim().replace(/^\[|\]$/g, '');
+  if (!h) return [];
+  if (net.isIP(h)) return [h.toLowerCase()];
+  try {
+    return (await dns.promises.lookup(h, { all: true })).map((a) => a.address.toLowerCase());
+  } catch {
+    return [];
+  }
+}
+
+/** Whether a server's name and a VM's name are the same name ("Lab - web-01" and "web-01"). */
+function namesMatch(a: string, b: string): boolean {
+  const n = (x: string) => x.toLowerCase().split('.')[0].replace(/[^a-z0-9]/g, '');
+  const x = n(a);
+  const y = n(b);
+  if (x.length < 3 || y.length < 3) return false;
+  return x === y || (x.length > y.length ? x.endsWith(y) || x.startsWith(y) : y.endsWith(x) || y.startsWith(x));
 }

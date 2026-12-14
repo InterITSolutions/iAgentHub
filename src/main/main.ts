@@ -27,7 +27,7 @@ import { Autopilot } from './autopilot';
 import { UndoStore } from './undo';
 import { UsageTracker } from './usage';
 import { codexLogin, codexState, github, githubLogin, githubLogout, githubPublish, githubUseIdentity, installTool, refreshPath, remoteInfo, secretScan, setVisibility, tools } from './setup';
-import { CODEX_HOME, codexRolloutFiles, latestCodexLimits } from './codex';
+import { CODEX_HOME, codexRolloutFiles, findCodexRollout, latestCodexLimits } from './codex';
 import { ConvList } from './convlist';
 import { browserState, installChrome, installNode, openExtensionPage, removePlaywright, setupPlaywright } from './browser';
 import { buildDaily, dailyText } from './daily';
@@ -35,15 +35,15 @@ import { GroupStore } from './groups';
 import { registerStats } from './stats';
 import { PromptStore } from './prompts';
 import { TelegramManager } from './telegram';
-import { IMonitoringManager } from './imonitoring';
+import { IMonitoringManager, type IMonitoringProblems } from './imonitoring';
 import { UpdateChecker } from './updates';
 import { CodexUpdater } from './codexupdate';
 import { ScheduleManager } from './schedules';
 import { branchInfo, mergeBranch, removeCopy } from './team';
 import { managerPrompt, TeamManager } from './teams';
-import { OpenChats, openChatsPrompt } from './openchats';
-import { ChatManager } from './chats';
-import type { AgentKind, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
+import { OpenChats, fromChatPrompt, openChatsPrompt } from './openchats';
+import { ChatManager, recentTurns, turnsText } from './chats';
+import type { AccessMaintSnapshot, AgentKind, IMonitoringWatch, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
 import { defaultDataDir, defaultProjectsRoot } from './paths';
 import { PrefsStore } from './prefs';
@@ -383,6 +383,13 @@ async function init() {
   manager.codexMail = () => (google ? codexMailPrompt(google.signature()) : '');
   manager.managerPrompt = managerPrompt;
   manager.openChatsPrompt = openChatsPrompt;
+  manager.lineUp = (id, text, from) => {
+    try {
+      autopilot.add(id, { text, from });
+    } catch (e) {
+      console.error('[codex] could not line up the instructions', e);
+    }
+  };
   manager.claudeChrome = () => !!prefs.data.claudeChrome;
   manager.claudeTrust = () => !!prefs.data.claudeTrust;
 
@@ -460,6 +467,9 @@ async function init() {
   access.fillAgents(serverAgents());
   imon = new IMonitoringManager(path.join(hubDir, 'imonitoring.json'));
   imon.on('changed', (st) => send('hub:imonitoring', st));
+  // Looking into problems by itself: iAgentHub reads iMonitoring when it is time, and a new problem opens a chat that only reads.
+  setInterval(() => void watchMonitoring(), 60_000).unref();
+  setTimeout(() => void watchMonitoring(), 20_000).unref();
   google = new GoogleManager(hubDir);
   // Other computers of the user: kept in the app folder, because the data folder could be shared or moved.
   devices = new DeviceManager(userData, {
@@ -899,7 +909,205 @@ async function handleAccess(c: AccessCall): Promise<{ status: number; text: stri
   if (c.route === '/access/ps') return access.run(s.id, displayName(s), 'ps', entry, { command: c.body, timeout, full: /^full$/i.test(h('x-account')) }, agent);
   if (c.route === '/access/api')
     return access.run(s.id, displayName(s), 'api', entry, { method: h('x-method') || c.query.get('method') || 'GET', path: h('x-path') || c.query.get('path') || '', body: c.body || undefined, timeout, full: /^full$/i.test(h('x-account')) }, agent);
-  return { status: 404, text: 'Use /access/list, /access/ssh, /access/ps or /access/api.' };
+  if (c.route === '/access/maintenance') return askMaintenance(s, c.body);
+  if (c.route === '/access/maintenance/done') {
+    const n = access.endMaintenance(s.id);
+    return n
+      ? { status: 200, text: 'The approved time has ended. Changes on these servers ask the user again.' }
+      : { status: 200, text: 'There is no approved time running for this chat.' };
+  }
+  return { status: 404, text: 'Use /access/list, /access/ssh, /access/ps, /access/api or /access/maintenance.' };
+}
+
+/**
+ * An agent asks for a time to change servers, for example updates at night. The user is asked; when they approve,
+ * iAgentHub makes a one-off scheduled task for that time, and changes on those servers run without asking only for
+ * that task and only in that time.
+ */
+async function askMaintenance(s: HubSession, body: string): Promise<{ status: number; text: string }> {
+  let raw: { servers?: unknown; date?: unknown; time?: unknown; minutes?: unknown; task?: unknown; snapshots?: unknown; keepSnapshots?: unknown; wave?: unknown };
+  try {
+    raw = JSON.parse(body || '{}');
+  } catch {
+    return { status: 400, text: 'Send JSON: {"servers":["name"],"date":"YYYY-MM-DD","time":"02:00","minutes":60,"task":"what to do"}.' };
+  }
+  const agent = s.agent ?? 'claude';
+  const names = Array.isArray(raw.servers) ? raw.servers.map(String).slice(0, 100) : [];
+  const wave = raw.wave === undefined ? 10 : Math.round(Number(raw.wave));
+  if (!(wave >= 1 && wave <= 25)) return { status: 400, text: '"wave" is how many servers are updated at the same time, 1 to 25 (10 when left out).' };
+  const keep = raw.keepSnapshots === true;
+  const task = String(raw.task ?? '').trim();
+  if (!task) return { status: 400, text: '"task" is empty: write what is to be done, as you would to a colleague.' };
+  const time = String(raw.time ?? '').trim();
+  if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(time)) return { status: 400, text: '"time" is the start, HH:MM (24 hours, local time of this computer).' };
+  const minutes = Math.round(Number(raw.minutes ?? 60));
+  if (!(minutes >= 15 && minutes <= 480)) return { status: 400, text: '"minutes" is between 15 and 480.' };
+  const now = new Date();
+  const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  let date = String(raw.date ?? '').trim();
+  if (!date) {
+    // No day: the next time it is that time (tonight, or tomorrow when it is already past).
+    const [hh, mm] = time.split(':').map(Number);
+    const d = new Date(now);
+    d.setHours(hh, mm, 0, 0);
+    if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
+    date = ymd(d);
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { status: 400, text: '"date" is YYYY-MM-DD; leave it out for the next time it is that time.' };
+  const t = await access.maintenanceTargets(names, agent);
+  if ('error' in t) return { status: 400, text: t.error };
+  const start = new Date(`${date}T${time.padStart(5, '0')}:00`);
+  if (!(start.getTime() > now.getTime() + 60_000)) return { status: 400, text: 'That time is already over (or starts within a minute). Choose a later time.' };
+  // Each VM's snapshot, checked by iAgentHub itself before the user sees it.
+  const sn = await access.maintenanceSnapshots(raw.snapshots, t.ids, agent);
+  if ('error' in sn) return { status: 400, text: sn.error };
+  const snaps = sn.list;
+  const noSnap = t.names.filter((_n, i) => !snaps.some((x) => x.serverId === t.ids[i]));
+  const endAt = new Date(start.getTime() + minutes * 60_000);
+  const hm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const day = start.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+  const run = async (): Promise<boolean> => {
+    if (!win || win.isDestroyed()) return false;
+    focusWindow();
+    send('hub:select', s.id);
+    const r = await dialog.showMessageBox(win, {
+      type: 'question',
+      title: 'Approve a time for changes?',
+      message: `"${displayName(s)}" asks for a time to change servers`,
+      detail:
+        `Servers: ${t.names.join(', ')}\nWhen: ${day}, ${hm(start)} to ${hm(endAt)}\n\nWhat it will do:\n${task.length > 900 ? `${task.slice(0, 900)}…` : task}\n\n` +
+        (t.names.length > 1 ? `In waves: first one server, then up to ${wave} at the same time. It stops at the first problem.\n\n` : '') +
+        (snaps.length
+          ? `Before the update, a snapshot of each VM:\n${snaps
+              .slice(0, 25)
+              .map((x) => `  ${x.serverName}: VM ${x.vmid}${x.vmName ? ` (${x.vmName})` : ''} on ${x.pveName}, ${x.match === 'address' ? 'its address matches' : 'by its name only'}`)
+              .join('\n')}${snaps.length > 25 ? `\n  and ${snaps.length - 25} more` : ''}\n` +
+            `On the Proxmox hosts it may only make, roll back and remove its own snapshots (iagenthub-…) of these VMs, and start them; nothing else there. ` +
+            `${keep ? 'The snapshots stay until the next maintenance of the VM.' : 'Each snapshot is removed when everything runs again after the update.'}\n` +
+            (noSnap.length ? `No snapshot (not a VM on a Proxmox host on the list): ${noSnap.join(', ')}\n` : '') +
+            '\n'
+          : `No snapshots: none of these servers was given as a VM on a Proxmox host on the list.\n\n`) +
+        `At ${hm(start)} iAgentHub starts a scheduled ${agent === 'codex' ? 'Codex' : 'Claude'} chat for this, in ${s.worktreePath || s.cwd}. ` +
+        `Only that chat, and only until ${hm(endAt)}, may change these servers without asking. Before and after, changes ask as always. ` +
+        'You can take it back in Settings → Server access, and the task in Scheduled tasks.',
+      buttons: ['Approve', 'No'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    return r.response === 0;
+  };
+  const p = askChain.then(run, run);
+  askChain = p.catch(() => undefined);
+  if (!(await p)) return { status: 403, text: 'The user did not approve it. Nothing was planned. Do not ask again unless the user asks you to.' };
+  const name = `Maintenance: ${t.names.join(', ')}`.slice(0, 80);
+  const before = new Set(schedules.all().map((x) => x.id));
+  try {
+    schedules.saveOne({
+      id: '',
+      name,
+      cwd: s.worktreePath || s.cwd,
+      agent,
+      task: maintenancePrompt(t.names, task, hm(endAt), displayName(s), { snaps, keep, wave, stamp: date.replace(/-/g, '') }),
+      worktree: false,
+      enabled: true,
+      when: { kind: 'once', time: time.padStart(5, '0'), date },
+    });
+    const made = schedules.all().find((x) => !before.has(x.id));
+    if (!made) throw new Error('the scheduled task was not made');
+    access.addTimeGrant({ entryIds: t.ids, date, time, minutes, agent, scheduleId: made.id, snapshots: snaps });
+  } catch (e) {
+    return { status: 500, text: `It was approved, but could not be planned: ${(e as Error).message}. Tell the user.` };
+  }
+  return {
+    status: 200,
+    text: `Approved. At ${hm(start)} on ${day} iAgentHub starts the scheduled task "${name}"; it may change ${t.names.join(', ')} until ${hm(endAt)}. You do not need to do anything more for it.`,
+  };
+}
+
+/** What the scheduled maintenance chat is told: the work, and how to leave everything running as it was. */
+function maintenancePrompt(
+  servers: string[],
+  task: string,
+  until: string,
+  from: string,
+  o: { snaps: AccessMaintSnapshot[]; keep: boolean; wave: number; stamp: string } = { snaps: [], keep: false, wave: 10, stamp: '' },
+): string {
+  const snapName = `iagenthub-${o.stamp || 'maint'}`;
+  const api = 'curl.exe -s -X POST http://127.0.0.1:47821/access/api -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN" -H "X-Entry: <Proxmox host>" -H "X-Method: <method>" -H "X-Path: <path>"';
+  const noSnap = servers.filter((n) => !o.snaps.some((x) => x.serverName === n));
+  return (
+    `Maintenance the user approved (asked for by the chat "${from}"). Servers: ${servers.join(', ')}. You may change them without asking until ${until}; after that, changes ask again and the user is asleep, so plan to finish 10 minutes before.\n\n` +
+    `What to do:\n${task}\n\n` +
+    'How:\n' +
+    '1. Before changing anything, write down on each server what runs: services (systemctl list-units --type=service --state=running, or Get-Service | Where-Object Status -eq Running on Windows), containers (docker ps, pct list, qm list) and listening ports (ss -tlnp). Keep that list in your answer.\n' +
+    (o.snaps.length
+      ? `2. Before you change a VM, make its snapshot on its Proxmox host, and change it only when the snapshot is done:\n${o.snaps
+          .map((x) => `   - ${x.serverName}: VM ${x.vmid} (${x.type}) on node ${x.node}, host "${x.pveName}"`)
+          .join('\n')}\n` +
+        `   Make it: ${api} with X-Method: POST, X-Path: /nodes/<node>/<qemu|lxc>/<vmid>/snapshot and the body {"snapname":"${snapName}","description":"Before the maintenance of ${o.stamp}"}. ` +
+        'It answers with a task id (UPID); read GET /nodes/<node>/tasks/<UPID>/status until it is stopped, and check that exitstatus is OK. If the snapshot fails, do not change that VM; say so in the report.\n' +
+        (o.keep
+          ? `   The snapshot stays after the maintenance. Before making it, remove the older snapshots of that VM whose name starts with iagenthub- (GET .../snapshot lists them; DELETE .../snapshot/<name>), so only the newest one stays.\n`
+          : '   When the VM runs again as before (step 5), remove its snapshot: DELETE /nodes/<node>/<qemu|lxc>/<vmid>/snapshot/' + snapName + ', and wait for its task.\n') +
+        '   On the Proxmox hosts you may only make, roll back and remove snapshots named iagenthub-… of exactly these VMs, and start these VMs. Anything else there would ask the user, who is asleep: do not try it.\n' +
+        (noSnap.length ? `   No snapshot for: ${noSnap.join(', ')} (not a VM on a Proxmox host on your list); be all the more careful there.\n` : '')
+      : '2. There are no snapshots for these servers; be careful.\n') +
+    `3. Order: first one server, the one that matters least if you can tell, all the way through (snapshot, update, restart if needed, check). Only when it runs again as before, go on in waves of up to ${o.wave} servers at the same time: ` +
+    'snapshots of all of the wave, then start the update on all of them at once, then check all of them. Start the next wave only when every server of this one runs again as before. ' +
+    'Send the requests of a wave at the same time (for example one curl per server in the background, then wait for all of them), not one after the other.\n' +
+    '4. Do only the work above. Updates: refresh the package lists, then install the updates (for example apt-get update and apt-get -y upgrade with DEBIAN_FRONTEND=noninteractive and -o Dpkg::Options::=--force-confold, dnf -y upgrade). ' +
+    "Start a long update on the server itself in the background with a log, so one request does not wait for it, for example: sudo nohup sh -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confold upgrade; echo $? > /var/tmp/iagenthub-update.exit' > /var/tmp/iagenthub-update.log 2>&1 & " +
+    'then read the log and the .exit file until it is done. sudo gets the password of the account from iAgentHub; do not pipe input into sudo, use sudo sh -c \'…\' instead. ' +
+    'Do not remove packages, change settings or start anything new unless the work above says so.\n' +
+    '5. Restart only if the updates need it (for example /var/run/reboot-required) and the work above allows it. On a Proxmox host, never restart the host itself unless the work above says so. After a restart, wait until the server answers again. ' +
+    'Then check that everything from step 1 runs again and the applications answer (for example their port or health page); start what does not, and check again.\n' +
+    `6. If a server does not run again as before and you can not fix it within 10 minutes${o.snaps.length ? ': roll its VM back to the snapshot (POST /nodes/<node>/<qemu|lxc>/<vmid>/snapshot/' + snapName + '/rollback, then POST /nodes/<node>/<qemu|lxc>/<vmid>/status/start if it is stopped), check that it runs as before, and keep that snapshot. Data written on it since the snapshot is lost, so say so in the report. Then' : ':'} finish the checks of this wave, start no new wave, and write what happened.\n` +
+    'End with a short report per server: what was updated, whether it was restarted, whether everything runs as before' +
+    (o.snaps.length ? ', and what happened to its snapshot' : '') +
+    '. Then end the approved time, so nothing stays allowed longer than needed: curl.exe -s -X POST http://127.0.0.1:47821/access/maintenance/done -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN"'
+  );
+}
+
+/** New problems in iMonitoring: one chat per tenant and look, reading only; it offers a fix as a maintenance time. */
+async function watchMonitoring() {
+  if (!imon) return;
+  let found: IMonitoringProblems[] = [];
+  try {
+    found = await imon.watchTick();
+  } catch (e) {
+    console.error('[imonitoring] looking for problems failed', e);
+    return;
+  }
+  for (const p of found) {
+    const agent = p.watch.agent;
+    const who = agent === 'codex' ? 'Codex' : 'Claude';
+    try {
+      const id = manager.create({
+        agent,
+        cwd: p.watch.folder,
+        name: `iMonitoring: ${p.tenant}`.slice(0, 80),
+        prompt: problemsPrompt(p),
+        cols: 140,
+        rows: 38,
+      });
+      if (Notification.isSupported()) new Notification({ title: `iMonitoring: ${p.lines.length} new problem${p.lines.length === 1 ? '' : 's'} in ${p.tenant}`, body: `A ${who} chat is looking into ${p.lines.length === 1 ? 'it' : 'them'}, reading only.` }).show();
+      send('hub:select', id);
+    } catch (e) {
+      console.error('[imonitoring] could not open the chat', e);
+    }
+  }
+}
+
+function problemsPrompt(p: IMonitoringProblems): string {
+  return (
+    `iMonitoring (tenant "${p.tenant}") shows new problems:\n${p.lines.map((l) => `- ${l}`).join('\n')}\n\n` +
+    'Look into them, reading only. Read the details in iMonitoring through iAgentHub (/imon: the device, its findings, what to patch, the alarm and its history). ' +
+    'Where the device is a server on your list in iAgentHub (/access/list), look at it with reading commands only (logs, versions, services, disk, memory). ' +
+    'Do not change anything, and do not ask the user to approve changes now. ' +
+    'End with a short report per device: what is wrong, how bad it is, and what to do (which updates, whether a restart is needed, what could break). ' +
+    'If changes are needed, offer to plan them as a maintenance time (for example tonight), and wait for the user to say yes before you ask for it.'
+  );
 }
 
 /** An agent reading iMonitoring. Only instances this app started, with their key, and only tenants allowed for their agent. */
@@ -1141,6 +1349,12 @@ function registerIpc() {
   ipcMain.handle('hub:imonitoringSetAgents', (_e, id: string, agents: AgentKind[]) => imon!.setAgents(String(id), Array.isArray(agents) ? agents : []));
   ipcMain.handle('hub:imonitoringRename', (_e, id: string, name: string) => imon!.rename(String(id), String(name ?? '')));
   ipcMain.handle('hub:imonitoringTest', (_e, id: string) => imon!.test(String(id)));
+  ipcMain.handle('hub:imonitoringSetWatch', (_e, id: string, w: IMonitoringWatch) => {
+    const st = imon!.setWatch(String(id), w);
+    // Turned on: it looks right away, not only at the next round.
+    setTimeout(() => void watchMonitoring(), 500);
+    return st;
+  });
   ipcMain.handle('hub:updates', (_e, check?: boolean) => (check ? updates.check() : updates.state()));
   ipcMain.handle('hub:updateInstall', () =>
     updates.install(() => {
@@ -1333,6 +1547,33 @@ function registerIpc() {
     // Team instances start only from a team's plan.
     const id = manager.create({ ...o, team: undefined });
     prefs.set({ lastCwd: path.resolve(o.cwd) });
+    return id;
+  });
+  // New chat from here: a chat in the same folder and group, shown under that one, that knows what was said there.
+  ipcMain.handle('hub:newChatFrom', (_e, o: { fromId: string; agent: AgentKind; model?: string; name?: string; message?: string; context: boolean; cols: number; rows: number }) => {
+    const from = manager.list().find((s) => s.id === String(o.fromId));
+    if (!from) throw new Error('That chat is not on the list any more.');
+    const agent: AgentKind = o.agent === 'codex' ? 'codex' : 'claude';
+    let said = '';
+    let file: string | undefined;
+    if (o.context !== false && from.claudeSessionId) {
+      file = (from.agent ?? 'claude') === 'codex' ? findCodexRollout(from.claudeSessionId) : from.transcriptPath || findTranscript(from.claudeSessionId);
+      if (file) said = turnsText(recentTurns(file, from.agent ?? 'claude'), 12_000);
+    }
+    const label = displayName(from);
+    const prompt = o.context === false ? String(o.message ?? '').trim() || undefined : fromChatPrompt(label, said, file, String(o.message ?? ''));
+    const id = manager.create({
+      agent,
+      cwd: from.worktreePath || from.cwd,
+      // Without a name, its title would be the start of the context; the user's message or the chat it came from says more.
+      name: String(o.name ?? '').trim().slice(0, 80) || String(o.message ?? '').trim().split('\n')[0].slice(0, 50).trim() || `From ${label}`.slice(0, 80),
+      prompt,
+      model: String(o.model ?? '').trim() || undefined,
+      openedBy: { id: from.id, name: label.slice(0, 60), byUser: true },
+      cols: Math.floor(o.cols) || 140,
+      rows: Math.floor(o.rows) || 38,
+    });
+    if (from.group) manager.setGroup([id], from.group);
     return id;
   });
   ipcMain.handle('hub:resume', (_e, o: ResumeOptions) => manager.resume(o));

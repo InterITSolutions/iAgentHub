@@ -113,6 +113,8 @@ export interface OpenedBy {
   id: string;
   /** Its short name, as that instance calls it. */
   name: string;
+  /** Opened by the user from that chat (New chat from here): shown under it, but its answers do not go back to it. */
+  byUser?: boolean;
 }
 
 export interface TeamRef {
@@ -670,7 +672,26 @@ export interface AccessTimeGrant {
   agent: AgentKind;
   scheduleId?: string;
   scheduleName?: string;
+  /**
+   * Maintenance: the VMs of these servers on their Proxmox hosts. In the time, on those hosts, only snapshots named
+   * iagenthub-… of exactly these VMs may be made, rolled back and removed, and the VMs started; nothing else.
+   */
+  snapshots?: AccessMaintSnapshot[];
   at: number;
+}
+
+/** A server's VM on a Proxmox host on the list, checked by iAgentHub before the user approves a maintenance time. */
+export interface AccessMaintSnapshot {
+  serverId: string;
+  serverName: string;
+  pveId: string;
+  pveName: string;
+  node: string;
+  type: 'qemu' | 'lxc';
+  vmid: number;
+  vmName: string;
+  /** How iAgentHub knows it is that server's VM: its address, or only its name. */
+  match: 'address' | 'name';
 }
 
 /** What iAgentHub will run on a server to make or remove a read-only account, shown before it runs. */
@@ -733,6 +754,20 @@ export interface SavedPrompt {
 }
 
 /** One iMonitoring tenant, reached with its API key (the key itself never leaves the main process). */
+/** Looking into problems by itself: when iMonitoring shows a new one, a chat looks into it, reading only. */
+export interface IMonitoringWatch {
+  on: boolean;
+  agent: AgentKind;
+  /** A device at or above this risk score (0-100) counts; critical risk always does. */
+  minRisk: number;
+  /** Critical alarms count too. */
+  alarms: boolean;
+  /** The folder the chat works in. */
+  folder: string;
+  /** How often iAgentHub looks, in minutes. */
+  every: number;
+}
+
 export interface IMonitoringConnection {
   id: string;
   name: string;
@@ -745,6 +780,10 @@ export interface IMonitoringConnection {
   error?: string;
   /** Security findings (vulnerabilities) through the API: there and readable with this key, not in this iMonitoring yet, or not for this key. */
   security?: 'available' | 'missing' | 'not-allowed';
+  watch?: IMonitoringWatch;
+  /** When iAgentHub last looked for new problems, and what it found then. */
+  watchedAt?: number;
+  watchNote?: string;
 }
 
 export interface IMonitoringLogItem {
@@ -883,6 +922,8 @@ export interface HubApi {
   info(): Promise<AppInfo>;
   list(): Promise<HubSession[]>;
   create(o: CreateOptions): Promise<string>;
+  /** New chat from here: same folder and group, shown under that chat; context gives it the end of that conversation. */
+  newChatFrom(o: { fromId: string; agent: AgentKind; model?: string; name?: string; message?: string; context: boolean; cols: number; rows: number }): Promise<string>;
   resume(o: ResumeOptions): Promise<string>;
   restart(id: string, cols: number, rows: number): Promise<void>;
   kill(id: string): Promise<void>;
@@ -997,6 +1038,8 @@ export interface HubApi {
   imonitoringSetAgents(id: string, agents: AgentKind[]): Promise<IMonitoringState>;
   imonitoringRename(id: string, name: string): Promise<IMonitoringState>;
   imonitoringTest(id: string): Promise<IMonitoringState>;
+  /** Looking into problems by itself (Settings → iMonitoring). */
+  imonitoringSetWatch(id: string, w: IMonitoringWatch): Promise<IMonitoringState>;
   onIMonitoring(cb: (s: IMonitoringState) => void): () => void;
   updates(check?: boolean): Promise<UpdateState>;
   updateInstall(): Promise<UpdateState>;

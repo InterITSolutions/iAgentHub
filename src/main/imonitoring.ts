@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { safeStorage } from 'electron';
 import { AGENT_KINDS, AGENT_NAME } from '../shared/agents';
-import type { AgentKind, IMonitoringConnection, IMonitoringLogItem, IMonitoringState } from '../shared/types';
+import type { AgentKind, IMonitoringConnection, IMonitoringLogItem, IMonitoringState, IMonitoringWatch } from '../shared/types';
 
 /**
  * iMonitoring: the user's monitoring service, reached with an API key of one tenant (iMonitoring → Settings → API access).
@@ -33,7 +33,38 @@ type Saved = {
     agents: AgentKind[];
     tenant?: { id: string; name?: string | null; slug?: string | null };
     addedAt: number;
+    watch?: IMonitoringWatch;
   }[];
+  /** Problems already handed to a chat, per tenant, so each is looked into once. */
+  seen?: Record<string, string[]>;
+};
+
+/** New problems iMonitoring shows, for a chat to look into. */
+export type IMonitoringProblems = { connectionId: string; tenant: string; watch: IMonitoringWatch; lines: string[] };
+
+/** The list in an iMonitoring answer, whatever it is called there. */
+function itemsOf(body: string): Record<string, unknown>[] {
+  let j: unknown;
+  try {
+    j = JSON.parse(body);
+  } catch {
+    return [];
+  }
+  if (Array.isArray(j)) return j.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object');
+  if (j && typeof j === 'object') {
+    for (const k of ['data', 'devices', 'alarms', 'items', 'results']) {
+      const v = (j as Record<string, unknown>)[k];
+      if (Array.isArray(v)) return v.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object');
+    }
+  }
+  return [];
+}
+const pick = (o: Record<string, unknown>, ...keys: string[]): string => {
+  for (const k of keys) {
+    const v = k.includes('.') ? k.split('.').reduce<unknown>((a, p) => (a && typeof a === 'object' ? (a as Record<string, unknown>)[p] : undefined), o) : o[k];
+    if (v !== undefined && v !== null && v !== '') return String(v);
+  }
+  return '';
 };
 
 type Conn = NonNullable<Saved['connections']>[number];
@@ -102,6 +133,8 @@ export class IMonitoringManager extends EventEmitter {
   private saved: Saved = {};
   private log: IMonitoringLogItem[] = [];
   private checks = new Map<string, { at: number; error?: string; security?: IMonitoringConnection['security'] }>();
+  private watched = new Map<string, { at: number; note: string }>();
+  private watching = false;
   private logFile: string;
 
   constructor(private file: string) {
@@ -150,10 +183,104 @@ export class IMonitoringManager extends EventEmitter {
           checkedAt: this.checks.get(c.id)?.at,
           error: this.checks.get(c.id)?.error,
           security: this.checks.get(c.id)?.security,
+          watch: c.watch,
+          watchedAt: this.watched.get(c.id)?.at,
+          watchNote: this.watched.get(c.id)?.note,
         }),
       ),
       log: this.log.slice(0, 50),
     };
+  }
+
+  /** Turns looking into problems by itself on or off, and how. The agent must be one that may read this tenant. */
+  setWatch(id: string, w: IMonitoringWatch): IMonitoringState {
+    const c = this.list.find((x) => x.id === id);
+    if (!c) throw new Error('That tenant is no longer connected.');
+    const agent: AgentKind = w.agent === 'codex' ? 'codex' : 'claude';
+    const on = !!w.on;
+    if (on && !c.agents.includes(agent)) throw new Error(`${AGENT_NAME[agent]} may not read this tenant. Allow it under "Who may read this tenant" first.`);
+    const folder = String(w.folder ?? '').trim();
+    if (on && (!folder || !fs.existsSync(folder) || !fs.statSync(folder).isDirectory())) throw new Error('Choose a folder that exists for the chat to work in.');
+    const minRisk = Math.min(100, Math.max(1, Math.round(Number(w.minRisk) || 70)));
+    const every = [15, 30, 60, 120, 240].includes(Number(w.every)) ? Number(w.every) : 15;
+    const was = c.watch?.on;
+    c.watch = { on, agent, minRisk, alarms: w.alarms !== false, folder, every };
+    // Turned on: what is there now counts as new once, so it is looked into right away.
+    if (on && !was) this.watched.delete(id);
+    this.save();
+    return this.state();
+  }
+
+  /**
+   * Looks for new problems in the tenants that have it on, when it is time for each. Only GET requests, as always.
+   * Each problem goes to a chat once; one that is gone and comes back counts as new again.
+   */
+  async watchTick(now = Date.now()): Promise<IMonitoringProblems[]> {
+    if (this.watching) return [];
+    this.watching = true;
+    const out: IMonitoringProblems[] = [];
+    try {
+      for (const c of this.list) {
+        const w = c.watch;
+        if (!w?.on) continue;
+        const last = this.watched.get(c.id)?.at ?? 0;
+        if (now - last < w.every * 60_000) continue;
+        const key = this.keyOf(c);
+        if (!key) {
+          this.watched.set(c.id, { at: now, note: 'The key could not be unsealed on this computer.' });
+          continue;
+        }
+        const found = new Map<string, string>();
+        let note = '';
+        try {
+          const sec = this.checks.get(c.id)?.security;
+          if (sec !== 'missing' && sec !== 'not-allowed') {
+            for (const q of [`/api/v1/security/devices?min_risk=${w.minRisk}&limit=100`, '/api/v1/security/devices?level=critical&limit=100']) {
+              const r = await this.fetchWith(c.url, key, q);
+              this.addLog({ instance: 'iAgentHub (looking for problems)', tenant: c.name, path: q, status: r.status });
+              if (r.status !== 200) continue;
+              for (const d of itemsOf(r.body)) {
+                const id = pick(d, 'id', 'device_id');
+                const name = pick(d, 'name', 'hostname', 'device_name', 'device.name') || id;
+                const risk = pick(d, 'risk_score', 'risk', 'score');
+                const level = pick(d, 'level', 'risk_level');
+                if (!id) continue;
+                found.set(`dev:${id}:${level || 'risk'}`, `Device ${name} (id ${id}): risk ${risk || '?'}${level ? `, ${level}` : ''}`);
+              }
+            }
+          }
+          if (w.alarms) {
+            const q = '/api/v1/alarms?status=active&limit=200';
+            const r = await this.fetchWith(c.url, key, q);
+            this.addLog({ instance: 'iAgentHub (looking for problems)', tenant: c.name, path: q, status: r.status });
+            if (r.status === 200)
+              for (const a of itemsOf(r.body)) {
+                const sev = pick(a, 'severity', 'level', 'priority');
+                if (!/crit/i.test(sev)) continue;
+                const id = pick(a, 'id', 'alarm_id');
+                if (!id) continue;
+                const dev = pick(a, 'device_name', 'device.name', 'device', 'host');
+                const what = pick(a, 'title', 'message', 'name', 'sensor_name', 'sensor.name');
+                found.set(`alarm:${id}`, `Critical alarm ${id}${dev ? ` on ${dev}` : ''}: ${what.slice(0, 200) || 'no text'}`);
+              }
+          }
+          const seen = new Set((this.saved.seen ??= {})[c.id] ?? []);
+          const fresh = [...found].filter(([k]) => !seen.has(k)).map(([, line]) => line);
+          // What is gone is forgotten, so it counts again if it comes back.
+          this.saved.seen[c.id] = [...found.keys()].slice(0, 2000);
+          this.save();
+          note = fresh.length ? `${fresh.length} new: a chat looks into ${fresh.length === 1 ? 'it' : 'them'}` : found.size ? `${found.size} known, nothing new` : 'nothing found';
+          if (fresh.length) out.push({ connectionId: c.id, tenant: c.name, watch: w, lines: fresh.slice(0, 40) });
+        } catch (e) {
+          note = (e as Error).message;
+        }
+        this.watched.set(c.id, { at: now, note });
+        this.changed();
+      }
+    } finally {
+      this.watching = false;
+    }
+    return out;
   }
 
   /** Whether this agent may read at least one tenant; only then is it told about iMonitoring at all. */

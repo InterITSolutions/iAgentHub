@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.6.36 (14 Dec 2026)
+
+- New chat from here: right-click a chat (or the + that shows on its row) to open a new chat in the same folder and group, shown under it in the list. It gets the end of that conversation and where the whole one is, so it knows what was said; without a first message it sums up where things stand and waits for you. Its answers stay in it and do not go back as reports, and it may open chats itself
+- Chats opened from chats can go deeper in the list: one opened from a chat that was itself opened is set in once more
+- A Codex chat that started before iAgentHub's instructions changed (for example before chats could open chats) now gets the current ones once, as a message from iAgentHub, when it is continued. Codex keeps a chat's first instructions, so such a chat did not know it could open chats
+- Maintenance at a set time: ask a chat for example "update these 3 servers tonight", and it asks iAgentHub for a time (servers, start, how long, what it will do). You approve it in a window; iAgentHub then makes a one-off scheduled task for that time, and only that task, only in that time, may change those servers without asking. The task first writes down what runs on each server, updates, restarts only when needed (never a Proxmox host unless asked), and checks that everything runs again and the applications answer. When it is done, it ends the approved time itself, so nothing stays allowed longer than needed
+- Maintenance in waves: one server first, all the way through; then up to 10 at the same time (the chat can ask for 1 to 25). It stops at the first server that does not run again, so 50 VMs are done in one night without all of them breaking at once. Servers that back each other up are yours to plan at different times
+- A snapshot before every update: for each server that is a VM on a Proxmox host on the list, iAgentHub checks which VM it is (by its address, or by its name when the address can not be read) before you are asked, and the window shows it. In the time, on the Proxmox host the task may only make, roll back and remove its own snapshots (iagenthub-…) of exactly those VMs, and start them; anything else there asks. A snapshot is removed when the VM runs again as before, or kept until the next maintenance if you say so. When a VM does not run again and can not be fixed, it is rolled back to its snapshot
+- sudo in an agent's command on a server whose account needs a password for it: iAgentHub gives sudo the password of the account in Remote Desktop Manager on its input, never in the command, as for the read-only account
+- iMonitoring, looking into problems by itself (Settings → iMonitoring, per tenant): iAgentHub reads iMonitoring every 15 minutes or as often as you choose, only reading. A device at or above the risk score you set, a device at critical risk or a critical alarm opens a chat that looks into it, in iMonitoring and on the server with reading commands only, says what is wrong and what to do, and offers to plan the fix as a maintenance time. Each problem is looked into once
+- Settings is wider and taller
+- Settings → Server access explains its three choices next to each server: who may ask, what runs without asking (Ask, Read, Read & write) and the read-only account, and how they work together: with a read-only account, reading always runs as that account without asking and the server itself refuses changes, so Ask and Read do the same. The button is now called Make read-only account
+- Continue in a new instance: the new instance shows under the one it continues, which stays open as it is
+- Mac: the Apple Silicon build runs on GitHub's macOS 15 machines (macos-latest waited in GitHub's queue until it was cancelled, so 1.6.35 has no Apple Silicon file)
+
 ## 1.6.35 (14 Dec 2026)
 
 - Server access: Windows servers. A remote desktop or PowerShell entry in Remote Desktop Manager is now a Windows server: agents send PowerShell to it, which runs over WinRM with the entry's account (the password stays in Remote Desktop Manager). WMI is read through it too (Get-CimInstance)

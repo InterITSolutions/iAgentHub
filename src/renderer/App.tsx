@@ -11,6 +11,7 @@ import { EditorPane, FilesPanel, joinPath } from './Files';
 import { MediaPane, mediaKind } from './Media';
 import { SetupModal } from './Setup';
 import { DeleteConversationModal, HistoryModal, NewSessionModal, type DeleteTarget } from './Modals';
+import { NewFromModal } from './NewFrom';
 import { SECTIONS, SettingsModal } from './Settings';
 import { BoardModal } from './Board';
 import { OverviewModal } from './Overview';
@@ -65,11 +66,18 @@ function nestOpened(items: HubSession[]): HubSession[] {
 }
 
 /** How a row stands to the chats around it: under the chat that opened it, or the opener of some. */
-type RowNest = { nested: boolean; from?: string; opened: number };
+type RowNest = { nested: boolean; depth: number; from?: string; opened: number };
 function nestInfo(s: HubSession, list: HubSession[], all: HubSession[]): RowNest {
   const nested = !!s.openedBy && list.some((x) => x.id === s.openedBy!.id);
+  // How deep: a chat opened from one that was itself opened from another is set in once more (at most 4 times).
+  let depth = 0;
+  for (let p: HubSession | undefined = s, seen = new Set<string>(); p?.openedBy && depth < 4 && !seen.has(p.id); depth++) {
+    seen.add(p.id);
+    p = list.find((x) => x.id === p!.openedBy!.id);
+    if (!p) break;
+  }
   const opener = s.openedBy && !nested ? all.find((x) => x.id === s.openedBy!.id) : undefined;
-  return { nested, from: opener ? displayName(opener) : undefined, opened: all.filter((x) => x.openedBy?.id === s.id && x.alive).length };
+  return { nested, depth, from: opener ? displayName(opener) : undefined, opened: all.filter((x) => x.openedBy?.id === s.id && x.alive).length };
 }
 
 function SessionRow({
@@ -81,6 +89,7 @@ function SessionRow({
   onMenu,
   snippet,
   nest,
+  onNewFrom,
 }: {
   s: HubSession;
   selected: boolean;
@@ -91,11 +100,13 @@ function SessionRow({
   /** Where the search words were found in the conversation. */
   snippet?: string;
   nest?: RowNest;
+  /** New chat from here, from the + on the row. */
+  onNewFrom?: (s: HubSession) => void;
 }) {
   const branch = s.gitBranch && s.gitBranch !== 'HEAD' ? s.gitBranch : '';
   const row = (
     <button
-      title={s.openedBy ? `Opened by another chat as "${s.openedBy.name}"` : undefined}
+      title={s.openedBy ? (s.openedBy.byUser ? `Opened by you from "${s.openedBy.name}"` : `Opened by another chat as "${s.openedBy.name}"`) : undefined}
       className={`row s-${s.status} ${selected ? 'selected' : ''} ${side ? 'side' : ''} ${s.managed && s.alive && s.status === 'ended' ? 'shell-only' : ''}`}
       onClick={onClick}
       onContextMenu={
@@ -126,7 +137,28 @@ function SessionRow({
       </span>
     </button>
   );
-  return nest?.nested ? <div className="nest">{row}</div> : row;
+  const withPlus =
+    onNewFrom && s.managed ? (
+      <div className="row-wrap">
+        {row}
+        <button
+          className="row-plus"
+          title="New chat from here: same folder, shown under this one, and it knows what was said here"
+          aria-label={`New chat from ${displayName(s)}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onNewFrom(s);
+          }}
+        >
+          <svg width="10" height="10" viewBox="0 0 12 12"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
+        </button>
+      </div>
+    ) : (
+      row
+    );
+  let out = withPlus;
+  for (let i = 0; i < (nest?.nested ? Math.max(1, nest.depth) : 0); i++) out = <div className="nest">{out}</div>;
+  return out;
 }
 
 function Group({ title, children, count }: { title: string; count: number; children: React.ReactNode }) {
@@ -235,11 +267,13 @@ function GroupMenu({
   onStop,
   onRemove,
   onDelete,
+  onNewFrom,
 }: {
   s: HubSession;
   x: number;
   y: number;
   groups: string[];
+  onNewFrom?: () => void;
   onPick: (group: string) => void;
   onClose: () => void;
   onStop: () => void;
@@ -273,8 +307,13 @@ function GroupMenu({
     if (v) onPick(v);
   };
   return (
-    <div ref={ref} className="group-menu" style={{ left: Math.min(x, window.innerWidth - 250), top: Math.max(8, Math.min(y, window.innerHeight - 90 - (others.length + 5) * 32)) }} role="menu">
+    <div ref={ref} className="group-menu" style={{ left: Math.min(x, window.innerWidth - 250), top: Math.max(8, Math.min(y, window.innerHeight - 90 - (others.length + 6) * 32)) }} role="menu">
       <div className="group-menu-title truncate">{displayName(s)}</div>
+      {onNewFrom && (
+        <button className="group-menu-item" role="menuitem" onClick={onNewFrom} title="A new chat in the same folder, shown under this one, that knows what was said here">
+          New chat from here…
+        </button>
+      )}
       {s.alive && (
         <button className={`group-menu-item ${sure === 'stop' ? 'danger' : ''}`} role="menuitem" onClick={twice('stop', onStop)} title="Ends the agent. The conversation stays saved and can be continued.">
           {sure === 'stop' ? 'It’s working! Close anyway?' : 'Close'}
@@ -914,6 +953,7 @@ export function App() {
     }
   };
   const [groupMenu, setGroupMenu] = useState<{ s: HubSession; x: number; y: number } | null>(null);
+  const [newFrom, setNewFrom] = useState<HubSession | null>(null);
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   const selected = sessions.find((s) => s.id === selectedId) ?? null;
   const attention = [...active, ...external, ...closed].filter((s) => s.status === 'waiting' || s.status === 'error');
@@ -1372,6 +1412,7 @@ export function App() {
                     side={gridOn && s.id !== selectedId && view.includes(s.id)}
                     onClick={() => select(s.id)}
                     onMenu={(x, mx, my) => setGroupMenu({ s: x, x: mx, y: my })}
+                    onNewFrom={(x) => setNewFrom(x)}
                     snippet={q ? said.get(s.id) : undefined}
                     nest={nestInfo(s, g.items, sessions)}
                   />
@@ -1398,6 +1439,7 @@ export function App() {
                       side={gridOn && s.id !== selectedId && view.includes(s.id)}
                       onClick={() => select(s.id)}
                       onMenu={(x, mx, my) => setGroupMenu({ s: x, x: mx, y: my })}
+                    onNewFrom={(x) => setNewFrom(x)}
                       snippet={q ? said.get(s.id) : undefined}
                       nest={nestInfo(s, g.items, sessions)}
                     />
@@ -1418,6 +1460,7 @@ export function App() {
                   selected={s.id === selectedId}
                   onClick={() => select(s.id)}
                   onMenu={(x, mx, my) => setGroupMenu({ s: x, x: mx, y: my })}
+                    onNewFrom={(x) => setNewFrom(x)}
                   snippet={q ? said.get(s.id) : undefined}
                   nest={nestInfo(s, seenClosed, sessions)}
                 />
@@ -1466,6 +1509,14 @@ export function App() {
               y={groupMenu.y}
               groups={groupNames}
               onClose={() => setGroupMenu(null)}
+              onNewFrom={
+                groupMenu.s.managed
+                  ? () => {
+                      setNewFrom(groupMenu.s);
+                      setGroupMenu(null);
+                    }
+                  : undefined
+              }
               onPick={(g) => {
                 void hub.setGroup([groupMenu.s.id], g);
                 if (g && collapsedSaved.has(g)) updatePrefs({ collapsedGroups: [...collapsedSaved].filter((n) => n !== g) });
@@ -1491,6 +1542,7 @@ export function App() {
             />
           )}
           {deleting && <DeleteConversationModal target={deleting} onClose={() => setDeleting(null)} />}
+          {newFrom && <NewFromModal from={newFrom} onClose={() => setNewFrom(null)} onOpened={(id) => select(id)} />}
           <StatusFooter hooks={hooks} onSettings={() => setModal('settings')} />
         </aside>
         <SideResizer />

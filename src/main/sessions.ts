@@ -1,6 +1,6 @@
 import * as pty from './ptyclient';
 import { execFile, execFileSync } from 'node:child_process';
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -134,7 +134,9 @@ function buildCodexLaunch(
   addDir?: string,
   more = '',
 ): { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string } {
-  const sys = 'developer_instructions=' + JSON.stringify(CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : '') + more + (extraSystem ? ` ${extraSystem}` : ''));
+  const body = CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : '') + more + (extraSystem ? ` ${extraSystem}` : '');
+  // The mark tells a continued chat whether it already has these instructions (Codex keeps a chat's first ones).
+  const sys = 'developer_instructions=' + JSON.stringify(`${body} [iAgentHub instructions ${createHash('sha256').update(body).digest('hex').slice(0, 10)}]`);
   // Folders the user lets iAgentHub trust: trusted for this run only, Codex's own settings file is not touched.
   // Written with TOML's single-quoted strings and no double quotes: Windows PowerShell 5.1 splits an argument that has
   // double quotes and spaces (a folder like "My Projects"). A folder name with a single quote is left to Codex to ask.
@@ -357,6 +359,11 @@ const HUB_SYSTEM_PROMPT =
   'The user approves each server in iAgentHub for a limited time. If the answer says it is waiting for approval, run the same request again. ' +
   'Some servers run reading commands without asking (the list says which): plain reading commands such as cat, grep, journalctl, systemctl status, apt list or docker ps, on Windows Get-Service, Get-WinEvent or Get-CimInstance, and GET calls of the API, run at once; anything that could change something, or that iAgentHub can not tell is only reading, waits for the user’s approval. ' +
   'If the user says no, do not ask again. Never try to read passwords from Remote Desktop Manager yourself. ' +
+  'When the user wants changes done at a set time, such as updates tonight, ask for a maintenance time: write JSON to a file, then curl.exe -s -X POST http://127.0.0.1:47821/access/maintenance -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN" --data-binary "@<file>". ' +
+  'Format: {"servers":["name from the list"],"date":"YYYY-MM-DD","time":"02:00","minutes":60,"task":"the whole job, as you would write it to a colleague","snapshots":[{"server":"name from the list","pve":"its Proxmox host from the list","vmid":105}],"wave":10}; leave out "date" for the next time it is that time. ' +
+  'Before you ask, find for each server that is a VM on a Proxmox host on your list its VM id (GET /cluster/resources?type=vm on that host, and compare the VM\'s address) and put it in "snapshots": a snapshot is made before its update and removed when it runs again ("keepSnapshots":true keeps it until the next maintenance). ' +
+  'It updates one server first, then "wave" servers at the same time (1 to 25, 10 when left out). Give about 15 minutes per wave and 15 more, for example 60 minutes for 20 servers in waves of 10. ' +
+  'The user is asked; if they approve, iAgentHub starts a scheduled chat at that time that may change those servers until the time ends. Never ask for such a time on your own. ' +
   'When you write an email for the user (Gmail, or Outlook through Microsoft 365), do not add a signature or a name block at the end: iAgentHub adds the user’s own signature when the email is saved or sent. ' +
   'In Gmail, put formatted text in htmlBody and the same text without formatting in body. ' +
   'Before you send, reply to or forward an email, show the user the recipients, subject and full text and wait for their OK; iAgentHub asks them to confirm as well.';
@@ -383,7 +390,12 @@ const CODEX_SERVER_PROMPT =
   'On a Windows server (the list says Windows), send PowerShell to /access/ps the same way; it runs over WinRM. ' +
   'The user approves each server in iAgentHub for a limited time. If the answer says it is waiting for approval, run the same request again. ' +
   'Some servers run reading commands without asking (the list says which): plain reading commands such as cat, grep, journalctl, systemctl status, apt list or docker ps, on Windows Get-Service, Get-WinEvent or Get-CimInstance, and GET calls of the API, run at once; anything that could change something, or that iAgentHub can not tell is only reading, waits for the user’s approval. ' +
-  'If the user says no, do not ask again. Never read files of Remote Desktop Manager or of iAgentHub yourself, and never try to read passwords.';
+  'If the user says no, do not ask again. Never read files of Remote Desktop Manager or of iAgentHub yourself, and never try to read passwords. ' +
+  'When the user wants changes done at a set time, such as updates tonight, ask for a maintenance time: write JSON to a file, then curl.exe -s -X POST http://127.0.0.1:47821/access/maintenance -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN" --data-binary "@<file>". ' +
+  'Format: {"servers":["name from the list"],"date":"YYYY-MM-DD","time":"02:00","minutes":60,"task":"the whole job, as you would write it to a colleague","snapshots":[{"server":"name from the list","pve":"its Proxmox host from the list","vmid":105}],"wave":10}; leave out "date" for the next time it is that time. ' +
+  'Before you ask, find for each server that is a VM on a Proxmox host on your list its VM id (GET /cluster/resources?type=vm on that host, and compare the VM\'s address) and put it in "snapshots": a snapshot is made before its update and removed when it runs again ("keepSnapshots":true keeps it until the next maintenance). ' +
+  'It updates one server first, then "wave" servers at the same time (1 to 25, 10 when left out). Give about 15 minutes per wave and 15 more, for example 60 minutes for 20 servers in waves of 10. ' +
+  'The user is asked; if they approve, iAgentHub starts a scheduled chat at that time that may change those servers until the time ends. Never ask for such a time on your own.';
 
 /** Added when the user allowed iMonitoring for this agent (Settings → iMonitoring). The details come from GET /imon. */
 const IMON_PROMPT = (() => {
@@ -458,6 +470,8 @@ export class SessionManager extends EventEmitter {
   managerPrompt: () => string = () => '';
   /** How to open another chat with a task; set by the app. */
   openChatsPrompt: () => string = () => '';
+  /** Lines a message up for an instance (set by main); used to bring a continued Codex chat's instructions up to date. */
+  lineUp: (id: string, text: string, from: string) => void = () => {};
 
   constructor(private storeFile: string) {
     super();
@@ -739,7 +753,8 @@ export class SessionManager extends EventEmitter {
     if (codex) keepUserAccess(e.meta.cwd);
     const manager = e.meta.team?.role === 'manager';
     // Any instance may open other chats when the user asks it, except one that was opened that way or works in a team.
-    const opener = !e.meta.openedBy && !e.meta.team;
+    // A chat the user opened from another one (New chat from here) may open chats like any other.
+    const opener = (!e.meta.openedBy || !!e.meta.openedBy.byUser) && !e.meta.team;
     const opens = opener ? this.openChatsPrompt() : '';
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
     const trustDirs = codex && this.claudeTrust() ? [...new Set([this.runDir(e.meta), path.resolve(e.meta.cwd)])] : [];
@@ -810,6 +825,39 @@ export class SessionManager extends EventEmitter {
       if (e.proc === proc && e.meta.status === 'starting') this.setStatus(e, 'idle');
     }, 6000);
     if (codex) this.followCodex(e, claudeArgs[0] === 'resume');
+    // Also when Codex runs through cmd.exe (installed with npm), which can not be given the instructions on its command line.
+    if (codex && (claudeArgs[0] === 'resume' || !spec.args.join(' ').includes('IAGENTHUB_SYSTEM'))) this.codexInstructionsUpToDate(e, spec.sysEnv);
+  }
+
+  /**
+   * Codex keeps the instructions a chat had when it started, also when it is continued with others. A chat that started
+   * before iAgentHub's instructions changed (for example before chats could open chats) gets the current ones once, as a
+   * message from iAgentHub. Each version carries a mark, so a chat that has them is not told again.
+   */
+  private codexInstructionsUpToDate(e: Entry, sysEnv: string) {
+    const text = sysEnv.replace(/^developer_instructions=/, '');
+    let current = text;
+    try {
+      current = JSON.parse(text) as string;
+    } catch {
+      /* Windows PowerShell 5.1 form: the mark is still in it */
+    }
+    const mark = current.match(/\[iAgentHub instructions [0-9a-f]{10}\]/)?.[0];
+    if (!mark || !e.meta.claudeSessionId) return;
+    const file = findCodexRollout(e.meta.claudeSessionId);
+    if (file && !isPacked(file)) {
+      try {
+        if (fs.statSync(file).size < 64 * 1024 * 1024 && fs.readFileSync(file, 'utf8').includes(mark)) return;
+      } catch {
+        /* not readable: tell it */
+      }
+    }
+    this.lineUp(
+      e.meta.id,
+      `From iAgentHub, not from the user: this chat started before iAgentHub's current instructions, and Codex keeps the first ones when a chat is continued. ` +
+        `These are the current ones. They replace what iAgentHub told you before; nothing else changes:\n\n${current}\n\nAnswer only "OK".`,
+      'iAgentHub',
+    );
   }
 
   // ---------- Codex ----------

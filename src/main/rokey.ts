@@ -92,6 +92,16 @@ export function parseProbe(out: string): { kind: RoKind; root: boolean; pve: boo
  * script's input (never in the command text, so it is not in the process list or a log). It is used only when sudo
  * asks for it, and given to sudo by printf, a shell builtin, so it is not on a command line either.
  */
+/**
+ * Put before an agent's own command that uses sudo: on a server whose account needs a password for sudo, the helper
+ * sends that password (from Remote Desktop Manager) as the first input line, and sudo gets it on its input, never in
+ * the command. What is piped into sudo still reaches the command after it. Root, or sudo without a password: unchanged.
+ */
+export const AGENT_SUDO =
+  'IFS= read -r HUBPW || true; exec </dev/null\n' +
+  'if [ "$(id -u)" != 0 ] && command -v sudo >/dev/null 2>&1 && ! command sudo -n true 2>/dev/null; then ' +
+  "sudo() { { printf '%s\\n' \"$HUBPW\"; cat; } | command sudo -k -S -p '' \"$@\"; }; fi\n";
+
 const SUDO = [
   'IFS= read -r HUBPW || true',
   'exec </dev/null',

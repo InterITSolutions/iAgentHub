@@ -47,6 +47,22 @@ export function openedPrompt(opener: string, name: string, task: string, separat
   );
 }
 
+/**
+ * The first message of a chat the user opened from another one (New chat from here): what was said there, so it
+ * knows where things stand, and then the user's own message, if any.
+ */
+export function fromChatPrompt(from: string, said: string, file: string | undefined, message: string): string {
+  const head =
+    `This chat was opened by the user from the chat "${from}" in iAgentHub, to go on from there.` +
+    (said
+      ? ` What was said there at the end (the user and the agent, oldest first, long messages shortened):\n\n---\n${said}\n---\n`
+      : ' That chat has no messages yet.\n') +
+    (file ? `\nThe whole conversation is in the file ${file}; read it only if you need more.\n` : '');
+  return message.trim()
+    ? `${head}\nThe user's message:\n${message.trim()}`
+    : `${head}\nAnswer with a short summary of where things stand (three to five sentences, in the language the user wrote in), then wait for the user.`;
+}
+
 export type Ask = { opener: string; name: string; agent: string; folder: string; task: string };
 
 export type OpenChatsDeps = {
@@ -76,7 +92,7 @@ export class OpenChats {
   constructor(private d: OpenChatsDeps) {}
 
   private opened(id: string): HubSession[] {
-    return this.d.sessions.list().filter((s) => s.openedBy?.id === id);
+    return this.d.sessions.list().filter((s) => s.openedBy?.id === id && !s.openedBy.byUser);
   }
 
   private find(id: string, to: string): HubSession | undefined {
@@ -87,7 +103,7 @@ export class OpenChats {
 
   /** A chat that was opened ended its turn: its answer goes to the one that opened it. */
   onStatus(s: HubSession, prev: string) {
-    if (!s.openedBy) return;
+    if (!s.openedBy || s.openedBy.byUser) return;
     const opener = this.d.sessions.list().find((x) => x.id === s.openedBy!.id);
     if (!opener) return;
     const where = s.worktree ? `, branch ${branchOf(s)}` : '';
@@ -102,7 +118,7 @@ export class OpenChats {
   /** A request from an instance's terminal to /chats/... */
   async handle(c: { route: string; method: string; hubId: string; token: string; to: string; body: string; cols?: number; rows?: number }): Promise<{ status: number; text: string }> {
     const me = this.d.sessions.list().find((s) => s.id === c.hubId);
-    if (me?.openedBy) return { status: 403, text: 'A chat that another chat opened can not open more chats. Tell the chat that opened you what you need instead.' };
+    if (me?.openedBy && !me.openedBy.byUser) return { status: 403, text: 'A chat that another chat opened can not open more chats. Tell the chat that opened you what you need instead.' };
     if (me?.team) return { status: 403, text: 'A team instance does not open chats; the team manager plans the workers.' };
     if (!me || !this.d.sessions.chatsTokenMatches(c.hubId, c.token))
       return { status: 403, text: 'Only a chat started in iAgentHub can open chats. Send the headers X-iAgentHub-Id and X-iAgentHub-Chats.' };

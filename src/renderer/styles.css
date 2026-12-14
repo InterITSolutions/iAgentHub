@@ -328,3 +328,16 @@ input, textarea { font: inherit; }
   padding: 10px 16px; border-radius: var(--radius-m); background: var(--ink-3); border: 1px solid rgba(240, 113, 120, 0.5); color: var(--text);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
 }
+/* New chat from here: a + on the row, shown when the pointer is on it (or the row has focus). */
+.row-wrap { position: relative; }
+.row-plus {
+  position: absolute; right: 8px; top: 7px; width: 22px; height: 20px; display: grid; place-items: center;
+  border-radius: 5px; border: 1px solid var(--ink-4); background: var(--ink-2, #1b1e24); color: var(--text-2);
+  opacity: 0; cursor: pointer;
+}
+.row-wrap:hover .row-plus, .row-plus:focus-visible { opacity: 1; }
+.row-wrap:hover .row-time { visibility: hidden; }
+.row-plus:hover { color: var(--text-1, #fff); border-color: var(--text-3); }
+.new-from .nf-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.new-from textarea { resize: vertical; min-height: 80px; }
+.new-from select, .time-grant select { color: var(--text); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); padding: 6px 8px; font: inherit; font-size: 13px; }

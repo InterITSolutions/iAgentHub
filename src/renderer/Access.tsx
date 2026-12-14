@@ -50,14 +50,18 @@ export function ServerAgents({
 }
 
 const MODES: { id: AccessMode; label: string; title: string }[] = [
-  { id: 'ask', label: 'Ask', title: 'Every command waits for your approval.' },
+  {
+    id: 'ask',
+    label: 'Ask',
+    title: 'Every command waits for your approval. With a read-only account, reading commands run without asking, as that account; everything else still asks.',
+  },
   {
     id: 'read',
     label: 'Read',
     title:
-      'Commands that only read (cat, grep, journalctl, systemctl status, apt list, docker ps and the like, and GET calls of the API) run without asking. Anything that could change something, or that iAgentHub can not tell is only reading, waits for your approval.',
+      'Commands that only read (cat, grep, journalctl, systemctl status, apt list, docker ps and the like, and GET calls of the API) run without asking. Without a read-only account they run with the account from Remote Desktop Manager, so only iAgentHub\'s check of the command protects the server. Anything that could change something, or that iAgentHub can not tell is only reading, waits for your approval.',
   },
-  { id: 'write', label: 'Read & write', title: 'Every command runs without asking. Each one is still written to the log below.' },
+  { id: 'write', label: 'Read & write', title: 'Every command runs without asking, with the account from Remote Desktop Manager. Each one is still written to the log below.' },
 ];
 
 /** What a server runs without asking. */
@@ -607,7 +611,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
           <button
             type="button"
             className="ro-chip on"
-            title={`Reading commands run as ${st.ro[e.id].user}${st.ro[e.id].api ? ', and web API reads with its read-only token' : ''}. The ${st.ro[e.id].system === 'windows' ? 'password' : 'key'} is on this computer only. Click to remove it.`}
+            title={`Read-only account: reading commands run as ${st.ro[e.id].user}${st.ro[e.id].api ? ', and web API reads with its read-only token' : ''}, without asking, also on Ask. The server itself refuses changes from it. Changes run with the account from Remote Desktop Manager and ask you. The ${st.ro[e.id].system === 'windows' ? 'password' : 'key'} is on this computer only. Click to remove it.`}
             onClick={(ev) => {
               ev.preventDefault();
               setRoFor({ entry: e, action: 'remove' });
@@ -621,10 +625,10 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
             className={`ro-chip ${st?.modes?.[e.id] === 'read' ? 'warn' : ''}`}
             title={
               st?.modes?.[e.id] === 'read'
-                ? "Reading commands run with the account from Remote Desktop Manager, so only iAgentHub's check protects this server. Make a read-only account so the server refuses changes itself."
+                ? "No read-only account yet: on Read, reading commands run with the account from Remote Desktop Manager, so only iAgentHub's check of the command protects this server. Make a read-only account so the server refuses changes itself."
                 : isWin(e)
-                  ? 'Make a local user that is not an administrator for reading commands, with a password kept on this computer.'
-                  : 'Make a user without sudo for reading commands, with a key kept on this computer.'
+                  ? 'No read-only account yet. Make a local user that is not an administrator, for reading commands, with a password kept on this computer. You see every step before it runs.'
+                  : 'No read-only account yet. Make a user without sudo that may read logs, for reading commands, with a key kept on this computer. You see every step before it runs.'
             }
             disabled={!!busy}
             onClick={(ev) => {
@@ -632,7 +636,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
               setRoFor({ entry: e, action: 'create' });
             }}
           >
-            {st?.modes?.[e.id] === 'read' ? 'Only checked: make account' : 'Read-only account'}
+            Make read-only account
           </button>
         )
       ) : (
@@ -765,6 +769,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
               </div>
               <div className="set-desc">
                 {names} · {t.scheduleId ? `only the scheduled task “${t.scheduleName ?? ''}”` : `any ${AGENT_LABEL[t.agent]} instance`}
+                {t.snapshots?.length ? ` · snapshots of ${t.snapshots.map((x) => `VM ${x.vmid} on ${x.pveName}`).join(', ')}` : ''}
               </div>
             </div>
             <button className="btn small" disabled={!!busy} onClick={() => void act('timegrant', () => hub.accessRemoveTimeGrant(t.id))}>
@@ -781,11 +786,37 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
           {busy === 'reload' ? 'Reading…' : 'Read the list again'}
         </button>
       </div>
-      <p className="set-desc">
-        Ticking a server does not allow anything yet; iAgentHub still asks you every time. Next to each ticked server, choose who may ask for it, and what
-        runs without asking: <b>Ask</b> (nothing), <b>Read</b> (only commands iAgentHub can tell just read, such as cat, grep, journalctl, systemctl status, apt
-        list or docker ps, and GET calls of the API; anything else still asks) or <b>Read &amp; write</b> (everything).
-      </p>
+      <p className="set-desc">Ticking a server does not allow anything yet; iAgentHub still asks you every time. Next to each ticked server you choose three things:</p>
+      <div className="access-legend">
+        <div>
+          <b>Who may ask</b>
+          <span>Claude Code, Codex or both.</span>
+        </div>
+        <div>
+          <b>Runs without asking</b>
+          <span>
+            <i>Ask</i>: nothing, every command waits for your OK. <i>Read</i>: commands iAgentHub can tell only read (cat, grep, journalctl, systemctl status, apt
+            list, docker ps, GET calls of the API); anything else asks. <i>Read &amp; write</i>: everything. Without a read-only account, all of them run with the
+            account from Remote Desktop Manager.
+          </span>
+        </div>
+        <div>
+          <b>Read-only account</b>
+          <span>
+            A separate user iAgentHub makes on the server, for example <i>iagenthub-ro</i>: no sudo, not an administrator, or a read-only token on Proxmox. When a
+            server has one (green), reading always runs as that user without asking, also on <i>Ask</i>, and the server itself refuses any change from it. Changes
+            still run with the account from Remote Desktop Manager and ask you. So with a read-only account, <i>Ask</i> and <i>Read</i> do the same. The safe
+            choice: <i>Ask</i> with a read-only account.
+          </span>
+        </div>
+        <div>
+          <b>Times for changes</b>
+          <span>
+            In a time you approve below, or one a chat asks you for (for example updates tonight at 02:00), changes on those servers run without asking: only
+            for that scheduled task or instance, only in that time. Before and after it, everything is as set here.
+          </span>
+        </div>
+      </div>
       {codexServers > 0 && !(prefs.accessAgents ?? ['claude']).includes('codex') && (
         <p className="agent-scope-note">
           Codex may ask for {codexServers} {codexServers === 1 ? 'server' : 'servers'}. Codex has no hooks in iAgentHub, so it is only told not to read Remote Desktop Manager's or iAgentHub's own files; every server still needs your OK.

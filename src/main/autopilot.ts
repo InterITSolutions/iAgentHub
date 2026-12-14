@@ -140,6 +140,8 @@ export class Autopilot {
         agent: s.agent,
         cwd: s.worktreePath && fs.existsSync(s.worktreePath) ? s.worktreePath : s.cwd,
         name: `${base.slice(0, 60)} (${n})`,
+        // Shown under the one it continues, which stays open as it is.
+        openedBy: { id: s.id, name: base.slice(0, 60), byUser: true },
         prompt: `This continues an earlier conversation. Its handover:\n\n${text.slice(0, 20_000)}\n\n---\nRead it, say in two sentences where things stand, then wait for me.`,
         cols: 140,
         rows: 38,

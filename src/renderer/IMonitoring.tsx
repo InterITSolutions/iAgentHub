@@ -1,11 +1,90 @@
 import { useEffect, useState } from 'react';
-import type { AgentKind, IMonitoringState, Prefs, Schedule } from '../shared/types';
+import type { AgentKind, IMonitoringConnection, IMonitoringState, IMonitoringWatch, Prefs, Schedule } from '../shared/types';
 import { ServerAgents } from './Access';
 import { useCodexState } from './Agents';
 import { errorText, hub } from './api';
 import { blank, ScheduleEditor } from './Extras';
 import { ConfirmButton } from './ui';
 import { dateLabel } from './util';
+
+/**
+ * Looking into problems by itself: iAgentHub reads iMonitoring now and then, and a new problem (a device at or above a
+ * risk score, critical risk, or a critical alarm) opens a chat that looks into it, reading only.
+ */
+function WatchBox({ c, folder, onSave, busy }: { c: IMonitoringConnection; folder: string; busy: boolean; onSave: (w: IMonitoringWatch) => Promise<boolean> }) {
+  const start = (): IMonitoringWatch => c.watch ?? { on: false, agent: c.agents[0] ?? 'claude', minRisk: 70, alarms: true, folder, every: 15 };
+  const [w, setW] = useState<IMonitoringWatch>(start);
+  const [open, setOpen] = useState(false);
+  useEffect(() => setW(start()), [c.watch]); // eslint-disable-line react-hooks/exhaustive-deps
+  const set = (p: Partial<IMonitoringWatch>) => setW((x) => ({ ...x, ...p }));
+  const name = (a: AgentKind) => (a === 'codex' ? 'Codex' : 'Claude');
+  return (
+    <div className="mon-watch">
+      <div className="mon-watch-head">
+        <span>
+          <b>Look into new problems by itself:</b> {c.watch?.on ? `on, every ${c.watch.every} minutes, ${name(c.watch.agent)}` : 'off'}
+          {c.watch?.on && c.watchedAt ? ` · last look ${dateLabel(c.watchedAt)}${c.watchNote ? `: ${c.watchNote}` : ''}` : ''}
+        </span>
+        <button className="btn small ghost" onClick={() => setOpen((o) => !o)}>
+          {open ? 'Close' : c.watch?.on ? 'Change' : 'Set up'}
+        </button>
+      </div>
+      {open && (
+        <div className="mon-watch-form">
+          <p className="set-desc">
+            iAgentHub reads iMonitoring every few minutes (only reading). When a device reaches the risk score below or critical risk, or a critical alarm comes, a chat opens and
+            looks into it: in iMonitoring and on the server, with reading commands only. It tells you what is wrong and what to do, and offers to plan the fix as a maintenance time
+            that you approve. Each problem is looked into once.
+          </p>
+          <label className="check">
+            <input type="checkbox" checked={w.on} onChange={(e) => set({ on: e.target.checked })} />
+            <span>Look into new problems by itself</span>
+          </label>
+          <div className="mon-watch-grid">
+            <label className="field">
+              <span>Who looks</span>
+              <select value={w.agent} onChange={(e) => set({ agent: e.target.value as AgentKind })}>
+                {(['claude', 'codex'] as const).map((a) => (
+                  <option key={a} value={a} disabled={!c.agents.includes(a)}>
+                    {name(a)}
+                    {c.agents.includes(a) ? '' : ' (may not read this tenant)'}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Risk score from</span>
+              <input type="number" min={1} max={100} value={w.minRisk} onChange={(e) => set({ minRisk: Number(e.target.value) })} />
+            </label>
+            <label className="field">
+              <span>How often</span>
+              <select value={w.every} onChange={(e) => set({ every: Number(e.target.value) })}>
+                {[15, 30, 60, 120, 240].map((m) => (
+                  <option key={m} value={m}>
+                    every {m < 60 ? `${m} minutes` : `${m / 60} hour${m > 60 ? 's' : ''}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <label className="check">
+            <input type="checkbox" checked={w.alarms} onChange={(e) => set({ alarms: e.target.checked })} />
+            <span>Critical alarms too (warnings do not count)</span>
+          </label>
+          <label className="field">
+            <span>Folder the chat works in</span>
+            <input value={w.folder} onChange={(e) => set({ folder: e.target.value })} placeholder="C:\Projects\ops" spellCheck={false} />
+          </label>
+          <div>
+            <button className="btn small primary" disabled={busy} onClick={() => void onSave(w).then((ok) => ok && setOpen(false))}>
+              Save
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** The task of the daily check; the user can change it before saving. */
 const DAILY_TASK =
@@ -111,6 +190,7 @@ export function IMonitoringPanel({ prefs }: { prefs: Prefs }) {
                   </div>
                 )}
                 {c.error && <div className="git-error">{c.error}</div>}
+                <WatchBox c={c} folder={prefs.lastCwd ?? ''} busy={!!busy} onSave={(w) => act('watch', () => hub.imonitoringSetWatch(c.id, w))} />
               </div>
               <div className="prompt-actions">
                 <ServerAgents value={c.agents} onChange={(a) => void act('agents', () => hub.imonitoringSetAgents(c.id, a))} disabled={!!busy} label="Who may read this tenant" />
