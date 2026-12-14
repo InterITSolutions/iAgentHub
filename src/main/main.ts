@@ -76,6 +76,8 @@ let imon: IMonitoringManager | undefined;
 let updates: UpdateChecker;
 let codexUpdates: CodexUpdater;
 let schedules: ScheduleManager;
+/** Instances started by a scheduled task: instance id → the task. */
+const scheduleRuns = new Map<string, { id: string; name: string }>();
 let prefs: PrefsStore;
 let storage: StorageManager;
 let devices: DeviceManager;
@@ -433,6 +435,8 @@ async function init() {
     if (Notification.isSupported()) new Notification({ title: 'New scheduled task on this computer', body: `${s.name || s.task.slice(0, 60)}, added on ${from}. See Settings → Scheduled tasks.` }).show();
   });
   schedules.on('started', (s: Schedule, id: string) => {
+    // Which task started an instance, for a time the user approved ahead for that task (Settings → Server access).
+    scheduleRuns.set(id, { id: s.id, name: s.name });
     const inst = manager.list().find((x) => x.id === id);
     if (inst) telegram.notify(inst, 'scheduled', `Scheduled task started: ${s.name}`, s.task, !!win?.isFocused());
     if (prefs.data.notifications === false || !Notification.isSupported()) return;
@@ -451,6 +455,8 @@ async function init() {
   access.defaultAgents = serverAgents;
   if (!app.isPackaged && process.env.IAGENTHUB_TEST_RDM_LIST) access.fakeList = process.env.IAGENTHUB_TEST_RDM_LIST;
   access.agentOf = (hubId) => manager.list().find((x) => x.id === hubId)?.agent ?? 'claude';
+  access.scheduleOf = (hubId) => scheduleRuns.get(hubId)?.id;
+  access.scheduleName = (id) => schedules.all().find((x) => x.id === id)?.name;
   access.fillAgents(serverAgents());
   imon = new IMonitoringManager(path.join(hubDir, 'imonitoring.json'));
   imon.on('changed', (st) => send('hub:imonitoring', st));
@@ -889,10 +895,11 @@ async function handleAccess(c: AccessCall): Promise<{ status: number; text: stri
   const timeout = Number(h('x-timeout') || c.query.get('timeout') || 0) || undefined;
   const agent = s.agent ?? 'claude';
   if (c.route === '/access/list') return access.list(s.id, agent);
-  if (c.route === '/access/ssh') return access.run(s.id, displayName(s), 'ssh', entry, { command: c.body, timeout }, agent);
+  if (c.route === '/access/ssh') return access.run(s.id, displayName(s), 'ssh', entry, { command: c.body, timeout, full: /^full$/i.test(h('x-account')) }, agent);
+  if (c.route === '/access/ps') return access.run(s.id, displayName(s), 'ps', entry, { command: c.body, timeout, full: /^full$/i.test(h('x-account')) }, agent);
   if (c.route === '/access/api')
-    return access.run(s.id, displayName(s), 'api', entry, { method: h('x-method') || c.query.get('method') || 'GET', path: h('x-path') || c.query.get('path') || '', body: c.body || undefined, timeout }, agent);
-  return { status: 404, text: 'Use /access/list, /access/ssh or /access/api.' };
+    return access.run(s.id, displayName(s), 'api', entry, { method: h('x-method') || c.query.get('method') || 'GET', path: h('x-path') || c.query.get('path') || '', body: c.body || undefined, timeout, full: /^full$/i.test(h('x-account')) }, agent);
+  return { status: 404, text: 'Use /access/list, /access/ssh, /access/ps or /access/api.' };
 }
 
 /** An agent reading iMonitoring. Only instances this app started, with their key, and only tenants allowed for their agent. */
@@ -1266,11 +1273,15 @@ function registerIpc() {
   ipcMain.handle('hub:accessSetAllowed', (_e, ids: string[]) => access.setAllowed(Array.isArray(ids) ? ids : []));
   ipcMain.handle('hub:accessSetAgents', (_e, id: string, agents: AgentKind[]) => access.setAgents(String(id), Array.isArray(agents) ? agents : []));
   ipcMain.handle('hub:accessSetMode', (_e, id: string, mode: AccessMode) => access.setMode(String(id), mode));
+  ipcMain.handle('hub:accessRoPlan', (_e, id: string, action: 'create' | 'remove', user?: string) => access.roPlan(String(id), action === 'remove' ? 'remove' : 'create', user));
+  ipcMain.handle('hub:accessRoApply', (_e, id: string, defaultName: boolean) => access.roApply(String(id), !!defaultName));
   ipcMain.handle('hub:accessDecide', (_e, id: string, choice: AccessChoice, keep?: boolean) => access.decide(String(id), choice, keep !== false));
   ipcMain.handle('hub:accessSetAskUnlisted', (_e, agents: AgentKind[]) => access.setAskUnlisted(Array.isArray(agents) ? agents : []));
   ipcMain.handle('hub:accessSetSource', (_e, src: { kind?: string; url?: string; key?: string; secret?: string }) => access.setSource(src ?? {}));
   ipcMain.handle('hub:accessInspectSource', () => access.inspectSource());
   ipcMain.handle('hub:accessRevoke', (_e, id: string) => access.revoke(String(id)));
+  ipcMain.handle('hub:accessAddTimeGrant', (_e, g: Parameters<AccessManager['addTimeGrant']>[0]) => access.addTimeGrant(g));
+  ipcMain.handle('hub:accessRemoveTimeGrant', (_e, id: string) => access.removeTimeGrant(String(id)));
   ipcMain.handle('hub:accessForgetPin', (_e, key: string) => access.forgetPin(String(key)));
   ipcMain.handle('hub:accessInstall', (_e, part: 'pwsh' | 'module' | 'poshSsh' | 'rdm') => {
     if (!['pwsh', 'module', 'poshSsh', 'rdm'].includes(part)) throw new Error('Unknown part.');

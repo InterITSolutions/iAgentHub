@@ -1,7 +1,7 @@
 {
   "name": "iagenthub",
   "productName": "iAgentHub",
-  "version": "1.6.33",
+  "version": "1.6.35",
   "description": "Run and follow several Claude Code instances side by side. Unofficial; not affiliated with Anthropic.",
   "license": "MIT",
   "main": "out/main/main.js",
@@ -15,7 +15,8 @@
     "icon": "node scripts/make-icon.mjs",
     "dist:win": "npm run build && electron-builder --win --x64 --publish never",
     "dist:mac": "npm run build && electron-builder --mac --arm64 --publish never",
-    "dist:mac-intel": "npm run build && electron-builder --mac --x64 --publish never"
+    "dist:mac-intel": "npm run build && electron-builder --mac --x64 --publish never",
+    "dist:linux": "npm run build && electron-builder --linux --x64 --publish never"
   },
   "build": {
     "appId": "app.iagenthub",
@@ -59,6 +60,17 @@
       "target": [
         "dmg",
         "zip"
+      ],
+      "artifactName": "iAgentHub-${version}-${arch}.${ext}"
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Development",
+      "synopsis": "Run and follow several Claude Code instances side by side",
+      "maintainer": "InterIT Solutions <282246130+InterITSolutions@users.noreply.github.com>",
+      "target": [
+        "AppImage",
+        "deb"
       ],
       "artifactName": "iAgentHub-${version}-${arch}.${ext}"
     }

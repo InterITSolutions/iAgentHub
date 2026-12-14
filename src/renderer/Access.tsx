@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AccessChoice, AccessEntry, AccessMode, AccessRequest, AccessSource, AccessState, AgentKind, Prefs } from '../shared/types';
+import type { AccessChoice, AccessEntry, AccessMode, AccessRequest, AccessRoPlan, AccessSource, AccessState, AgentKind, Prefs, Schedule } from '../shared/types';
 import { AGENT_KINDS, AGENT_LABEL } from '../shared/agents';
 import { visible } from '../shared/visible';
 import { AgentScope } from './Agents';
@@ -86,15 +86,260 @@ function ServerMode({ value, onChange, disabled }: { value: AccessMode; onChange
   );
 }
 
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const localDate = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const timeLabel = (t: number) => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+const dayLabel = (t: number) => new Date(t).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+const DURATIONS_MIN = [30, 60, 120, 180, 240, 360, 480];
+
+/**
+ * Approves a time ahead for changes, e.g. tonight 02:00 to 04:00 for the nightly update task, on the servers picked
+ * here. Outside it, changes ask as always; reading runs as the read-only account all the time.
+ */
+function TimeGrantDialog({ st, servers, onClose, onState }: { st: AccessState; servers: AccessEntry[]; onClose: () => void; onState: (s: AccessState) => void }) {
+  const [tasks, setTasks] = useState<Schedule[]>([]);
+  useEffect(() => {
+    void hub.schedules().then((l) => setTasks(l.filter((x) => x.enabled)));
+  }, []);
+  const def = useMemo(() => {
+    const d = new Date();
+    if (d.getHours() >= 2) d.setDate(d.getDate() + 1);
+    return localDate(d);
+  }, []);
+  const [ids, setIds] = useState<string[]>([]);
+  const [date, setDate] = useState(def);
+  const [time, setTime] = useState('02:00');
+  const [minutes, setMinutes] = useState(120);
+  const [forWho, setForWho] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!forWho) setForWho(tasks[0] ? `task:${tasks[0].id}` : 'agent:claude');
+  }, [tasks, forWho]);
+  const task = forWho.startsWith('task:') ? tasks.find((t) => t.id === forWho.slice(5)) : undefined;
+  const agent: AgentKind = task ? task.agent : forWho === 'agent:codex' ? 'codex' : 'claude';
+  const usable = servers.filter((e) => (st.agents?.[e.id] ?? ['claude']).includes(agent));
+  const approve = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      onState(await hub.accessAddTimeGrant({ entryIds: ids.filter((id) => usable.some((e) => e.id === id)), date, time, minutes, agent, ...(task ? { scheduleId: task.id } : {}) }));
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title="Approve a time for changes" onClose={() => !busy && onClose()} className="access-prompt time-grant">
+      <div className="ap-body">
+        <p className="set-desc">
+          For work at night, such as updates: in this time, changes on the servers you pick run without asking. Before and after it, changes ask as always. Reading runs as the read-only
+          account all the time.
+        </p>
+        <div className="tg-row">
+          <label>
+            <span>Day</span>
+            <input type="date" value={date} min={localDate(new Date())} onChange={(e) => setDate(e.target.value)} />
+          </label>
+          <label>
+            <span>From</span>
+            <input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+          </label>
+          <label>
+            <span>For</span>
+            <select value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
+              {DURATIONS_MIN.map((m) => (
+                <option key={m} value={m}>
+                  {m < 60 ? `${m} min` : `${m / 60} h`}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <label className="tg-who">
+          <span>Who may change things</span>
+          <select value={forWho} onChange={(e) => setForWho(e.target.value)}>
+            {tasks.map((t) => (
+              <option key={t.id} value={`task:${t.id}`}>
+                Only the scheduled task “{t.name}” ({AGENT_LABEL[t.agent]})
+              </option>
+            ))}
+            <option value="agent:claude">Any Claude instance</option>
+            <option value="agent:codex">Any Codex instance</option>
+          </select>
+        </label>
+        {!task && <p className="ap-notread">Any instance of {AGENT_LABEL[agent]} may change these servers in this time, also one you start from the chat. A scheduled task is safer.</p>}
+        <div className="ap-label">Servers</div>
+        {usable.length === 0 && <p className="set-desc">No ticked server is for {AGENT_LABEL[agent]}.</p>}
+        <div className="tg-servers">
+          {usable.map((e) => (
+            <label key={e.id} className="ap-keep">
+              <input type="checkbox" checked={ids.includes(e.id)} onChange={(ev) => setIds((x) => (ev.target.checked ? [...x, e.id] : x.filter((y) => y !== e.id)))} />
+              <span>
+                {e.name} <span className="access-folder">{kindLabel(e)}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        {error && <div className="git-error">{error}</div>}
+      </div>
+      <div className="ap-actions">
+        <button className="btn ghost" disabled={busy} onClick={onClose}>
+          Cancel
+        </button>
+        <button className="btn primary" disabled={busy || !ids.some((id) => usable.some((e) => e.id === id))} onClick={() => void approve()}>
+          {busy ? 'Approving…' : 'Approve this time'}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * Makes or removes the read-only account of one server. Making it first checks the server (reading only), then shows
+ * every command that will run, and runs them only on the button.
+ */
+function RoDialog({ entry, st, action, onClose, onState }: { entry: AccessEntry; st: AccessState; action: 'create' | 'remove'; onClose: () => void; onState: (s: AccessState) => void }) {
+  const [user, setUser] = useState(st.roUser || 'iagenthub-ro');
+  const [everyServer, setEveryServer] = useState(true);
+  const [plan, setPlan] = useState<AccessRoPlan | null>(null);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const load = async (u?: string) => {
+    setBusy('check');
+    setError('');
+    try {
+      setPlan(await hub.accessRoPlan(entry.id, action, u));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy('');
+    }
+  };
+  useEffect(() => {
+    if (action === 'remove') void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const apply = async () => {
+    setBusy('apply');
+    setError('');
+    try {
+      onState(await hub.accessRoApply(entry.id, action === 'create' && everyServer));
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+      setPlan(null);
+    } finally {
+      setBusy('');
+    }
+  };
+  const win = isWin(entry);
+  const sys = plan ? (plan.system === 'windows' ? plan.version || 'Windows' : plan.system === 'esxi' ? 'VMware ESXi' : plan.pve ? 'Proxmox VE' : 'Linux') : '';
+  return (
+    <Modal title={action === 'create' ? `Read-only account on ${entry.name}` : `Remove the read-only account on ${entry.name}`} onClose={() => !busy && onClose()} className="access-prompt ro-dialog">
+      <div className="ap-body">
+        {action === 'create' && !plan && (
+          <>
+            {win ? (
+              <>
+                <p className="set-desc">
+                  Reading commands then always run as this user, without asking, whatever the server is set to; changes still ask. It is a local user that is not an administrator: it may
+                  sign in over WinRM and read event logs and performance counters, so Windows itself refuses a change even if a command was misjudged.
+                </p>
+                <p className="set-desc">
+                  Its password is made on this computer and kept only here: it is not synced to your other devices. A Windows user has one password, so another computer needs another name.
+                  Nothing is restarted on the server.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="set-desc">
+                  Reading commands then always run as this user, without asking, whatever the server is set to; changes still ask. The user has no password and no sudo, so the server
+                  itself refuses a change even if a command was misjudged. On Proxmox VE it also gets an API token with the PVEAuditor role.
+                </p>
+                <p className="set-desc">
+                  The key is made on this computer and kept only here: it is not synced to your other devices. Another computer makes its own key for the same user. Nothing is restarted on the
+                  server.
+                </p>
+              </>
+            )}
+            <label className="ro-name">
+              <span>User name</span>
+              <input value={user} onChange={(e) => setUser(e.target.value)} spellCheck={false} maxLength={win ? 20 : 32} autoFocus />
+            </label>
+            <label className="ap-keep">
+              <input type="checkbox" checked={everyServer} onChange={(e) => setEveryServer(e.target.checked)} />
+              <span>Use this name for the next servers too. Untick it to give this server its own user.</span>
+            </label>
+            <p className="set-desc">Check the server first: iAgentHub signs in once with the account from Remote Desktop Manager and only reads what system it is. Nothing changes yet.</p>
+          </>
+        )}
+        {plan && (
+          <>
+            <p className="ap-who">
+              {action === 'create' ? (
+                <>
+                  {sys}, signed in {plan.system === 'windows' ? 'as an administrator' : plan.root ? 'as root' : 'with sudo (iAgentHub gives sudo the password from Remote Desktop Manager; it is not in the commands)'}. These commands run once on <b>{plan.entryName}</b>, in this order:
+                </>
+              ) : (
+                <>
+                  These commands run once on <b>{plan.entryName}</b>:
+                </>
+              )}
+            </p>
+            {plan.untested && <p className="ap-notread">{plan.untested}</p>}
+            {plan.steps.map((s, i) => (
+              <div key={i}>
+                <div className="ap-label">{s.title}</div>
+                <pre className="ap-cmd">{s.script}</pre>
+              </div>
+            ))}
+            <p className="set-desc">
+              {action === 'create'
+                ? plan.system === 'windows'
+                  ? `Then iAgentHub signs in as ${plan.user} over WinRM to check it is not an administrator. If that does not work, it removes the user again. Nothing is restarted.`
+                  : `Then iAgentHub signs in as ${plan.user} with the new key to check it is not root. If that does not work, it takes the key away again. Nothing is restarted.`
+                : plan.system === 'windows'
+                  ? 'Only the user iAgentHub made from this computer is removed. Nothing is restarted.'
+                  : `The user stays while another computer still has a key for it. Nothing is restarted.`}
+            </p>
+          </>
+        )}
+        {error && <div className="git-error">{error}</div>}
+      </div>
+      <div className="ap-actions">
+        <button className="btn ghost" disabled={!!busy} onClick={onClose}>
+          Cancel
+        </button>
+        {action === 'create' && !plan ? (
+          <button className="btn primary" disabled={!!busy || !user.trim()} onClick={() => void load(user.trim())}>
+            {busy === 'check' ? 'Checking…' : 'Check the server'}
+          </button>
+        ) : (
+          <button className={`btn ${action === 'remove' ? 'danger' : 'primary'}`} disabled={!!busy || !plan} onClick={() => void apply()}>
+            {busy === 'apply' ? (action === 'create' ? 'Making…' : 'Removing…') : action === 'create' ? 'Make the account' : 'Remove'}
+          </button>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 function left(until: number): string {
   if (until === 0) return 'one command';
   const m = Math.max(0, Math.round((until - Date.now()) / 60_000));
   return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min left` : `${m} min left`;
 }
 
+/** A Windows server, reached with PowerShell over WinRM (as in the main process). */
+const isWin = (e: AccessEntry) => /^RDP|PowerShell|WinRM/i.test(String(e.type ?? ''));
+
 function kindLabel(e: AccessEntry): string {
   if (e.type === 'SSHShell') return `SSH ${e.host}${e.port ? ':' + e.port : ''}`;
   if (e.type === 'WebBrowser') return `Web ${e.host}${e.port ? ':' + e.port : ''}`;
+  if (isWin(e)) return `Windows ${e.host}`;
   return `${e.type} ${e.host}`;
 }
 
@@ -338,6 +583,8 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
   const setAllowed = (ids: string[]) => void act('allow', () => hub.accessSetAllowed(ids));
   const setAgents = (id: string, a: AgentKind[]) => void act('agents', () => hub.accessSetAgents(id, a));
   const setMode = (id: string, m: AccessMode) => void act('mode', () => hub.accessSetMode(id, m));
+  const [roFor, setRoFor] = useState<{ entry: AccessEntry; action: 'create' | 'remove' } | null>(null);
+  const [timeGrantOpen, setTimeGrantOpen] = useState(false);
   const codexServers = (st?.allowed ?? []).filter((id) => st?.agents?.[id]?.includes('codex')).length;
   const toggle = (id: string, on: boolean) => setAllowed(on ? [...allowed, id] : [...allowed].filter((x) => x !== id));
   const toggleGroup = (items: AccessEntry[], on: boolean) => {
@@ -355,6 +602,42 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
       <span className="access-host">{e.missing ? `No longer in ${remote ? 'the server list' : 'Remote Desktop Manager'}` : kindLabel(e)}</span>
       {allowed.has(e.id) ? <ServerAgents value={st?.agents?.[e.id] ?? ['claude']} onChange={(a) => setAgents(e.id, a)} disabled={!!busy} /> : <span />}
       {allowed.has(e.id) ? <ServerMode value={st?.modes?.[e.id] ?? 'ask'} onChange={(m) => setMode(e.id, m)} disabled={!!busy} /> : <span />}
+      {allowed.has(e.id) && !e.missing && (e.type === 'SSHShell' || e.type === 'WebBrowser' || isWin(e) || remote) ? (
+        st?.ro?.[e.id] ? (
+          <button
+            type="button"
+            className="ro-chip on"
+            title={`Reading commands run as ${st.ro[e.id].user}${st.ro[e.id].api ? ', and web API reads with its read-only token' : ''}. The ${st.ro[e.id].system === 'windows' ? 'password' : 'key'} is on this computer only. Click to remove it.`}
+            onClick={(ev) => {
+              ev.preventDefault();
+              setRoFor({ entry: e, action: 'remove' });
+            }}
+          >
+            {st.ro[e.id].user}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`ro-chip ${st?.modes?.[e.id] === 'read' ? 'warn' : ''}`}
+            title={
+              st?.modes?.[e.id] === 'read'
+                ? "Reading commands run with the account from Remote Desktop Manager, so only iAgentHub's check protects this server. Make a read-only account so the server refuses changes itself."
+                : isWin(e)
+                  ? 'Make a local user that is not an administrator for reading commands, with a password kept on this computer.'
+                  : 'Make a user without sudo for reading commands, with a key kept on this computer.'
+            }
+            disabled={!!busy}
+            onClick={(ev) => {
+              ev.preventDefault();
+              setRoFor({ entry: e, action: 'create' });
+            }}
+          >
+            {st?.modes?.[e.id] === 'read' ? 'Only checked: make account' : 'Read-only account'}
+          </button>
+        )
+      ) : (
+        <span />
+      )}
       {e.missing || remote ? (
         <span />
       ) : (
@@ -461,6 +744,36 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
           </button>
         </div>
       )}
+
+      <div className="access-head">
+        <h3 className="setup-h">Times approved for changes</h3>
+        <button className="btn small ghost" disabled={!!busy || !listed.length} onClick={() => setTimeGrantOpen(true)}>
+          Approve a time…
+        </button>
+      </div>
+      {st && (st.timeGrants ?? []).length === 0 && <p className="set-desc">None. For updates at night, approve a time ahead: changes then run without asking in it, and only in it.</p>}
+      {st?.timeGrants?.map((t) => {
+        const now = Date.now();
+        const names = t.entryIds.map((id) => byId.get(id)?.name ?? id).join(', ');
+        return (
+          <div key={t.id} className={`tool-row ${t.start <= now ? 'ok' : ''}`}>
+            <span className="tool-dot" />
+            <div className="tool-text">
+              <div className="set-title">
+                {dayLabel(t.start)}, {timeLabel(t.start)} to {timeLabel(t.end)}
+                {t.start <= now ? ' (now)' : ''}
+              </div>
+              <div className="set-desc">
+                {names} · {t.scheduleId ? `only the scheduled task “${t.scheduleName ?? ''}”` : `any ${AGENT_LABEL[t.agent]} instance`}
+              </div>
+            </div>
+            <button className="btn small" disabled={!!busy} onClick={() => void act('timegrant', () => hub.accessRemoveTimeGrant(t.id))}>
+              Take back
+            </button>
+          </div>
+        );
+      })}
+      {timeGrantOpen && st && <TimeGrantDialog st={st} servers={listed.filter((e) => !(e as { missing?: boolean }).missing)} onClose={() => setTimeGrantOpen(false)} onState={setSt} />}
 
       <div className="access-head">
         <h3 className="setup-h">Servers the agents may ask for</h3>
@@ -597,6 +910,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
           {log.join('\n')}
         </pre>
       )}
+      {roFor && st && <RoDialog entry={roFor.entry} st={st} action={roFor.action} onClose={() => setRoFor(null)} onState={setSt} />}
     </div>
   );
 }
@@ -635,7 +949,7 @@ export function AccessPrompt({ req, more, onDone, onLater }: { req: AccessReques
     <Modal title={req.unlisted ? `${who} asks for a server that is not on its list` : `${who} asks to use a server`} onClose={() => (onLater ? onLater() : void decide('deny'))} className="access-prompt">
       <div className="ap-body">
         <p className="ap-who">
-          <b>{req.instance}</b> ({who}) wants to {req.kind === 'ssh' ? 'run a command over SSH on' : 'call the web API of'}
+          <b>{req.instance}</b> ({who}) wants to {req.kind === 'ssh' ? 'run a command over SSH on' : req.kind === 'ps' ? 'run a PowerShell command on' : 'call the web API of'}
         </p>
         <div className="ap-server">
           <span className="ap-name">{req.entryName}</span>
@@ -654,7 +968,7 @@ export function AccessPrompt({ req, more, onDone, onLater }: { req: AccessReques
             This server runs reading commands without asking, but this one is not only reading: <b>{req.notReadOnly}</b>.
           </p>
         )}
-        <div className="ap-label">{req.kind === 'ssh' ? 'First command' : 'First request'}</div>
+        <div className="ap-label">{req.kind === 'api' ? 'First request' : 'First command'}</div>
         <pre className="ap-cmd">{visible(req.detail)}</pre>
         {(lines > 8 || req.detail.length > 900) && (
           <p className="set-desc ap-long">

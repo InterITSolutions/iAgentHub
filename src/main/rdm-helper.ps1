@@ -310,22 +310,35 @@ function Invoke-Ssh($req) {
     if ($pp) { $pin = $pp.Value }
   }
   $pinned = [bool]($pin -and $pin.fp)
-  if ($pinned) { $store.SetKey($t.host, [string]$pin.keyName, [string]$pin.fp, $false) | Out-Null }
+  # Posh-SSH names a host on another port than 22 "host:port", so the key is kept and found under that name.
+  $hostName = $t.host
+  if ($port -ne 22) { $hostName = "$($t.host):$port" }
+  if ($pinned) { $store.SetKey($hostName, [string]$pin.keyName, [string]$pin.fp, $false) | Out-Null }
   $timeout = 120
   if ($req.timeout) { $timeout = [int]$req.timeout }
-  $cred = Get-Cred $s
+  # A read-only account signs in with its key from iAgentHub; everything else with the entry's own account.
+  $auth = @{}
+  if ($req.roKey) {
+    $auth.Credential = New-Object System.Management.Automation.PSCredential([string]$req.roUser, (New-Object System.Security.SecureString))
+    $auth.KeyString = [string]$req.roKey
+  } else {
+    $auth.Credential = Get-Cred $s
+  }
+  # Steps that may need sudo get the account's password as the first line of their input (never in the command text).
+  $pass = $null
+  if ($req.sudo -and -not $req.roKey) { $pass = $auth.Credential.GetNetworkCredential().Password }
   $session = $null
   $failure = $null
   try {
     if ($pinned) {
-      $session = New-SSHSession -ComputerName $t.host -Port $port -Credential $cred -TrustedHostStore $store -ErrorOnUntrusted -ConnectionTimeout 20 -WarningAction SilentlyContinue
+      $session = New-SSHSession -ComputerName $t.host -Port $port @auth -TrustedHostStore $store -ErrorOnUntrusted -ConnectionTimeout 20 -WarningAction SilentlyContinue -ErrorAction Stop
     } else {
-      $session = New-SSHSession -ComputerName $t.host -Port $port -Credential $cred -TrustedHostStore $store -AcceptKey -ConnectionTimeout 20 -WarningAction SilentlyContinue
+      $session = New-SSHSession -ComputerName $t.host -Port $port @auth -TrustedHostStore $store -AcceptKey -ConnectionTimeout 20 -WarningAction SilentlyContinue -ErrorAction Stop
     }
   } catch {
     $failure = $_.Exception.Message
   }
-  $cred = $null
+  $auth = $null
   if ($failure) {
     if ($pinned -and $failure -match 'trust|host ?key|fingerprint') {
       return @{ ok = $false; code = 'host-key-changed'; error = "The server key of $($t.host):$port is not the one iAgentHub remembered. It may be a different machine. Nothing was sent."; host = $t.host; port = $port }
@@ -334,15 +347,29 @@ function Invoke-Ssh($req) {
     return New-Fail ("Could not sign in to $($t.host):$port. " + $failure) 'auth'
   }
   if (-not $session) { return New-Fail "Could not connect to $($t.host):$port." 'auth' }
-  $rec = @($store.GetAllKeys() | Where-Object { $_.HostName -eq $t.host }) | Select-Object -First 1
+  $rec = @($store.GetAllKeys() | Where-Object { $_.HostName -eq $hostName }) | Select-Object -First 1
   $fp = ''; $kn = ''
   if ($rec) { $fp = [string]$rec.Fingerprint; $kn = [string]$rec.HostKeyName }
   try {
+    if ($req.sudo -and -not $req.roKey) {
+      $c = $session.Session.CreateCommand([string]$req.command)
+      $c.CommandTimeout = [TimeSpan]::FromSeconds($timeout)
+      $ar = $c.BeginExecute()
+      $in = $c.CreateInputStream()
+      $bytes = [Text.Encoding]::UTF8.GetBytes([string]$pass + "`n")
+      $pass = $null
+      try { $in.Write($bytes, 0, $bytes.Length); $in.Flush() } finally { [Array]::Clear($bytes, 0, $bytes.Length); $in.Dispose() }
+      $out = $c.EndExecute($ar)
+      $code = 0
+      if ($null -ne $c.ExitStatus) { $code = [int]$c.ExitStatus }
+      return @{ ok = $true; host = $t.host; port = $port; fingerprint = $fp; keyName = $kn; exitStatus = $code; output = ([string]$out).TrimEnd("`n"); error = [string]$c.Error }
+    }
     $r = Invoke-SSHCommand -SSHSession $session -Command ([string]$req.command) -TimeOut $timeout
     return @{ ok = $true; host = $t.host; port = $port; fingerprint = $fp; keyName = $kn; exitStatus = [int]$r.ExitStatus; output = ($r.Output -join "`n"); error = [string]$r.Error }
   } catch {
     return New-Fail ('The command failed: ' + $_.Exception.Message) 'command'
   } finally {
+    $pass = $null
     Remove-SSHSession -SSHSession $session | Out-Null
   }
 }
@@ -403,24 +430,28 @@ function Invoke-Api($req) {
   $http = [HubPinnedHttp]::new($certPin, $timeout)
   $changed = @{ ok = $false; code = 'cert-changed'; error = "The certificate of $base is not the one iAgentHub remembered. It may be a different machine. Nothing was sent."; host = $t.host; port = $port }
 
-  $cred = Get-Cred $s
-  $user = $cred.UserName
-  if ($user -notmatch '@') { $user = $user + '@pam' }
-  $form = [System.Collections.Generic.Dictionary[string, string]]::new()
-  $form['username'] = $user
-  $form['password'] = $cred.GetNetworkCredential().Password
-  $cred = $null
+  # A read-only token from iAgentHub needs no sign-in; otherwise the entry's account signs in for a ticket.
+  $token = [string]$req.token
   $login = $null
   $failure = $null
-  try {
-    $resp = $http.Client.PostAsync("$base/api2/json/access/ticket", [System.Net.Http.FormUrlEncodedContent]::new($form)).GetAwaiter().GetResult()
-    $text = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-    if ($resp.IsSuccessStatusCode) { $login = $text | ConvertFrom-Json } else { $failure = "HTTP $([int]$resp.StatusCode)" }
-  } catch {
-    $failure = $_.Exception.Message
+  if (-not $token) {
+    $cred = Get-Cred $s
+    $user = $cred.UserName
+    if ($user -notmatch '@') { $user = $user + '@pam' }
+    $form = [System.Collections.Generic.Dictionary[string, string]]::new()
+    $form['username'] = $user
+    $form['password'] = $cred.GetNetworkCredential().Password
+    $cred = $null
+    try {
+      $resp = $http.Client.PostAsync("$base/api2/json/access/ticket", [System.Net.Http.FormUrlEncodedContent]::new($form)).GetAwaiter().GetResult()
+      $text = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+      if ($resp.IsSuccessStatusCode) { $login = $text | ConvertFrom-Json } else { $failure = "HTTP $([int]$resp.StatusCode)" }
+    } catch {
+      $failure = $_.Exception.Message
+    }
+    $form.Clear()
+    $form = $null
   }
-  $form.Clear()
-  $form = $null
   if ($http.Rejected) { $http.Client.Dispose(); return $changed }
   if ($failure) {
     $http.Client.Dispose()
@@ -437,8 +468,14 @@ function Invoke-Api($req) {
   $path = $path -replace '^/api2/json', ''
   try {
     $msg = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::new($method), "$base/api2/json$path")
-    [void]$msg.Headers.TryAddWithoutValidation('Cookie', "$cookieName=$($login.data.ticket)")
-    if ($method -ne 'GET') { [void]$msg.Headers.TryAddWithoutValidation('CSRFPreventionToken', [string]$login.data.CSRFPreventionToken) }
+    if ($token) {
+      $scheme = 'PVEAPIToken'
+      if ($port -eq 8007) { $scheme = 'PBSAPIToken' }
+      [void]$msg.Headers.TryAddWithoutValidation('Authorization', "$scheme=$token")
+    } else {
+      [void]$msg.Headers.TryAddWithoutValidation('Cookie', "$cookieName=$($login.data.ticket)")
+      if ($method -ne 'GET') { [void]$msg.Headers.TryAddWithoutValidation('CSRFPreventionToken', [string]$login.data.CSRFPreventionToken) }
+    }
     if ($req.body) {
       $b = [string]$req.body
       $type = 'application/x-www-form-urlencoded'
@@ -456,6 +493,343 @@ function Invoke-Api($req) {
   }
 }
 
+# ---- Windows servers: PowerShell over WinRM ----
+
+# Whether a PowerShell command only reads, so a server set to Read may run it without the user. $null: it only reads;
+# otherwise why not, in a few words. The rule is the one used for Linux: it runs without asking only when every part is
+# known to read: commands from the list below, methods that only read, no redirect into a file, no & or dot-sourcing,
+# no function, class or #requires, no conversion to a type that could open or change something. A wrong "no" costs one
+# question; a wrong "yes" would run a change unasked, so every doubt is a "no".
+# PowerShell's own parser reads it here, and the server reads it once more with its own parser before it runs, so the
+# two can not read it differently. This function is sent to the server as text: it uses nothing else from this file
+# and works in Windows PowerShell 5.1.
+function Test-HubReadOnly([string]$Text) {
+  if (-not $Text -or -not $Text.Trim()) { return 'empty' }
+  if ($Text.Length -gt 8000) { return 'too long to check' }
+  if ($Text.Contains('--%')) { return 'uses --%, which passes text PowerShell does not read' }
+  $tokens = $null
+  $errs = $null
+  $ast = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tokens, [ref]$errs)
+  if ($errs -and $errs.Count) { return 'PowerShell could not read it: ' + $errs[0].Message }
+
+  # Short names (Windows PowerShell 5.1) of commands on the list. sc is Set-Content there, so only sc.exe is the service tool.
+  $alias = @{
+    'gci' = 'get-childitem'; 'ls' = 'get-childitem'; 'dir' = 'get-childitem'; 'cat' = 'get-content'; 'gc' = 'get-content'; 'type' = 'get-content'
+    'gi' = 'get-item'; 'gp' = 'get-itemproperty'; 'gpv' = 'get-itempropertyvalue'; 'ps' = 'get-process'; 'gps' = 'get-process'; 'gsv' = 'get-service'
+    'gwmi' = 'get-wmiobject'; 'gcim' = 'get-ciminstance'; 'gdr' = 'get-psdrive'; 'gl' = 'get-location'; 'pwd' = 'get-location'; 'gm' = 'get-member'
+    'gcm' = 'get-command'; 'gmo' = 'get-module'; 'gv' = 'get-variable'; 'gal' = 'get-alias'; 'h' = 'get-history'; 'ghy' = 'get-history'; 'history' = 'get-history'
+    'select' = 'select-object'; 'where' = 'where-object'; '?' = 'where-object'; 'foreach' = 'foreach-object'; '%' = 'foreach-object'; 'sort' = 'sort-object'
+    'group' = 'group-object'; 'measure' = 'measure-object'; 'compare' = 'compare-object'; 'diff' = 'compare-object'; 'ft' = 'format-table'; 'fl' = 'format-list'
+    'fw' = 'format-wide'; 'fc' = 'format-custom'; 'sls' = 'select-string'; 'echo' = 'write-output'; 'write' = 'write-output'; 'rvpa' = 'resolve-path'
+    'cd' = 'set-location'; 'sl' = 'set-location'; 'chdir' = 'set-location'; 'pushd' = 'push-location'; 'popd' = 'pop-location'; 'sleep' = 'start-sleep'
+    'gu' = 'get-unique'; 'oh' = 'out-host'
+  }
+  $cmdlets = @{}
+  foreach ($n in @(
+      'get-childitem', 'get-item', 'get-itemproperty', 'get-itempropertyvalue', 'get-content', 'get-acl', 'get-filehash', 'get-location', 'get-psdrive',
+      'get-psprovider', 'resolve-path', 'test-path', 'split-path', 'join-path', 'convert-path', 'set-location', 'push-location', 'pop-location',
+      'get-process', 'get-service', 'get-hotfix', 'get-computerinfo', 'get-ciminstance', 'get-cimclass', 'get-wmiobject', 'get-counter', 'get-winevent',
+      'get-eventlog', 'get-date', 'get-timezone', 'get-culture', 'get-uiculture', 'get-host', 'get-uptime', 'get-random', 'new-timespan', 'get-executionpolicy',
+      'get-localuser', 'get-localgroup', 'get-localgroupmember',
+      'get-netipaddress', 'get-netipconfiguration', 'get-netadapter', 'get-netadapterstatistics', 'get-netroute', 'get-nettcpconnection', 'get-netudpendpoint',
+      'get-netneighbor', 'get-netfirewallrule', 'get-netfirewallprofile', 'get-netfirewallportfilter', 'get-netfirewalladdressfilter',
+      'get-netfirewallapplicationfilter', 'get-netconnectionprofile', 'get-netlbfoteam', 'get-dnsclient', 'get-dnsclientserveraddress', 'get-dnsclientcache',
+      'test-connection', 'test-netconnection', 'resolve-dnsname', 'test-wsman',
+      'get-volume', 'get-disk', 'get-partition', 'get-physicaldisk', 'get-storagepool', 'get-virtualdisk', 'get-storagejob', 'get-smbshare', 'get-smbshareaccess',
+      'get-smbsession', 'get-smbopenfile', 'get-smbconnection', 'get-smbserverconfiguration', 'get-bitlockervolume', 'get-tpm',
+      'get-scheduledtask', 'get-scheduledtaskinfo', 'get-windowsfeature', 'get-windowsoptionalfeature', 'get-module', 'get-command', 'get-member',
+      'get-variable', 'get-alias', 'get-history', 'get-appxpackage',
+      'get-mpcomputerstatus', 'get-mpthreatdetection', 'get-mpthreat', 'get-mppreference',
+      'get-vm', 'get-vmhost', 'get-vmswitch', 'get-vmnetworkadapter', 'get-vmharddiskdrive', 'get-vmsnapshot', 'get-vmreplication', 'get-vmprocessor',
+      'get-vmmemory', 'get-vmintegrationservice', 'get-vhd',
+      'get-cluster', 'get-clusternode', 'get-clustergroup', 'get-clusterresource', 'get-clustersharedvolume', 'get-clusternetwork',
+      'get-aduser', 'get-adcomputer', 'get-adgroup', 'get-adgroupmember', 'get-addomain', 'get-adforest', 'get-addomaincontroller', 'get-adorganizationalunit',
+      'get-adreplicationfailure', 'get-adreplicationpartnermetadata', 'get-adprincipalgroupmembership', 'get-adobject', 'get-addefaultdomainpasswordpolicy',
+      'get-dhcpserverv4scope', 'get-dhcpserverv4lease', 'get-dhcpserverv4reservation', 'get-dhcpserverv4scopestatistics', 'get-dnsserverzone',
+      'get-dnsserverresourcerecord', 'get-dnsserverforwarder', 'get-website', 'get-webapppoolstate', 'get-webbinding', 'get-iissite', 'get-iisapppool',
+      'get-printer', 'get-printjob', 'get-printerdriver', 'get-printerport',
+      'select-object', 'where-object', 'foreach-object', 'sort-object', 'group-object', 'measure-object', 'compare-object', 'get-unique', 'select-string',
+      'format-table', 'format-list', 'format-wide', 'format-custom', 'out-string', 'out-null', 'out-host', 'write-output', 'write-host',
+      'convertto-json', 'convertfrom-json', 'convertto-csv', 'convertfrom-csv', 'convertto-html', 'convertto-xml', 'measure-command', 'start-sleep'
+    )) { $cmdlets[$n] = $true }
+  # Programs that only read, and what their arguments may be: any, first (the first one must match), each (every one
+  # must match), deny (none may match). empty: may also run without arguments. sc.exe may name a server first.
+  $native = @{
+    'whoami' = @{ any = $true }; 'systeminfo' = @{ any = $true }; 'tasklist' = @{ any = $true }; 'netstat' = @{ any = $true }; 'ping' = @{ any = $true }
+    'tracert' = @{ any = $true }; 'pathping' = @{ any = $true }; 'nslookup' = @{ any = $true }; 'getmac' = @{ any = $true }; 'driverquery' = @{ any = $true }
+    'quser' = @{ any = $true }; 'qwinsta' = @{ any = $true }; 'hostname' = @{ each = '^$'; empty = $true }
+    'query' = @{ first = '^(user|session|process|termserver)$' }
+    'ipconfig' = @{ each = '^/(all|displaydns|allcompartments|\?)$'; empty = $true }
+    'arp' = @{ deny = '^[-/][ds]$' }
+    'route' = @{ first = '^print$' }
+    'sc.exe' = @{ first = '^(query|queryex|qc|qdescription|qfailure|qfailureflags|qsidtype|qprivs|qtriggerinfo|qpreferrednode|qmanagedaccount|qprotection|quserservice|getdisplayname|getkeyname|enumdepend|sdshow|showsid)$'; server = $true }
+    'reg' = @{ first = '^query$' }
+    'wevtutil' = @{ first = '^(el|enum-logs|gl|get-log|gp|get-publisher|ep|enum-publishers|qe|query-events|gli|get-log-info)$' }
+    'auditpol' = @{ first = '^/(get|list)$' }
+    'gpresult' = @{ deny = '^/[hxf]$' }
+    'w32tm' = @{ first = '^/(query|stripchart|monitor|tz|ntte|ntpte)$' }
+    'tzutil' = @{ first = '^/[gl]$' }
+    'manage-bde' = @{ first = '^-status$' }
+    'vssadmin' = @{ first = '^list$' }
+    'bcdedit' = @{ first = '^/enum$'; empty = $true }
+    'repadmin' = @{ first = '^/(showrepl|replsummary|showbackup|queue|showconn|showobjmeta|showutdvec|bridgeheads|istg|failcache|showsig|showtrust|latency|showattr)$' }
+    'dcdiag' = @{ deny = '^/(fix|f:.*|ferr:.*|x:.*|xsl:.*)$' }
+    'klist' = @{ first = '^(tickets|tgt|sessions|kcd_cache|query_bind)$'; empty = $true }
+    'icacls' = @{ deny = '^/(?!(t|c|l|q)$)' }
+  }
+  # Methods that only read or make a new value. ForEach and Where take only a script block, which is checked too.
+  $methods = @{}
+  foreach ($n in @(
+      'tostring', 'tolower', 'toupper', 'tolowerinvariant', 'toupperinvariant', 'trim', 'trimstart', 'trimend', 'split', 'substring', 'contains', 'startswith',
+      'endswith', 'indexof', 'lastindexof', 'indexofany', 'replace', 'padleft', 'padright', 'equals', 'compareto', 'gettype', 'gethashcode', 'tochararray',
+      'normalize', 'toshortdatestring', 'tolongdatestring', 'toshorttimestring', 'tolongtimestring', 'tolocaltime', 'touniversaltime', 'tofiletime', 'adddays',
+      'addhours', 'addminutes', 'addseconds', 'addmilliseconds', 'addmonths', 'addyears', 'getvalue', 'getvaluenames', 'getsubkeynames', 'getvaluekind',
+      'getenumerator', 'getstring', 'getbytes', 'getowner', 'getownersid', 'containskey', 'containsvalue', 'foreach', 'where'
+    )) { $methods[$n] = $true }
+  $static = @{
+    'System.Math' = '.'
+    'System.String' = '^(join|format|isnullorempty|isnullorwhitespace|concat|compare|equals)$'
+    'System.DateTime' = '^(parse|parseexact|tryparse|fromfiletime|fromfiletimeutc|daysinmonth|isleapyear|specifykind|compare)$'
+    'System.TimeSpan' = '^(fromdays|fromhours|fromminutes|fromseconds|frommilliseconds|parse)$'
+    'System.Convert' = '^(tobase64string|frombase64string|toint32|toint64|tostring|todouble|toboolean|todatetime)$'
+    'System.Text.RegularExpressions.Regex' = '^(match|matches|ismatch|escape|unescape|replace|split)$'
+    'System.IO.Path' = '^(getfilename|getfilenamewithoutextension|getdirectoryname|getextension|combine|getfullpath|ispathrooted|getpathroot)$'
+    'System.Net.Dns' = '^(gethostaddresses|gethostentry|gethostname)$'
+    'System.Environment' = '^(getenvironmentvariable|getenvironmentvariables|getlogicaldrives|getfolderpath)$'
+    'System.BitConverter' = '^(tostring|toint32|toint64)$'
+    'System.Int32' = '^(parse|tryparse)$'; 'System.Int64' = '^(parse|tryparse)$'; 'System.Double' = '^(parse|tryparse)$'
+    'System.Version' = '^(parse|tryparse)$'; 'System.Guid' = '^(parse|tryparse)$'; 'System.Net.IPAddress' = '^(parse|tryparse)$'
+    'System.Security.Principal.WindowsIdentity' = '^getcurrent$'
+    'System.TimeZoneInfo' = '^(findsystemtimezonebyid|getsystemtimezones|converttime|converttimefromutc|converttimetoutc)$'
+  }
+  # Types a value may be converted to. Others may open or change something when made from a value (a file writer from a path).
+  $types = @{}
+  foreach ($n in @(
+      'int', 'int32', 'int64', 'long', 'double', 'decimal', 'single', 'float', 'string', 'bool', 'boolean', 'char', 'byte', 'sbyte', 'int16', 'uint16', 'uint32',
+      'uint64', 'short', 'ushort', 'uint', 'ulong', 'bigint', 'numerics.biginteger', 'datetime', 'datetimeoffset', 'timespan', 'array', 'hashtable',
+      'collections.hashtable', 'ordered', 'pscustomobject', 'management.automation.pscustomobject', 'psobject', 'management.automation.psobject', 'object',
+      'version', 'guid', 'ipaddress', 'net.ipaddress', 'regex', 'text.regularexpressions.regex', 'uri', 'void', 'ref', 'management.automation.psreference'
+    )) { $types[$n] = $true }
+  $typeOk = {
+    param($tn)
+    $n = ([string]$tn.FullName).ToLowerInvariant() -replace '^system\.', ''
+    while ($n.EndsWith('[]')) { $n = $n.Substring(0, $n.Length - 2) }
+    return [bool]$types[$n]
+  }
+  # A variable a command may set: its own, without scope or drive ($env:, ${C:\file}, $function:), and none PowerShell uses itself.
+  $varOk = {
+    param($v)
+    if ($v -isnot [System.Management.Automation.Language.VariableExpressionAst]) { return $false }
+    if ($v.Splatted -or -not $v.VariablePath.IsUnqualified) { return $false }
+    $n = $v.VariablePath.UserPath.ToLowerInvariant()
+    if ($n -notmatch '^[a-z][a-z0-9_]*$' -or $n.StartsWith('ps')) { return $false }
+    return -not (@('executioncontext', 'host', 'input', 'args', 'this', 'true', 'false', 'null', 'ofs', 'home', 'pid', 'profile', 'error', 'matches',
+        'lastexitcode', 'myinvocation', 'nestedpromptlevel', 'shellid', 'stacktrace', 'event', 'eventargs', 'sender', 'sourceargs', 'sourceeventargs',
+        'consolefilename', 'maximumhistorycount', 'erroractionpreference', 'confirmpreference') -contains $n)
+  }
+
+  foreach ($sb in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.ScriptBlockAst] }, $true)) {
+    if ($sb.ScriptRequirements) { return 'uses #requires, which loads code' }
+    if ($sb.ParamBlock -or $sb.DynamicParamBlock) { return 'has a param block' }
+  }
+  foreach ($a in $ast.FindAll({ $true }, $true)) {
+    switch ($a.GetType().Name) {
+      'PipelineAst' {
+        if ($a.PSObject.Properties['Background'] -and $a.Background) { return 'starts a background job (&)' }
+        break
+      }
+      'ForEachStatementAst' {
+        if (-not (& $varOk $a.Variable)) { return "sets $($a.Variable.Extent.Text), which is not its own variable" }
+        break
+      }
+      'CommandParameterAst' {
+        # -OutVariable and the like set a variable by name, also one PowerShell uses itself.
+        $p = $a.ParameterName.ToLowerInvariant()
+        if ($p -match '^(ov|ev|wv|iv|pv)$' -or ($p.Length -ge 3 -and @(@('outvariable', 'errorvariable', 'warningvariable', 'informationvariable', 'pipelinevariable') | Where-Object { $_.StartsWith($p) }).Count)) { return "-$($a.ParameterName) sets a variable" }
+        break
+      }
+      { $_ -in @('ScriptBlockAst', 'NamedBlockAst', 'StatementBlockAst', 'PipelineChainAst', 'CommandExpressionAst', 'StringConstantExpressionAst',
+          'ExpandableStringExpressionAst', 'ConstantExpressionAst', 'VariableExpressionAst', 'TypeExpressionAst', 'TypeConstraintAst', 'ArrayLiteralAst',
+          'ArrayExpressionAst', 'SubExpressionAst', 'ParenExpressionAst', 'HashtableAst', 'ScriptBlockExpressionAst', 'IndexExpressionAst', 'IfStatementAst',
+          'ForStatementAst', 'WhileStatementAst', 'DoWhileStatementAst', 'DoUntilStatementAst', 'SwitchStatementAst', 'TryStatementAst',
+          'CatchClauseAst', 'TrapStatementAst', 'ThrowStatementAst', 'BreakStatementAst', 'ContinueStatementAst', 'ReturnStatementAst', 'ExitStatementAst',
+          'MergingRedirectionAst', 'TernaryExpressionAst', 'CommandParameterAst') } { break }
+      'MemberExpressionAst' {
+        if ($a.Static -and $a.Expression -isnot [System.Management.Automation.Language.TypeExpressionAst]) { return 'reads a static member of a value' }
+        break
+      }
+      'InvokeMemberExpressionAst' {
+        if ($a.Member -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) { return 'calls a method whose name is worked out when it runs' }
+        $m = $a.Member.Value.ToLowerInvariant()
+        if ($a.Static) {
+          if ($a.Expression -isnot [System.Management.Automation.Language.TypeExpressionAst]) { return "calls ::$($a.Member.Value)() on a value" }
+          $t = $a.Expression.TypeName.GetReflectionType()
+          $rule = $null
+          if ($t) { $rule = $static[$t.FullName] }
+          if (-not $rule -or $m -notmatch $rule) { return "calls [$($a.Expression.TypeName.FullName)]::$($a.Member.Value)()" }
+          break
+        }
+        if (-not $methods[$m]) { return "calls the method $($a.Member.Value)()" }
+        if ($m -eq 'foreach' -or $m -eq 'where') {
+          $i = 0
+          foreach ($x in @($a.Arguments)) {
+            if (($m -eq 'foreach' -or $i -eq 0) -and $x -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst]) { return ".$($a.Member.Value)() without a script block" }
+            $i++
+          }
+        }
+        break
+      }
+      'ConvertExpressionAst' {
+        if (-not (& $typeOk $a.Type.TypeName)) { return "converts to [$($a.Type.TypeName.FullName)]" }
+        break
+      }
+      'BinaryExpressionAst' {
+        if ([string]$a.Operator -eq 'As') {
+          if ($a.Right -isnot [System.Management.Automation.Language.TypeExpressionAst] -or -not (& $typeOk $a.Right.TypeName)) { return 'converts with -as to a type that is not plainly a value' }
+        }
+        break
+      }
+      'UnaryExpressionAst' {
+        if ([string]$a.TokenKind -match 'PlusPlus|MinusMinus' -and -not (& $varOk $a.Child)) { return 'changes a value that is not its own variable (++ or --)' }
+        break
+      }
+      'AssignmentStatementAst' {
+        $left = $a.Left
+        if ($left -is [System.Management.Automation.Language.ConvertExpressionAst]) { $left = $left.Child }
+        $targets = @($left)
+        if ($left -is [System.Management.Automation.Language.ArrayLiteralAst]) { $targets = @($left.Elements) }
+        foreach ($x in $targets) { if (-not (& $varOk $x)) { return "sets $($x.Extent.Text), which is not its own variable" } }
+        break
+      }
+      'FileRedirectionAst' {
+        if ($a.Location -is [System.Management.Automation.Language.VariableExpressionAst] -and $a.Location.VariablePath.UserPath -eq 'null') { break }
+        return 'writes output into a file'
+      }
+      'CommandAst' {
+        if ([string]$a.InvocationOperator -ne 'Unknown') { return 'runs something with & or a dot' }
+        $name = $a.GetCommandName()
+        if (-not $name) { return 'runs a command whose name is worked out when it runs' }
+        $n = $name.ToLowerInvariant()
+        if ($n -match '[\\/:]') { return "runs $name by its path" }
+        if ($alias[$n]) { $n = $alias[$n] }
+        foreach ($x in $a.CommandElements) {
+          if ($x -is [System.Management.Automation.Language.VariableExpressionAst] -and $x.Splatted) { return 'passes parameters with @ (splatting)' }
+        }
+        if ($cmdlets[$n]) {
+          if ($n -eq 'foreach-object') {
+            $els = @($a.CommandElements)
+            for ($i = 1; $i -lt $els.Count; $i++) {
+              $x = $els[$i]
+              if ($x -is [System.Management.Automation.Language.CommandParameterAst]) {
+                $p = $x.ParameterName.ToLowerInvariant()
+                if ($p -eq 'inputobject' -or $p -eq 'throttlelimit' -or $p -eq 'timeoutseconds') { if (-not $x.Argument) { $i++ }; continue }
+                if (@('process', 'begin', 'end', 'remainingscripts', 'parallel') -notcontains $p) { return "ForEach-Object -$($x.ParameterName)" }
+                if ($x.Argument -and $x.Argument -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst]) { return 'ForEach-Object without a script block' }
+                continue
+              }
+              if ($x -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst]) { return 'ForEach-Object without a script block (it would call a method by name)' }
+            }
+          }
+          break
+        }
+        $rule = $native[$n]
+        if (-not $rule -and $n.EndsWith('.exe') -and $n -ne 'sc.exe') { $rule = $native[$n.Substring(0, $n.Length - 4)] }
+        if (-not $rule) {
+          if ($n -eq 'sc') { return 'sc is Set-Content in Windows PowerShell; use sc.exe' }
+          return "$name is not on the list of commands that only read"
+        }
+        if ($rule.any) { break }
+        $words = @()
+        $els = @($a.CommandElements)
+        for ($i = 1; $i -lt $els.Count; $i++) {
+          $x = $els[$i]
+          if ($x -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $words += $x.Value }
+          elseif ($x -is [System.Management.Automation.Language.CommandParameterAst] -and -not $x.Argument) { $words += $x.Extent.Text }
+          else { return "${name}: an argument is worked out when it runs" }
+        }
+        if ($rule.server -and $words.Count -and $words[0] -match '^\\\\') { $words = @($words | Select-Object -Skip 1) }
+        if (-not $words.Count) {
+          if ($rule.empty -or $rule.deny) { break }
+          return "$name without arguments"
+        }
+        if ($rule.first -and $words[0] -notmatch $rule.first) { return "$name $($words[0]) changes something or is not known to only read" }
+        if ($rule.each) { foreach ($w in $words) { if ($w -notmatch $rule.each) { return "$name $w is not known to only read" } } }
+        if ($rule.deny) { foreach ($w in $words) { if ($w -match $rule.deny) { return "$name $w changes something" } } }
+        break
+      }
+      default { return "uses $($a.GetType().Name -replace 'Ast$', '') ($(($a.Extent.Text -split "`n")[0].Trim()))" }
+    }
+  }
+  return $null
+}
+
+# What runs on the server: the check once more with the server's own parser when the command must only read, then the
+# command, with its output as text. The command gets its arguments (the password of a new account) as values, never as text.
+$script:winRunner = {
+  param([string]$c, [string]$chk, $arg)
+  if ($chk) {
+    . ([scriptblock]::Create($chk))
+    $why = Test-HubReadOnly $c
+    if ($why) { return [pscustomobject]@{ refused = [string]$why } }
+  }
+  $global:LASTEXITCODE = 0
+  $failed = $false
+  $sb = [scriptblock]::Create($c)
+  $o = try { if ($null -ne $arg) { & $sb $arg 2>&1 } else { & $sb 2>&1 } } catch { $failed = $true; $_ }
+  $errCount = @($o | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }).Count
+  $code = 0
+  if ($failed) { $code = 1 } elseif ($LASTEXITCODE) { $code = [int]$LASTEXITCODE } elseif ($errCount) { $code = 1 }
+  [pscustomobject]@{ out = [string]($o | Out-String -Width 250); exit = $code }
+}
+
+function Invoke-Win($req) {
+  Import-Rdm
+  $s = Get-Entry $req.id
+  $t = Get-Target $s
+  # The entry's port is the remote desktop port; WinRM listens on 5985 (5986 with https).
+  $port = 5985
+  if ([string]$s.ConnectionType -match 'PowerShell' -and $t.port -gt 0) { $port = $t.port }
+  if ($req.port) { $port = [int]$req.port }
+  $timeout = 120
+  if ($req.timeout) { $timeout = [int]$req.timeout }
+  # A read-only account signs in with its password from iAgentHub; everything else with the entry's own account.
+  if ($req.roPass) {
+    $cred = New-Object System.Management.Automation.PSCredential(([string]$req.roDomain + '\' + [string]$req.roUser), (ConvertTo-SecureString ([string]$req.roPass) -AsPlainText -Force))
+  } else {
+    $cred = Get-Cred $s
+  }
+  $arg = $null
+  if ($req.secret) { $arg = ConvertTo-SecureString ([string]$req.secret) -AsPlainText -Force }
+  $chk = ''
+  if ($req.mustRead) { $chk = 'function Test-HubReadOnly {' + ${function:Test-HubReadOnly}.ToString() + '}' }
+  # No profile, and a session the server closes on its own a minute after iAgentHub stops waiting for it.
+  $idle = [Math]::Max(60, $timeout + 60) * 1000
+  $so = New-PSSessionOption -OpenTimeout 20000 -OperationTimeout 60000 -IdleTimeout $idle -NoMachineProfile
+  $ssl = @{}
+  if ($port -eq 5986) { $ssl.UseSSL = $true }
+  try {
+    $r = Invoke-Command -ComputerName $t.host -Port $port @ssl -Credential $cred -Authentication Negotiate -SessionOption $so -ScriptBlock $script:winRunner -ArgumentList ([string]$req.command), $chk, $arg -ErrorAction Stop
+  } catch {
+    # Windows words its messages in the system's language, so the kind of failure is told by its code.
+    $m = $_.Exception.Message
+    $fq = [string]$_.FullyQualifiedErrorId
+    $code = 0
+    try { $code = [int64]$_.Exception.ErrorCode } catch {}
+    if ($code -eq -2144108316 -or $code -eq -2144108387 -or $m -match 'TrustedHosts') {
+      return New-Fail ("Windows lets this computer sign in to $($t.host) with a password only by its name in the domain, over https (port 5986), or when it is in TrustedHosts on this computer. Use the server's DNS name in the entry, or add it once as administrator: Set-Item WSMan:\localhost\Client\TrustedHosts -Value '$($t.host)' -Concatenate") 'trusted-hosts'
+    }
+    if ($fq -match '^(AccessDenied|LogonFailure)' -or $code -eq 5 -or $code -eq 1326) { return New-Fail ("Could not sign in to $($t.host) over WinRM (access denied: the account is not allowed there, or its password is wrong). " + $m) 'auth' }
+    if ($fq -match '^(CannotConnect|ComputerNotFound)' -or $code -eq -2144108250 -or $code -eq -2144108526 -or $code -eq -2144108103 -or $code -eq 53) { return New-Fail ("Could not reach WinRM on $($t.host):$port. Is WinRM on and port $port open there? " + $m) 'unreachable' }
+    return New-Fail ("WinRM on $($t.host):$port did not run it: " + $m) 'command'
+  } finally {
+    $cred = $null
+    $arg = $null
+  }
+  $one = @($r) | Select-Object -Last 1
+  if ($one -and $one.refused) { return New-Fail ("Not run: the server's PowerShell does not read this as only reading (" + [string]$one.refused + ').') 'not-read' }
+  return @{ ok = $true; host = $t.host; port = $port; exitStatus = [int]$one.exit; output = [string]$one.out }
+}
+
 function Invoke-Request([string]$line) {
   try {
     $req = $line | ConvertFrom-Json
@@ -463,6 +837,8 @@ function Invoke-Request([string]$line) {
     return New-Fail 'Bad request.'
   }
   try {
+    # Checking a PowerShell command reads nothing from Remote Desktop Manager and connects nowhere.
+    if ([string]$req.action -eq 'pscheck') { return @{ ok = $true; reason = (Test-HubReadOnly ([string]$req.command)) } }
     # Signing in to a Devolutions Server or Hub is part of the probe, where a failure is shown with the module state.
     if ([string]$req.action -eq 'probe') {
       try { Use-Source $req } catch {
@@ -478,6 +854,7 @@ function Invoke-Request([string]$line) {
       'inspect' { return Invoke-Inspect }
       'ssh' { return Invoke-Ssh $req }
       'api' { return Invoke-Api $req }
+      'ps' { return Invoke-Win $req }
       'open' {
         if ($script:src) { return New-Fail 'Opening an entry works only with Remote Desktop Manager on this computer.' }
         Import-Rdm

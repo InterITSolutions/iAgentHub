@@ -351,10 +351,11 @@ const HUB_SYSTEM_PROMPT =
   'See which servers you may ask for: curl.exe -s http://127.0.0.1:47821/access/list -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN". ' +
   'Run a shell command over SSH: curl.exe -s -X POST http://127.0.0.1:47821/access/ssh -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN" -H "X-Entry: <server name>" --data-binary "<command>" ' +
   '(for a long script, save it to a file and send --data-binary "@<file>"). ' +
+  'On a Windows server (the list says Windows), send PowerShell to /access/ps the same way; it runs over WinRM. ' +
   'Call the Proxmox API of a web entry: curl.exe -s -X POST http://127.0.0.1:47821/access/api -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN" -H "X-Entry: <server name>" -H "X-Method: GET" -H "X-Path: /nodes" ' +
   '(paths are under /api2/json; a body is sent as JSON when it starts with {). Web entries also take SSH on port 22. ' +
   'The user approves each server in iAgentHub for a limited time. If the answer says it is waiting for approval, run the same request again. ' +
-  'Some servers run reading commands without asking (the list says which): plain reading commands such as cat, grep, journalctl, systemctl status, apt list or docker ps, and GET calls of the API, run at once; anything that could change something, or that iAgentHub can not tell is only reading, waits for the user’s approval. ' +
+  'Some servers run reading commands without asking (the list says which): plain reading commands such as cat, grep, journalctl, systemctl status, apt list or docker ps, on Windows Get-Service, Get-WinEvent or Get-CimInstance, and GET calls of the API, run at once; anything that could change something, or that iAgentHub can not tell is only reading, waits for the user’s approval. ' +
   'If the user says no, do not ask again. Never try to read passwords from Remote Desktop Manager yourself. ' +
   'When you write an email for the user (Gmail, or Outlook through Microsoft 365), do not add a signature or a name block at the end: iAgentHub adds the user’s own signature when the email is saved or sent. ' +
   'In Gmail, put formatted text in htmlBody and the same text without formatting in body. ' +
@@ -379,8 +380,9 @@ const CODEX_SERVER_PROMPT =
   'Use it only when the user asks you to do something on a server, and never connect anywhere on your own. ' +
   'See which servers you may ask for: curl.exe -s http://127.0.0.1:47821/access/list -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN". ' +
   'Run a shell command over SSH: curl.exe -s -X POST http://127.0.0.1:47821/access/ssh -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN" -H "X-Entry: <server name>" --data-binary "<command>". ' +
+  'On a Windows server (the list says Windows), send PowerShell to /access/ps the same way; it runs over WinRM. ' +
   'The user approves each server in iAgentHub for a limited time. If the answer says it is waiting for approval, run the same request again. ' +
-  'Some servers run reading commands without asking (the list says which): plain reading commands such as cat, grep, journalctl, systemctl status, apt list or docker ps, and GET calls of the API, run at once; anything that could change something, or that iAgentHub can not tell is only reading, waits for the user’s approval. ' +
+  'Some servers run reading commands without asking (the list says which): plain reading commands such as cat, grep, journalctl, systemctl status, apt list or docker ps, on Windows Get-Service, Get-WinEvent or Get-CimInstance, and GET calls of the API, run at once; anything that could change something, or that iAgentHub can not tell is only reading, waits for the user’s approval. ' +
   'If the user says no, do not ask again. Never read files of Remote Desktop Manager or of iAgentHub yourself, and never try to read passwords.';
 
 /** Added when the user allowed iMonitoring for this agent (Settings → iMonitoring). The details come from GET /imon. */

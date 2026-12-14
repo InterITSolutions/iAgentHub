@@ -43,6 +43,7 @@ Download the latest version from [Releases](../../releases):
 
 - Windows: `iAgentHub-Setup-<version>.exe` installs it; `iAgentHub-<version>-portable.exe` runs without installing. Running a newer Setup over an installed iAgentHub updates it in the same folder and keeps your settings, instances and conversations. If iAgentHub is open, the installer closes it first.
 - Mac: `iAgentHub-<version>-arm64.dmg` (Apple Silicon) or `-x64.dmg` (Intel).
+- Linux: `iAgentHub-<version>-x86_64.AppImage` (make it executable and run it) or `iAgentHub-<version>-amd64.deb`. New and not tried on Linux yet; Server access needs Remote Desktop Manager, so it is for Windows and Mac.
 
 The app is not signed with a paid certificate. On Windows, SmartScreen may ask you to confirm ("More info" → "Run anyway"). On a Mac, run `xattr -cr "/Applications/iAgentHub.app"` once after copying it.
 
@@ -98,8 +99,12 @@ How it stays safe:
 1. Settings → **Server access**. Install what is missing: Remote Desktop Manager, PowerShell 7, the Remote Desktop Manager module and the SSH module. Open Remote Desktop Manager once after installing it.
 2. Tick the servers Claude may ask for. Ticked servers are listed; find others by searching by name, address or folder, or open a folder. Under **Servers that are not on the list**, choose which agents may ask for an unticked server by its exact name or address: iAgentHub then asks you whether to allow it and can add it to their list. Agents never see the names of servers that are not on their list.
 3. Under **Who may use servers**, choose Claude Code, Codex or both. Claude Code only is the default. The choice applies to instances started after it.
-4. Next to each ticked server, choose what runs without asking: **Ask** (nothing, the default), **Read** (only commands iAgentHub can tell just read, such as cat, grep, journalctl, systemctl status, apt list or docker ps, and GET calls of the Proxmox API) or **Read & write** (everything). With Read, anything that could change something, or that iAgentHub can not tell is only reading, still asks you, and the window says why.
-5. When an instance needs a server, a window asks you. Allow it for one command or for a set time, or say no. A set time also covers the other commands that instance is already waiting to run on that server. **Later** puts it aside: **Approval waiting** stays at the top of the window until you answer, and the instance keeps waiting.
+4. Next to each ticked server, choose what runs without asking: **Ask** (nothing, the default), **Read** (only commands iAgentHub can tell just read, such as cat, grep, journalctl, systemctl status, apt list or docker ps, on Windows Get-Service, Get-WinEvent or Get-CimInstance, and GET calls of the Proxmox API) or **Read & write** (everything). With Read, anything that could change something, or that iAgentHub can not tell is only reading, still asks you, and the window says why.
+   - **Read-only account** next to the server makes a user on it without a password and without sudo, with a key made on this computer. The account in Remote Desktop Manager has to be root or may use sudo; iAgentHub gives sudo its password itself. iAgentHub first checks the server and shows every command it will run; nothing is restarted. From then on, every reading command on that server runs as that user without asking, whatever the server is set to, so the server itself refuses a change; changes still ask. On Proxmox VE the user also gets the PVEAuditor role and an API token for web API reads. Choose one user name for every server or one per server. The key stays on this computer; another computer adds its own key to the same user.
+   - On a Windows server the read-only account is a local user that is not an administrator, allowed to sign in over WinRM and to read event logs and performance counters. Its password is made and kept only on this computer, so another computer uses another name.
+5. Windows servers (remote desktop or PowerShell entries in Remote Desktop Manager) take PowerShell instead of a shell command. It runs over WinRM (port 5985), with Kerberos in a domain. A server addressed by its IP address, or outside a domain, has to be in TrustedHosts on this computer, or use https (port 5986); iAgentHub says so when that is the problem.
+6. **Times approved for changes**: for updates at night, approve a time ahead (for example tonight from 02:00 for 2 hours) for the servers you pick and for one scheduled task, or for any instance of Claude or Codex. In that time, its changes run without asking; before and after it, they ask as always. Take a time back at any moment.
+7. When an instance needs a server, a window asks you. Allow it for one command or for a set time, or say no. A set time also covers the other commands that instance is already waiting to run on that server. **Later** puts it aside: **Approval waiting** stays at the top of the window until you answer, and the instance keeps waiting.
 
 How it stays safe:
 
@@ -107,6 +112,9 @@ How it stays safe:
 - Each server's key (SSH) or certificate (Proxmox) is remembered the first time. If it changes later, the connection stops before any password is sent.
 - The window shows the whole command. One too long to show is refused.
 - Read works the other way round from a block list: a command runs without asking only when every part of it is a known reading program with options that only read. Redirects into files, command substitution, variables in front of a command, other programs and options that write always ask.
+- With a read-only account, a reading command runs as a user that can not change the system, so a misjudged command is refused by the server itself. The account's key (on Windows its password) is sealed with the system key store and never synced; a command that needs root or an administrator asks you for the full account.
+- On Windows, a PowerShell command that runs without asking is read by PowerShell's own parser, here and once more on the server just before it runs, so both read it the same way.
+- A time approved ahead is for the servers and the task you picked only, ends on its own, and is kept on this computer like every approval.
 - Approvals end when their time is up or when the instance closes. You can end them at any time.
 - Claude Code is stopped from reading Remote Desktop Manager passwords itself. Codex has no hooks, so iAgentHub can not stop it the same way; it is told not to, and every server still needs your approval.
 

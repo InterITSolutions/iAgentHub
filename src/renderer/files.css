@@ -89,13 +89,27 @@
 .access-group { border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--ink-2); overflow: hidden; }
 .access-group-head { display: flex; align-items: center; gap: 9px; padding: 8px 12px; font-size: 12px; font-weight: 600; color: var(--text-2); background: var(--ink-1); border-bottom: 1px solid var(--line); cursor: pointer; }
 .access-count { margin-left: auto; font-weight: 400; color: var(--text-3); }
-.access-entry { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto auto; align-items: center; gap: 10px; padding: 6px 12px; font-size: 12.5px; cursor: pointer; }
+.access-entry { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto auto auto; align-items: center; gap: 10px; padding: 6px 12px; font-size: 12.5px; cursor: pointer; }
 .access-entry + .access-entry { border-top: 1px solid var(--line); }
 .access-entry .btn { opacity: 0; }
 .access-entry:hover .btn, .access-entry .btn:focus-visible { opacity: 1; }
 .access-entry.on .access-name { color: var(--text); }
 .access-mode .mode-read.on { background: rgba(80, 180, 120, 0.22); color: #9fe0b8; }
 .access-mode .mode-write.on { background: rgba(230, 120, 80, 0.24); color: #ffb79a; }
+.ro-chip { font: inherit; font-size: 11.5px; padding: 2px 8px; border-radius: 999px; border: 1px dashed var(--line); background: transparent; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.ro-chip:hover:not(:disabled) { color: var(--text); border-color: var(--muted); }
+.ro-chip.on { border-style: solid; border-color: rgba(80, 180, 120, 0.5); background: rgba(80, 180, 120, 0.14); color: #9fe0b8; }
+.ro-chip.warn { border-style: solid; border-color: rgba(230, 170, 60, 0.45); color: #f0cf8a; }
+.ro-dialog .ap-body { max-height: calc(100vh - 230px); overflow: auto; }
+.ro-dialog .ap-cmd { max-height: min(240px, 28vh); }
+.ro-dialog .ro-name { display: flex; align-items: center; gap: 10px; margin: 4px 0 10px; font-size: 12.5px; }
+.ro-dialog .ro-name input { flex: 1; max-width: 260px; font-family: var(--mono, monospace); }
+.time-grant .ap-body { max-height: calc(100vh - 230px); overflow: auto; }
+.time-grant .tg-row { display: flex; flex-wrap: wrap; gap: 14px; margin: 6px 0 12px; }
+.time-grant .tg-row label, .time-grant .tg-who { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-3); }
+.time-grant .tg-who { margin-bottom: 10px; }
+.time-grant .tg-who select { max-width: 100%; }
+.time-grant .tg-servers { display: flex; flex-direction: column; gap: 2px; max-height: min(260px, 30vh); overflow: auto; }
 .ap-notread { margin: 0 0 10px; padding: 8px 10px; border-radius: 6px; background: rgba(230, 170, 60, 0.12); color: #f0cf8a; font-size: 12.5px; }
 .access-name { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .access-host { color: var(--text-3); font-size: 11.5px; white-space: nowrap; }

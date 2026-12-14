@@ -1,6 +1,33 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.35',
+    date: '14 Dec 2026',
+    items: [
+      "Server access: Windows servers. A remote desktop or PowerShell entry in Remote Desktop Manager is now a Windows server: agents send PowerShell to it, which runs over WinRM with the entry's account (the password stays in Remote Desktop Manager). WMI is read through it too (Get-CimInstance)",
+      "Read on Windows: a PowerShell command runs without asking only when every part of it only reads (Get-Service, Get-WinEvent, Get-CimInstance, ipconfig and many more), checked with PowerShell's own parser on this computer and once more by the server's PowerShell just before it runs. Methods that change things, redirects into files, & and dot-sourcing, functions and conversions to other types always ask",
+      "Read-only account on Windows: a local user that is not an administrator, in Remote Management Users, Event Log Readers and Performance Monitor Users, with a password made and sealed on this computer. iAgentHub checks the server first, shows the PowerShell it will run, then signs in as the new user to check it is not an administrator. Nothing is restarted (not tried on a real Windows server yet)",
+      "Reading always runs as the read-only account: on a server with one, every command that only reads runs as that account without asking, whatever the server is set to (also Ask and Read & write) and also inside an approval. Changes still ask",
+      "Times approved ahead for changes: for updates at night, approve a time during the day (for example tonight 02:00 for 2 hours) on the servers you pick, for one scheduled task or any instance of an agent. In it, changes run without asking; before and after it, they ask as always. A time does not repeat, is kept on this computer, and can be taken back",
+      "Read-only account on Linux: an account in Remote Desktop Manager that is not root but may use sudo with its password now works. iAgentHub gives sudo that password itself, as the first line of the script's input, so it is never in the command, the process list or the log; before, only root or sudo without a password worked",
+      "Linux: an AppImage and a .deb are built with each release (not tried on Linux yet)",
+      "Everything of 1.6.34 below, which was not released on its own",
+    ],
+  },
+  {
+    version: '1.6.34',
+    date: '14 Dec 2026',
+    items: [
+      "Server access: a read-only account per server. Next to a ticked server, Read-only account makes a user without a password and without sudo (in the groups that read logs), with a key made on this computer. With Read, reading commands then run as that user, so the server itself refuses a change even if a command was misjudged",
+      "Before anything changes, iAgentHub checks the server (reading only) and shows every command it will run. Nothing is restarted. Afterwards it signs in with the new key to check the user is not root, and takes the key away again if it is",
+      "The key is sealed on this computer and never synced. Another computer makes its own key for the same user, and removing takes only this computer's key away; the user goes when no key is left. A user that iAgentHub did not make is never changed",
+      "Choose the user name: one for every server, or a different one per server",
+      "Proxmox VE also gets a Proxmox user with the PVEAuditor role and an API token per computer, so web API reads use the token. VMware ESXi gets a user with the ReadOnly role (not tried on a real ESXi yet)",
+      "A reading command that needs root: the agent can ask for the full account, and you approve it as any other change. A server on Read without such an account is marked in the list",
+      "Server access: on an SSH server with another port than 22, its key is now remembered and checked too (before, it was not kept, so a different machine at that address was not noticed), and a changed key says so instead of only \"could not connect\"",
+    ],
+  },
+  {
     version: '1.6.33',
     date: '14 Dec 2026',
     items: [

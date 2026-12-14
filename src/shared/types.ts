@@ -558,7 +558,8 @@ export interface AccessRequest {
   entryId: string;
   entryName: string;
   host: string;
-  kind: 'ssh' | 'api';
+  /** ps: a PowerShell command on a Windows server, over WinRM. */
+  kind: 'ssh' | 'api' | 'ps';
   detail: string;
   at: number;
   /** The agent of the instance that asks (iAgentHub's own record, not what the request says). */
@@ -631,6 +632,12 @@ export interface AccessState {
   agents: Record<string, AgentKind[]>;
   /** For each allowed server: what runs without asking. */
   modes: Record<string, AccessMode>;
+  /** Read-only accounts iAgentHub made on servers, by server; the key is on this computer only. */
+  ro: Record<string, AccessRoAccount>;
+  /** Times the user approved ahead for changes, e.g. tonight 02:00 to 04:00 for updates. */
+  timeGrants: AccessTimeGrant[];
+  /** The name a new read-only account gets unless another is entered. */
+  roUser: string;
   grants: AccessGrant[];
   pending: AccessRequest[];
   log: AccessLogItem[];
@@ -644,6 +651,44 @@ export type AccessChoice = 'deny' | 'once' | '30m' | '2h' | '8h';
  * and GET calls of the web API; anything else is asked as always. write: everything.
  */
 export type AccessMode = 'ask' | 'read' | 'write';
+
+/**
+ * A read-only account on a server: a user without sudo, signed in with a key kept only on this computer; on Windows a
+ * local user that is not an administrator, with a password kept only on this computer.
+ */
+export type AccessRoAccount = { user: string; system: 'linux' | 'esxi' | 'windows'; fp: string; at: number; api: boolean };
+
+/**
+ * A time the user approved ahead: in it, changes on these servers run without asking, for the instances of one
+ * scheduled task (or, without one, any instance of the agent). Reading still runs as the read-only account.
+ */
+export interface AccessTimeGrant {
+  id: string;
+  entryIds: string[];
+  start: number;
+  end: number;
+  agent: AgentKind;
+  scheduleId?: string;
+  scheduleName?: string;
+  at: number;
+}
+
+/** What iAgentHub will run on a server to make or remove a read-only account, shown before it runs. */
+export type AccessRoPlan = {
+  entryId: string;
+  entryName: string;
+  action: 'create' | 'remove';
+  user: string;
+  system: 'linux' | 'esxi' | 'windows';
+  /** Windows: its name and version, as the server says. */
+  version?: string;
+  pve: boolean;
+  /** Signs in as root; otherwise the scripts use sudo -n, which must work without a password. */
+  root: boolean;
+  steps: { title: string; script: string }[];
+  /** Set when this kind of server has not been tried for real. */
+  untested?: string;
+};
 
 /** Microsoft 365 as Claude Code has it from the Claude account (claude.ai connectors). */
 export interface MicrosoftState {
@@ -1029,11 +1074,18 @@ export interface HubApi {
   /** Which agents may ask for this server: Claude, Codex or both. */
   accessSetAgents(id: string, agents: AgentKind[]): Promise<AccessState>;
   accessSetMode(id: string, mode: AccessMode): Promise<AccessState>;
+  /** Checks the server (reading only) and returns what would run; nothing changes yet. */
+  accessRoPlan(id: string, action: 'create' | 'remove', user?: string): Promise<AccessRoPlan>;
+  /** Runs the plan last shown for this server. */
+  accessRoApply(id: string, defaultName: boolean): Promise<AccessState>;
   accessDecide(requestId: string, choice: AccessChoice, keep?: boolean): Promise<AccessState>;
   accessSetAskUnlisted(agents: AgentKind[]): Promise<AccessState>;
   accessSetSource(s: { kind: AccessSource['kind']; url?: string; key?: string; secret?: string }): Promise<AccessState>;
   accessInspectSource(): Promise<{ ok: boolean; error?: string; count?: number; listFields?: string[]; entryFields?: string[]; secretFields?: string[]; found?: { host: boolean; user: boolean } }>;
   accessRevoke(grantId: string | 'all'): Promise<AccessState>;
+  /** Approves a time ahead for changes on some servers; date YYYY-MM-DD and time HH:MM are local. */
+  accessAddTimeGrant(g: { entryIds: string[]; date: string; time: string; minutes: number; agent: AgentKind; scheduleId?: string }): Promise<AccessState>;
+  accessRemoveTimeGrant(id: string): Promise<AccessState>;
   accessForgetPin(key: string): Promise<AccessState>;
   accessInstall(part: 'pwsh' | 'module' | 'poshSsh' | 'rdm'): Promise<AccessState>;
   accessOpenInRdm(entryId: string): Promise<void>;

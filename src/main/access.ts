@@ -5,11 +5,38 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AccessChoice, AccessEntry, AccessMode, AccessSource, AccessGrant, AccessLogItem, AccessPin, AccessRequest, AccessState, AgentKind } from '../shared/types';
+import type { AccessChoice, AccessEntry, AccessMode, AccessSource, AccessGrant, AccessLogItem, AccessPin, AccessRequest, AccessRoAccount, AccessRoPlan, AccessState, AccessTimeGrant, AgentKind } from '../shared/types';
 import { AGENT_KINDS, AGENT_NAME, knownAgents } from '../shared/agents';
 import { isMailSend } from './google';
 import { isNetworkPath } from './media';
 import { apiReadOnlyReason, readOnlyReason } from './readonly';
+import {
+  RO_DEFAULT_USER,
+  RO_ERROR,
+  RO_OK,
+  RO_PROBE,
+  RO_VERIFY,
+  WIN_PROBE,
+  WIN_VERIFY,
+  cleanRoUser,
+  cleanWinUser,
+  esxiCreateScript,
+  esxiRemoveScript,
+  linuxCreateScript,
+  linuxRemoveScript,
+  makeRoKey,
+  makeWinPassword,
+  parseProbe,
+  parseWinProbe,
+  parsePveToken,
+  pveTokenRemoveScript,
+  pveTokenScript,
+  verifyOk,
+  winCreateScript,
+  winRemoveScript,
+  winVerifyOk,
+  type RoKey,
+} from './rokey';
 import HELPER from './rdm-helper.ps1';
 
 const isWin = process.platform === 'win32';
@@ -36,7 +63,39 @@ type Saved = {
    * computer. The application secret is sealed with the system key store. Missing: Remote Desktop Manager, as always.
    */
   source?: { kind: 'dvls' | 'hub'; url: string; key: string; secret: string };
+  /**
+   * Read-only accounts iAgentHub made, by server. The private key and the Proxmox token secret are sealed with the
+   * system key store and this file is never synced, so they stay on this computer; another computer makes its own key
+   * for the same account.
+   */
+  ro?: Record<string, SavedRo>;
+  /** The name a new read-only account gets unless another is entered. */
+  roUser?: string;
+  /** A random name for this computer's key and token on servers (no computer or user name goes there). */
+  roTag?: string;
+  /** Times the user approved ahead for changes (night updates). Kept on this computer only, like every approval. */
+  timeGrants?: AccessTimeGrant[];
 };
+
+/** The longest time that can be approved ahead, and how far ahead. */
+const TIME_GRANT_MAX_MIN = 8 * 60;
+const TIME_GRANT_AHEAD_MS = 14 * 24 * 3600_000;
+
+const hhmm = (t: number) => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+const dayAt = (t: number) => new Date(t).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+/** key: the sealed private key, or on Windows the sealed password. Windows also keeps the computer name and the user's id. */
+type SavedRo = { user: string; system: 'linux' | 'esxi' | 'windows'; key: string; body: string; fp: string; token?: { id: string; secret: string }; domain?: string; sid?: string; at: number };
+type RoDraft = AccessRoPlan & { key?: RoKey; secret?: string; computer?: string; tokenName: string; at: number };
+type RoAs = { roUser: string; roKey: string } | { roUser: string; roPass: string; roDomain: string } | { token: string };
+type Kind = 'ssh' | 'api' | 'ps';
+
+/** A Windows server: PowerShell over WinRM instead of SSH. Remote Desktop Manager keeps them as remote desktop or PowerShell entries. */
+export function isWinEntry(e: { type: string }): boolean {
+  return /^RDP|PowerShell|WinRM/i.test(String(e.type ?? ''));
+}
+/** How long a shown plan can still be run. */
+const RO_DRAFT_MS = 15 * 60_000;
 
 /** The address of a Devolutions Server or Hub: https (http only on this computer), without user, query or anchor. */
 export function cleanSourceUrl(raw: unknown): string {
@@ -59,6 +118,23 @@ const byName = new Intl.Collator(undefined, { numeric: true }).compare;
 
 type Found = { entry: AccessEntry; unlisted: boolean };
 type HelperResult = { ok: boolean; error?: string; code?: string; [k: string]: unknown };
+
+/**
+ * Tests only (a test list of servers, never in a packaged app): answers in place of the helper, so a test runs nothing
+ * on a server. It says which account a command would have run as.
+ */
+function fakeAnswer(input: Record<string, unknown>): HelperResult {
+  const cmd = String(input.command ?? '');
+  const arg = (n: string) => cmd.match(new RegExp(`^${n}='([^']*)'`, 'm'))?.[1] ?? '';
+  let output = `test output for ${String(input.command ?? input.path ?? '')}${input.roUser ? ` as ${String(input.roUser)}` : input.token ? ' with the read-only token' : ''}`;
+  if (cmd === RO_PROBE) output = process.env.IAGENTHUB_TEST_RO_PROBE ?? 'Linux\n0\n/usr/sbin/pveum';
+  else if (cmd === RO_VERIFY) output = process.env.IAGENTHUB_TEST_RO_VERIFY ?? `${String(input.roUser)}\n1001`;
+  else if (cmd === WIN_PROBE) output = process.env.IAGENTHUB_TEST_WIN_PROBE ?? 'WINDOWS\nTESTSRV\n3\nTrue\nMicrosoft Windows Server 2022 Standard\nTrue';
+  else if (cmd === WIN_VERIFY) output = process.env.IAGENTHUB_TEST_WIN_VERIFY ?? `${String(input.roDomain)}\\${String(input.roUser)}\nS-1-5-21-1-2-3-1001\nFalse`;
+  else if (cmd.includes('pveum user token add')) output = JSON.stringify({ 'full-tokenid': `${arg('U')}!${arg('T')}`, value: crypto.randomUUID() });
+  else if (cmd.includes(RO_OK)) output = process.env.IAGENTHUB_TEST_RO_FAIL && (cmd.includes('useradd') || cmd.includes('New-LocalUser')) ? `${RO_ERROR}: ${process.env.IAGENTHUB_TEST_RO_FAIL}` : RO_OK;
+  return { ok: true, output, exitStatus: 0, status: 200 };
+}
 
 /** Finds PowerShell 7. The Devolutions module needs it. */
 export function findPwsh(): string | null {
@@ -146,6 +222,63 @@ export class AccessManager extends EventEmitter {
   defaultAgents: () => AgentKind[] = () => ['claude'];
   /** The agent of an instance, to end its approvals when a server is no longer for that agent. */
   agentOf: (hubId: string) => AgentKind | undefined = () => undefined;
+  /** The scheduled task that started an instance, if one did. */
+  scheduleOf: (hubId: string) => string | undefined = () => undefined;
+  /** A scheduled task's name, for the log. */
+  scheduleName: (id: string) => string | undefined = () => undefined;
+
+  // ---------- times approved ahead (night updates) ----------
+
+  /**
+   * Approves a time ahead for changes: from date and time (local), for minutes, on these ticked servers, for one
+   * scheduled task's instances or, without a task, for any instance of the agent.
+   */
+  addTimeGrant(g: { entryIds: string[]; date: string; time: string; minutes: number; agent: AgentKind; scheduleId?: string }): AccessState {
+    const allowed = new Set(this.saved.allowed ?? []);
+    const ids = [...new Set((g.entryIds ?? []).map(String))].filter((id) => allowed.has(id));
+    if (!ids.length) throw new Error('Pick at least one ticked server.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(g.date)) || !/^\d{1,2}:\d{2}$/.test(String(g.time))) throw new Error('Pick the day and the time.');
+    const [h, m] = String(g.time).split(':').map(Number);
+    const start = new Date(`${g.date}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00`).getTime();
+    const minutes = Math.round(Number(g.minutes));
+    if (!Number.isFinite(start)) throw new Error('Pick the day and the time.');
+    if (!(minutes >= 15 && minutes <= TIME_GRANT_MAX_MIN)) throw new Error('Choose between 15 minutes and 8 hours.');
+    const end = start + minutes * 60_000;
+    if (end <= Date.now()) throw new Error('That time is already over.');
+    if (start > Date.now() + TIME_GRANT_AHEAD_MS) throw new Error('Approve at most two weeks ahead.');
+    const agent: AgentKind = g.agent === 'codex' ? 'codex' : 'claude';
+    for (const id of ids) if (!this.agentsFor(id).includes(agent)) throw new Error(`${this.entries?.find((e) => e.id === id)?.name ?? id} is not for ${AGENT_NAME[agent]}.`);
+    const scheduleId = g.scheduleId ? String(g.scheduleId) : undefined;
+    const scheduleName = scheduleId ? this.scheduleName(scheduleId) : undefined;
+    if (scheduleId && !scheduleName) throw new Error('That scheduled task no longer exists.');
+    const t: AccessTimeGrant = { id: crypto.randomUUID(), entryIds: ids, start, end, agent, ...(scheduleId ? { scheduleId, scheduleName } : {}), at: Date.now() };
+    (this.saved.timeGrants ??= []).push(t);
+    this.save();
+    const names = ids.map((id) => this.entries?.find((e) => e.id === id)?.name ?? id).join(', ');
+    this.addLog({ instance: 'You', entryName: names, kind: 'access', detail: `Changes approved ${dayAt(start)} to ${hhmm(end)} for ${scheduleName ? `the scheduled task ${scheduleName}` : `any ${AGENT_NAME[agent]} instance`}`, result: 'approved' });
+    this.changed();
+    return this.state();
+  }
+
+  removeTimeGrant(id: string): AccessState {
+    const t = (this.saved.timeGrants ?? []).find((x) => x.id === id);
+    if (t) {
+      this.saved.timeGrants = this.saved.timeGrants!.filter((x) => x.id !== id);
+      this.save();
+      const names = t.entryIds.map((x) => this.entries?.find((e) => e.id === x)?.name ?? x).join(', ');
+      this.addLog({ instance: 'You', entryName: names, kind: 'access', detail: `Approved time ${dayAt(t.start)} to ${hhmm(t.end)} taken back`, result: 'revoked' });
+    }
+    this.changed();
+    return this.state();
+  }
+
+  /** The approved time this instance is in now for this server, if any. */
+  private timeGrantFor(hubId: string, entryId: string, agent: AgentKind): AccessTimeGrant | undefined {
+    const now = Date.now();
+    return (this.saved.timeGrants ?? []).find(
+      (t) => t.start <= now && now < t.end && t.entryIds.includes(entryId) && t.agent === agent && (!t.scheduleId || this.scheduleOf(hubId) === t.scheduleId),
+    );
+  }
 
   /** The agents that may ask for this server. */
   agentsFor(id: string): AgentKind[] {
@@ -253,6 +386,11 @@ export class AccessManager extends EventEmitter {
       allowed: this.saved.allowed ?? [],
       agents: Object.fromEntries((this.saved.allowed ?? []).map((id) => [id, this.agentsFor(id)])),
       modes: Object.fromEntries((this.saved.allowed ?? []).map((id) => [id, this.modeOf(id)])),
+      ro: Object.fromEntries(
+        Object.entries(this.saved.ro ?? {}).map(([id, r]): [string, AccessRoAccount] => [id, { user: r.user, system: r.system, fp: r.fp, at: r.at, api: !!r.token }]),
+      ),
+      roUser: this.saved.roUser ?? RO_DEFAULT_USER,
+      timeGrants: (this.saved.timeGrants ?? []).filter((t) => t.end > Date.now()),
       grants: this.grants,
       pending: this.pending.map(({ waiters: _w, match: _m, ...r }) => r),
       log: this.log.slice(0, 200),
@@ -290,6 +428,12 @@ export class AccessManager extends EventEmitter {
     const before = this.grants.length;
     this.grants = this.grants.filter((g) => g.until === 0 || g.until > now);
     for (const [k, t] of this.denied) if (t < now) this.denied.delete(k);
+    const tg = this.saved.timeGrants ?? [];
+    if (tg.some((t) => t.end <= now)) {
+      this.saved.timeGrants = tg.filter((t) => t.end > now);
+      this.save();
+      if (this.grants.length === before) this.emit('changed', { ...this.state() });
+    }
     if (this.grants.length !== before) this.emit('changed', { ...this.state() });
   }
 
@@ -498,17 +642,32 @@ export class AccessManager extends EventEmitter {
       return { status: 200, text: ask ? `No server is on your list yet.${ask}` : `The user has not allowed any server for ${AGENT_NAME[agent]} yet. They can do it in iAgentHub → Settings → Server access.` };
     const lines = list.map((e) => {
       const g = this.activeGrant(hubId, e.id);
-      const kind = e.type === 'WebBrowser' ? `web ${e.host}:${e.port || 443} (API and SSH on port 22)` : `SSH ${e.host}${e.port ? ':' + e.port : ''}`;
+      const kind =
+        e.type === 'WebBrowser'
+          ? `web ${e.host}:${e.port || 443} (API and SSH on port 22)`
+          : isWinEntry(e)
+            ? `Windows ${e.host} (PowerShell over WinRM: /access/ps)`
+            : `SSH ${e.host}${e.port ? ':' + e.port : ''}`;
       const mode = this.modeOf(e.id);
-      const state = g
-        ? g.until === 0
-          ? 'approved for one command'
-          : `approved, ${remaining(g.until)} left`
-        : mode === 'write'
-          ? 'runs every command without asking'
-          : mode === 'read'
-            ? 'reading commands run without asking; anything else needs approval'
-            : 'needs approval';
+      const ro = this.saved.ro?.[e.id];
+      const roText = ro
+        ? `reading commands run without asking as the read-only user ${ro.user} (${ro.system === 'windows' ? 'not an administrator' : 'no root'}${ro.token ? '; the web API with a read-only token' : ''})`
+        : '';
+      const roFull = ro ? `. If a reading command needs ${ro.system === 'windows' ? 'an administrator' : 'root'}, send the header X-Account: full and the user approves it` : '';
+      let state =
+        mode === 'write'
+          ? `runs every command without asking${ro ? `; ${roText}` : ''}`
+          : ro
+            ? `${roText}; anything else needs approval${roFull}`
+            : mode === 'read'
+              ? 'reading commands run without asking; anything else needs approval'
+              : 'needs approval';
+      if (g) state += g.until === 0 ? '; approved for one command' : `; approved, ${remaining(g.until)} left`;
+      const now = Date.now();
+      for (const t of (this.saved.timeGrants ?? []).filter((x) => x.end > now && x.entryIds.includes(e.id) && x.agent === agent)) {
+        const who = t.scheduleId ? (this.scheduleOf(hubId) === t.scheduleId ? 'for this scheduled task' : `for the scheduled task ${t.scheduleName ?? ''} only`) : 'for any instance';
+        state += t.start <= now ? `; changes run without asking until ${hhmm(t.end)} (${who})` : `; changes approved ahead for ${dayAt(t.start)} to ${hhmm(t.end)} (${who})`;
+      }
       return `- ${e.name} | ${kind} | ${state}`;
     });
     return { status: 200, text: `Servers you may ask for (the user approves each one):\n${lines.join('\n')}\n${ask}` };
@@ -545,13 +704,13 @@ export class AccessManager extends EventEmitter {
     });
   }
 
-  /** One SSH command or one Proxmox API call, after the checks and, if needed, the user's approval. */
+  /** One SSH command, one Proxmox API call or one PowerShell command on Windows, after the checks and, if needed, the user's approval. */
   async run(
     hubId: string,
     instance: string,
-    kind: 'ssh' | 'api',
+    kind: Kind,
     ref: string,
-    opts: { command?: string; method?: string; path?: string; body?: string; timeout?: number },
+    opts: { command?: string; method?: string; path?: string; body?: string; timeout?: number; full?: boolean },
     agent: AgentKind = 'claude',
   ): Promise<AccessReply> {
     if (!this.entries) await this.load();
@@ -563,8 +722,9 @@ export class AccessManager extends EventEmitter {
       return { status: 403, text: found.error };
     }
     const e = found.entry;
-    const detail = kind === 'ssh' ? String(opts.command ?? '') : `${(opts.method ?? 'GET').toUpperCase()} ${opts.path ?? ''}${opts.body ? ' ' + opts.body : ''}`;
-    if (kind === 'ssh' && !detail.trim()) return { status: 400, text: 'Send the command as the request body.' };
+    const detail = kind !== 'api' ? String(opts.command ?? '') : `${(opts.method ?? 'GET').toUpperCase()} ${opts.path ?? ''}${opts.body ? ' ' + opts.body : ''}`;
+    if (kind !== 'api' && !detail.trim()) return { status: 400, text: 'Send the command as the request body.' };
+    if (kind === 'ps' && !isWinEntry(e)) return { status: 400, text: `${e.name} is not a Windows server. Use /access/ssh${e.type === 'WebBrowser' ? ' or /access/api' : ''}.` };
     if (kind === 'api' && !opts.path) return { status: 400, text: 'Add the header X-Path, for example /nodes.' };
     if (detail.length > MAX_DETAIL) {
       this.addLog({ instance, entryName: e.name, kind, detail, result: 'blocked', note: 'too long to show' });
@@ -572,13 +732,47 @@ export class AccessManager extends EventEmitter {
       return { status: 413, text: `This is ${detail.length} characters long. The user approves what they can read, so at most ${MAX_DETAIL} are allowed. Split it into smaller steps.` };
     }
 
-    const deniedUntil = this.denied.get(`${hubId}|${e.id}`);
-    if (deniedUntil && deniedUntil > Date.now()) return { status: 403, text: `The user said no to ${e.name}. Do not ask again unless the user asks you to.` };
-
-    // What the server runs without asking (Settings → Server access): everything, or only what is proven to read.
+    // What runs without asking (Settings → Server access):
+    // - A server with a read-only account: every command that only reads runs as that account, never asking, whatever the
+    //   server is set to, also inside an approval; the server itself refuses a change. X-Account: full asks instead.
+    // - Read: what is proven to read runs; with no account, with the account from Remote Desktop Manager.
+    // - Read and write: everything.
+    // - A time the user approved ahead (night updates): changes in it run, for that task's instances only.
+    // Anything else waits for the user.
     const mode = found.unlisted ? 'ask' : this.modeOf(e.id);
-    const notRead = mode === 'read' ? (kind === 'ssh' ? readOnlyReason(detail) : apiReadOnlyReason(opts.method)) : undefined;
-    const unasked = mode === 'write' ? 'ran without asking (read and write)' : mode === 'read' && notRead === null ? 'ran without asking (read-only)' : '';
+    const hasRo = !found.unlisted && !!this.saved.ro?.[e.id];
+    const fullAsked = hasRo && !!opts.full;
+    const check = mode === 'read' || hasRo;
+    const notRead = check
+      ? fullAsked
+        ? 'it asks for the full account instead of the read-only one'
+        : kind === 'ssh'
+          ? readOnlyReason(detail)
+          : kind === 'ps'
+            ? await this.psReason(detail)
+            : apiReadOnlyReason(opts.method)
+      : undefined;
+    const ro = hasRo && notRead === null ? this.roFor(e.id, kind) : null;
+    if (ro === 'locked') {
+      this.addLog({ instance, entryName: e.name, kind, detail, result: 'error', note: 'the read-only key could not be unlocked' });
+      this.changed();
+      return { status: 503, text: `The read-only key for ${e.name} could not be unlocked on this computer, so nothing ran. Tell the user: they can remove the read-only account in iAgentHub → Settings → Server access and make it again.` };
+    }
+    const as = ro;
+    // On Ask, reading runs unasked only as the read-only account, never with the full one.
+    const readUnasked = notRead === null && (mode === 'read' || mode === 'write' || !!as);
+    const tg = !found.unlisted && !readUnasked && mode !== 'write' ? this.timeGrantFor(hubId, e.id, agent) : undefined;
+    const unasked = readUnasked
+      ? `ran without asking (read-only${as ? ', as ' + ('roUser' in as ? as.roUser : 'the read-only token') : ''})`
+      : mode === 'write'
+        ? 'ran without asking (read and write)'
+        : tg
+          ? `ran in the time you approved for changes (until ${hhmm(tg.end)}${tg.scheduleName ? ', ' + tg.scheduleName : ''})`
+          : '';
+
+    // After a no, this instance does not ask again for a while; what runs as the read-only account asks nobody.
+    const deniedUntil = this.denied.get(`${hubId}|${e.id}`);
+    if (deniedUntil && deniedUntil > Date.now() && !(readUnasked && as)) return { status: 403, text: `The user said no to ${e.name}. Do not ask again unless the user asks you to.` };
 
     const match = crypto.createHash('sha256').update(`${kind}\n${detail}`).digest('hex');
     if (!unasked) {
@@ -596,34 +790,9 @@ export class AccessManager extends EventEmitter {
       if (grant.until === 0) this.grants = this.grants.filter((g) => g.id !== grant!.id);
     }
 
-    const pins = (this.saved.pins ??= {});
     const timeout = Math.min(Math.max(Number(opts.timeout) || 120, 5), 600);
-    let res: HelperResult;
-    let pinKey = '';
-    if (this.saved.source) {
-      // Devolutions Server or Hub: the address and port may be known only once the entry is read, so the helper picks
-      // the remembered key by them, and the key is remembered by what it reports.
-      const pick = (prefix: string, f: (v: { fp: string; keyName?: string }) => unknown) =>
-        Object.fromEntries(Object.entries(pins).filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k, f(v)]));
-      res =
-        kind === 'ssh'
-          ? await this.helper({ action: 'ssh', id: e.id, command: opts.command, timeout, pins: pick('ssh ', (v) => ({ fp: v.fp, keyName: v.keyName })) }, (timeout + 60) * 1000)
-          : await this.helper({ action: 'api', id: e.id, method: opts.method, path: opts.path, body: opts.body, timeout, certPins: pick('tls ', (v) => v.fp) }, (timeout + 60) * 1000);
-      pinKey = res.host ? `${kind === 'ssh' ? 'ssh' : 'tls'} ${String(res.host)}:${Number(res.port) || (kind === 'ssh' ? 22 : 8006)}` : '';
-    } else if (kind === 'ssh') {
-      const port = e.type === 'SSHShell' && e.port ? e.port : 22;
-      pinKey = `ssh ${e.host}:${port}`;
-      const pin = pins[pinKey];
-      res = await this.helper({ action: 'ssh', id: e.id, command: opts.command, timeout, port, pin: pin ? { fp: pin.fp, keyName: pin.keyName } : null }, (timeout + 60) * 1000);
-    } else {
-      pinKey = `tls ${e.host}:${e.port || 8006}`;
-      res = await this.helper({ action: 'api', id: e.id, method: opts.method, path: opts.path, body: opts.body, timeout, certPin: pins[pinKey]?.fp ?? null }, (timeout + 60) * 1000);
-    }
-    if (res.ok && res.fingerprint && pinKey && !pins[pinKey]) {
-      pins[pinKey] = { fp: String(res.fingerprint), keyName: res.keyName ? String(res.keyName) : undefined, at: Date.now() };
-      this.save();
-    }
-
+    // A PowerShell command that runs unasked is checked once more by the server's own PowerShell before it runs.
+    const res = await this.call(e, kind, { ...opts, timeout, mustRead: readUnasked && mode !== 'write' }, as);
     if (!res.ok) {
       const changedKey = res.code === 'host-key-changed' || res.code === 'cert-changed';
       this.addLog({ instance, entryName: e.name, kind, detail, result: changedKey ? 'blocked' : 'error', note: res.error });
@@ -631,7 +800,7 @@ export class AccessManager extends EventEmitter {
       const extra = changedKey ? ' Tell the user. If the server was reinstalled, they can remove the remembered key in iAgentHub → Settings → Server access.' : '';
       return { status: changedKey ? 409 : 502, text: (res.error ?? 'It did not work.') + extra };
     }
-    if (kind === 'ssh') {
+    if (kind !== 'api') {
       const exit = Number(res.exitStatus ?? 0);
       this.addLog({ instance, entryName: e.name, kind, detail, result: 'ok', note: `exit ${exit}${unasked ? ' · ' + unasked : ''}` });
       this.changed();
@@ -646,6 +815,278 @@ export class AccessManager extends EventEmitter {
     let text = String(res.output ?? '');
     if (text.length > 200_000) text = text.slice(0, 200_000) + '\n[output cut at 200 KB]';
     return { status: 200, text: `[HTTP ${status}]\n${text}\n` };
+  }
+
+  /** Whether a PowerShell command only reads, by PowerShell's own parser (on this computer; the server checks again). */
+  private async psReason(text: string): Promise<string | null> {
+    const r = await this.helper({ action: 'pscheck', command: text }, 60_000);
+    if (!r.ok) return `iAgentHub could not check it (${r.error ?? 'no answer'})`;
+    return r.reason === null || r.reason === undefined || r.reason === '' ? null : String(r.reason);
+  }
+
+  /** What a reading command runs as on a server with a read-only account: its user and key or password, or its API token. */
+  private roFor(id: string, kind: Kind): RoAs | 'locked' | null {
+    const r = this.saved.ro?.[id];
+    if (!r) return null;
+    try {
+      if (r.system === 'windows') return kind === 'ps' ? { roUser: r.user, roPass: safeStorage.decryptString(Buffer.from(r.key, 'base64')), roDomain: r.domain ?? '' } : null;
+      if (kind === 'ssh') return { roUser: r.user, roKey: safeStorage.decryptString(Buffer.from(r.key, 'base64')) };
+      if (kind === 'ps') return null;
+      return r.token ? { token: `${r.token.id}=${safeStorage.decryptString(Buffer.from(r.token.secret, 'base64'))}` } : null;
+    } catch {
+      // Never quietly the full account instead.
+      return 'locked';
+    }
+  }
+
+  /** Runs one SSH command, API call or PowerShell command through the helper, checking and remembering the server's key. */
+  private async call(
+    e: AccessEntry,
+    kind: Kind,
+    opts: { command?: string; method?: string; path?: string; body?: string; timeout: number; mustRead?: boolean; secret?: string; sudo?: boolean },
+    as: RoAs | null = null,
+  ): Promise<HelperResult> {
+    const who = as ?? {};
+    const timeout = opts.timeout;
+    if (kind === 'ps') {
+      // WinRM: Kerberos checks the server in a domain; otherwise Windows' own TrustedHosts or https decide, as for any PowerShell remoting.
+      return this.helper(
+        { action: 'ps', id: e.id, command: opts.command, timeout, mustRead: !!opts.mustRead, ...(opts.secret ? { secret: opts.secret } : {}), ...who },
+        (timeout + 60) * 1000,
+      );
+    }
+    const pins = (this.saved.pins ??= {});
+    let res: HelperResult;
+    let pinKey = '';
+    if (this.saved.source) {
+      // Devolutions Server or Hub: the address and port may be known only once the entry is read, so the helper picks
+      // the remembered key by them, and the key is remembered by what it reports.
+      const pick = (prefix: string, f: (v: { fp: string; keyName?: string }) => unknown) =>
+        Object.fromEntries(Object.entries(pins).filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k, f(v)]));
+      res =
+        kind === 'ssh'
+          ? await this.helper({ action: 'ssh', id: e.id, command: opts.command, timeout, ...(opts.sudo ? { sudo: true } : {}), ...who, pins: pick('ssh ', (v) => ({ fp: v.fp, keyName: v.keyName })) }, (timeout + 60) * 1000)
+          : await this.helper({ action: 'api', id: e.id, method: opts.method, path: opts.path, body: opts.body, timeout, ...who, certPins: pick('tls ', (v) => v.fp) }, (timeout + 60) * 1000);
+      pinKey = res.host ? `${kind === 'ssh' ? 'ssh' : 'tls'} ${String(res.host)}:${Number(res.port) || (kind === 'ssh' ? 22 : 8006)}` : '';
+    } else if (kind === 'ssh') {
+      const port = e.type === 'SSHShell' && e.port ? e.port : 22;
+      pinKey = `ssh ${e.host}:${port}`;
+      const pin = pins[pinKey];
+      res = await this.helper({ action: 'ssh', id: e.id, command: opts.command, timeout, ...(opts.sudo ? { sudo: true } : {}), ...who, port, pin: pin ? { fp: pin.fp, keyName: pin.keyName } : null }, (timeout + 60) * 1000);
+    } else {
+      pinKey = `tls ${e.host}:${e.port || 8006}`;
+      res = await this.helper({ action: 'api', id: e.id, method: opts.method, path: opts.path, body: opts.body, timeout, ...who, certPin: pins[pinKey]?.fp ?? null }, (timeout + 60) * 1000);
+    }
+    if (res.ok && res.fingerprint && pinKey && !pins[pinKey]) {
+      pins[pinKey] = { fp: String(res.fingerprint), keyName: res.keyName ? String(res.keyName) : undefined, at: Date.now() };
+      this.save();
+    }
+    return res;
+  }
+
+  // ---------- read-only accounts ----------
+
+  private roDraft: RoDraft | null = null;
+
+  private roTag(): string {
+    if (!this.saved.roTag) {
+      this.saved.roTag = crypto.randomBytes(4).toString('hex');
+      this.save();
+    }
+    return this.saved.roTag;
+  }
+
+  /** Runs one step of a plan with the account from Remote Desktop Manager, as the user asked for it in Settings. */
+  private async roRun(e: AccessEntry, command: string, what: string, secret?: string, sudo = false): Promise<string> {
+    const kind = isWinEntry(e) ? 'ps' : 'ssh';
+    // A step that may need sudo gets the password of the account in Remote Desktop Manager as its first input line.
+    const res = await this.call(e, kind, { command, timeout: 120, ...(secret ? { secret } : {}), ...(sudo && kind === 'ssh' ? { sudo: true } : {}) });
+    const out = `${String(res.output ?? '')}${res.error ? '\n' + String(res.error) : ''}`;
+    const failed = !res.ok || Number(res.exitStatus ?? 0) !== 0 || out.includes(RO_ERROR);
+    this.addLog({ instance: 'You', entryName: e.name, kind, detail: what, result: failed ? 'error' : 'ok', note: res.ok ? `exit ${Number(res.exitStatus ?? 0)}` : res.error });
+    this.changed();
+    if (failed) {
+      const said = out.match(new RegExp(`${RO_ERROR}: ([^\n]+)`))?.[1];
+      const sudo = /incorrect password|Sorry, try again|no password was provided|a password is required|a terminal is required/.test(out)
+        ? ' sudo did not take the password of the account in Remote Desktop Manager. Check the password saved with the entry.'
+        : /is not in the sudoers|not allowed to (run|execute)|may not run sudo|sudo: (not found|command not found)|sudo: .*: not found/.test(out)
+          ? ' The account in Remote Desktop Manager is not root and may not use sudo; use an entry that signs in as root or may use sudo.'
+          : '';
+      throw new Error(`${what} did not work: ${said ?? (res.ok ? out.trim().split('\n').slice(-3).join(' ').slice(0, 400) || `exit ${Number(res.exitStatus ?? 0)}` : res.error ?? 'no answer')}.${sudo}`);
+    }
+    return out;
+  }
+
+  private roEntry(id: string): AccessEntry {
+    const e = this.entries?.find((x) => x.id === id);
+    if (!e) throw new Error('This server is not in the list. Read the list again.');
+    if (!(this.saved.allowed ?? []).includes(id)) throw new Error('Tick the server first.');
+    if (e.type !== 'SSHShell' && e.type !== 'WebBrowser' && !isWinEntry(e) && !this.saved.source) throw new Error('A read-only account can be made on SSH, Proxmox (web) and Windows entries.');
+    return e;
+  }
+
+  /**
+   * What would run to make or remove the read-only account. Making it first checks the server with a command that only
+   * reads (the system, root or not, Proxmox VE or not); nothing changes until roApply.
+   */
+  async roPlan(id: string, action: 'create' | 'remove', userRaw?: string): Promise<AccessRoPlan> {
+    if (!this.entries) await this.load();
+    const e = this.roEntry(id);
+    const tag = this.roTag();
+    const tokenName = `iagenthub-${tag}`;
+    let draft: RoDraft;
+    if (action === 'remove') {
+      const r = this.saved.ro?.[id];
+      if (!r) throw new Error('This server has no read-only account from this computer.');
+      if (r.system === 'windows') {
+        const steps = [{ title: `Remove the Windows user ${r.user} and the profile folder Windows made for it`, script: winRemoveScript(r.user, r.sid ?? '') }];
+        draft = { entryId: id, entryName: e.name, action, user: r.user, system: 'windows', pve: false, root: true, steps, tokenName, at: Date.now() };
+        this.roDraft = draft;
+        const { key: _k, tokenName: _t, at: _a, secret: _s, computer: _c, ...plan } = draft;
+        return plan;
+      }
+      const steps = [{ title: `Take this computer's key away from ${r.user}; when no computer has a key left, remove ${r.user}`, script: r.system === 'esxi' ? esxiRemoveScript(r.user, r.body) : linuxRemoveScript(r.user, r.body) }];
+      if (r.token) steps.push({ title: `Remove this computer's Proxmox token; when none is left, remove the Proxmox user ${r.user}@pve`, script: pveTokenRemoveScript(r.user, tokenName) });
+      draft = { entryId: id, entryName: e.name, action, user: r.user, system: r.system, pve: !!r.token, root: true, steps, tokenName, at: Date.now() };
+    } else {
+      if (this.saved.ro?.[id]) throw new Error('This server already has a read-only account from this computer. Remove it first to make another one.');
+      if (!safeStorage.isEncryptionAvailable()) throw new Error('This computer can not keep the key safely (no system key store), so no account is made.');
+      if (isWinEntry(e)) {
+        const user = cleanWinUser(userRaw ?? this.saved.roUser ?? RO_DEFAULT_USER);
+        const p = parseWinProbe(await this.roRun(e, WIN_PROBE, 'Checked Windows for a read-only account'));
+        if ('error' in p) throw new Error(p.error);
+        draft = {
+          entryId: id,
+          entryName: e.name,
+          action,
+          user,
+          system: 'windows',
+          version: p.version,
+          pve: false,
+          root: true,
+          steps: [
+            {
+              title: `Make the local user ${user}: not an administrator, may sign in over WinRM, read event logs and performance counters. Its password is made on this computer and kept only here.`,
+              script: winCreateScript(user),
+            },
+          ],
+          secret: makeWinPassword(),
+          computer: p.computer,
+          tokenName,
+          at: Date.now(),
+          untested: 'Not tried on a real Windows server yet.',
+        };
+        this.roDraft = draft;
+        const { key: _k, tokenName: _t, at: _a, secret: _s, computer: _c, ...plan } = draft;
+        return plan;
+      }
+      const user = cleanRoUser(userRaw ?? this.saved.roUser ?? RO_DEFAULT_USER);
+      const out = await this.roRun(e, RO_PROBE, 'Checked the system for a read-only account');
+      const p = parseProbe(out);
+      if ('error' in p) throw new Error(p.error);
+      const key = makeRoKey(`${user}-${tag}`);
+      const steps = [
+        {
+          title:
+            p.kind === 'esxi'
+              ? `Make the ESXi user ${user} with the ReadOnly role and add this computer's key`
+              : `Make the user ${user} (no password, no sudo, may read logs) and add this computer's key`,
+          script: p.kind === 'esxi' ? esxiCreateScript(user, key.publicKey, key.body) : linuxCreateScript(user, key.publicKey, key.body),
+        },
+      ];
+      if (p.pve) steps.push({ title: `Make the Proxmox user ${user}@pve with the PVEAuditor role (reads everything, changes nothing) and an API token for this computer`, script: pveTokenScript(user, tokenName) });
+      draft = {
+        entryId: id,
+        entryName: e.name,
+        action,
+        user,
+        system: p.kind,
+        pve: p.pve,
+        root: p.root,
+        steps,
+        key,
+        tokenName,
+        at: Date.now(),
+        ...(p.kind === 'esxi' ? { untested: 'Not tried on a real VMware ESXi yet. Some ESXi versions only let accounts with shell access sign in over SSH.' } : {}),
+      };
+    }
+    this.roDraft = draft;
+    const { key: _k, tokenName: _t, at: _a, secret: _s, computer: _c, ...plan } = draft;
+    return plan;
+  }
+
+  /** Runs the plan shown last for this server, then checks the new account by signing in with its key. */
+  async roApply(id: string, defaultName: boolean): Promise<AccessState> {
+    const d = this.roDraft;
+    if (!d || d.entryId !== id || Date.now() - d.at > RO_DRAFT_MS) throw new Error('Show the plan again; it is no longer current.');
+    this.roDraft = null;
+    const e = this.roEntry(id);
+    if (d.action === 'remove') {
+      const r = this.saved.ro?.[id];
+      for (const s of d.steps) await this.roRun(e, s.script, s.title, undefined, d.system === 'linux');
+      if (r) delete this.saved.ro![id];
+      this.save();
+      this.changed();
+      return this.state();
+    }
+    if (d.system === 'windows') return this.roApplyWin(e, d, defaultName);
+    const key = d.key!;
+    await this.roRun(e, d.steps[0].script, d.steps[0].title, undefined, d.system === 'linux');
+    const undo = async (why: string): Promise<never> => {
+      try {
+        await this.roRun(e, d.system === 'esxi' ? esxiRemoveScript(d.user, key.body) : linuxRemoveScript(d.user, key.body), `Took the key away again`, undefined, d.system !== 'esxi');
+      } catch {
+        /* the reason below matters more */
+      }
+      throw new Error(why);
+    };
+    const check = await this.call(e, 'ssh', { command: RO_VERIFY, timeout: 60 }, { roUser: d.user, roKey: key.privateKey });
+    const out = String(check.output ?? '');
+    if (!check.ok || !verifyOk(out, d.user)) await undo(`Signing in as ${d.user} with the new key did not work (${check.ok ? out.trim().slice(0, 200) || 'no answer' : check.error}), so the key was taken away again.`);
+    let token: SavedRo['token'];
+    if (d.pve) {
+      const t = parsePveToken(await this.roRun(e, d.steps[1].script, d.steps[1].title, undefined, true));
+      if (!t) await undo('Proxmox did not give a token back.');
+      token = { id: t!.id, secret: safeStorage.encryptString(t!.secret).toString('base64') };
+    }
+    (this.saved.ro ??= {})[id] = {
+      user: d.user,
+      system: d.system,
+      key: safeStorage.encryptString(key.privateKey).toString('base64'),
+      body: key.body,
+      fp: key.fp,
+      ...(token ? { token } : {}),
+      at: Date.now(),
+    };
+    if (defaultName) this.saved.roUser = d.user;
+    this.save();
+    this.addLog({ instance: 'You', entryName: e.name, kind: 'access', detail: `Reading commands now run as ${d.user}${token ? ', and web API reads with its token' : ''}`, result: 'approved' });
+    this.changed();
+    return this.state();
+  }
+
+  /** Windows: makes the user, signs in as it over WinRM to check it is not an administrator, then keeps its password sealed. */
+  private async roApplyWin(e: AccessEntry, d: RoDraft, defaultName: boolean): Promise<AccessState> {
+    const secret = d.secret!;
+    await this.roRun(e, d.steps[0].script, d.steps[0].title, secret);
+    const check = await this.call(e, 'ps', { command: WIN_VERIFY, timeout: 60 }, { roUser: d.user, roPass: secret, roDomain: d.computer! });
+    const sid = check.ok ? winVerifyOk(String(check.output ?? ''), d.user) : null;
+    if (!sid) {
+      try {
+        await this.roRun(e, winRemoveScript(d.user, ''), 'Removed the user again');
+      } catch {
+        /* the reason below matters more */
+      }
+      const why = check.ok ? String(check.output ?? '').trim().slice(0, 200) || 'no answer' : check.error;
+      const policy = check.code === 'auth' ? ' The server may keep local users from signing in over the network (a security policy), or WinRM may not let Remote Management Users in.' : '';
+      throw new Error(`Signing in as ${d.user} over WinRM did not work (${why}), so the user was removed again.${policy}`);
+    }
+    (this.saved.ro ??= {})[e.id] = { user: d.user, system: 'windows', key: safeStorage.encryptString(secret).toString('base64'), body: '', fp: sid, sid, domain: d.computer, at: Date.now() };
+    if (defaultName) this.saved.roUser = d.user;
+    this.save();
+    this.addLog({ instance: 'You', entryName: e.name, kind: 'access', detail: `Reading commands now run as ${d.user}`, result: 'approved' });
+    this.changed();
+    return this.state();
   }
 
   async openInRdm(entryId: string) {
@@ -771,7 +1212,8 @@ export class AccessManager extends EventEmitter {
   }
 
   private async helper(input: Record<string, unknown>, timeoutMs: number): Promise<HelperResult> {
-    if (this.fakeList) return { ok: true, output: `test output for ${String(input.command ?? input.path ?? '')}`, exitStatus: 0, status: 200 };
+    // The PowerShell check runs for real in tests too: it connects nowhere and reads nothing from Remote Desktop Manager.
+    if (this.fakeList && input.action !== 'pscheck') return fakeAnswer(input);
     if (input.action === 'probe' || this.worker?.busy) return this.helperOnce(input, timeoutMs);
     const r = await this.helperWorker(input, timeoutMs);
     // The open helper may not know an entry added since it started.
@@ -1015,7 +1457,7 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
   if (hitsFile || BLOCKED.some((r) => r.test(text)))
     return {
       decision: 'deny',
-      reason: 'iAgentHub blocks reading Remote Desktop Manager passwords and changing its access settings. To run something on a server, use the iAgentHub access endpoint (/access/ssh or /access/api); the user approves it there.',
+      reason: 'iAgentHub blocks reading Remote Desktop Manager passwords and changing its access settings. To run something on a server, use the iAgentHub access endpoint (/access/ssh, /access/ps or /access/api); the user approves it there.',
     };
   return null;
 }
