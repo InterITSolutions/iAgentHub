@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.31 (14 Dec 2026)
+
+- Server access, Read: rpm reads only with a fixed list of query options (its macro options can run commands, also glued to other letters), OpenSSL options are recognised also as --out and -out=file, and blkid --cache-file asks
+- Everything of 1.6.30 and 1.6.29 below, which were not released on their own
+
 ## 1.6.30 (14 Dec 2026)
 
 - Server access, Read: tighter checks of what counts as only reading. A shortened long option (such as --out= for --output=) now counts as the option it stands for, a sed search with a backslash or [ ] and nft with more than a plain list now ask you, and ip -batch is caught in all its short forms

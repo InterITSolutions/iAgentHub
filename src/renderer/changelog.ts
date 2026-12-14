@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.31',
+    date: '14 Dec 2026',
+    items: [
+      "Server access, Read: rpm reads only with a fixed list of query options (its macro options can run commands, also glued to other letters), OpenSSL options are recognised also as --out and -out=file, and blkid --cache-file asks",
+      "Everything of 1.6.30 and 1.6.29 below, which were not released on their own",
+    ],
+  },
+  {
     version: '1.6.30',
     date: '14 Dec 2026',
     items: [

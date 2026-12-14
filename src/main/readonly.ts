@@ -333,7 +333,7 @@ const RULES: Record<string, Rule> = {
   last: any, lastb: any, lastlog: noOpt(['-C', '-S', '--clear', '--set']),
   date: (a) => ok(a.every((x, i) => x.startsWith('+') || a[i - 1] === '-d' || x === '-d' || x.startsWith('--date=') || /^-(u|R|I\w*)$|^--(utc|universal|rfc-email|rfc-3339=\w+|iso-8601(=\w+)?)$/.test(x)), 'date with a time sets the clock'),
   free: any, vmstat: any, iostat: any, mpstat: any, pidstat: any, sar: noOpt(['-o']), nproc: any, arch: any,
-  lscpu: any, lsmem: any, lspci: any, lsusb: any, lsblk: any, lsmod: any, blkid: noOpt(['-c']), findmnt: any,
+  lscpu: any, lsmem: any, lspci: any, lsusb: any, lsblk: any, lsmod: any, blkid: noOpt(['-c', '--cache-file']), findmnt: any,
   mount: (a) => ok(a.every((x, i) => x === '-l' || x === '-t' || (a[i - 1] === '-t' && !x.startsWith('-'))), 'mount with arguments mounts'),
   dmidecode: noOpt(['--dump-bin', '--from-dump']), sensors: noOpt(['-s', '--set']),
   dmesg: noOpt(['-c', '-C', '--clear', '--read-clear', '-n', '--console-level', '-D', '--console-off', '-E', '--console-on', '-w', '--follow']),
@@ -381,14 +381,33 @@ const RULES: Record<string, Rule> = {
   'apt-cache': all(noOpt(['-o', '-c', '--option', '--config-file']), subIn(['policy', 'show', 'showpkg', 'showsrc', 'search', 'depends', 'rdepends', 'madison', 'stats', 'pkgnames'], false)),
   dpkg: (a) => ok(a.length > 0 && a.every((x) => !x.startsWith('-') || /^-(l|L|s|S|p|C|V)$|^--(list|listfiles|status|search|print-avail|audit|verify|print-architecture|print-foreign-architectures|get-selections|compare-versions|version)$/.test(x)) && a.some((x) => x.startsWith('-')), 'only dpkg -l, -L, -s, -S and other reading options'),
   'dpkg-query': any, 'apt-mark': subIn(['showhold', 'showauto', 'showmanual', 'showinstall', 'showremove', 'showpurge'], false),
-  rpm: (a) =>
-    a.some((x) => /^-[ED]$/.test(x) || longIs(x, ['--eval', '--define', '--macros', '--rcfile', '--pipe', '--dbpath', '--root']))
-      ? 'rpm macros can run commands'
-      : ok(
-          a.some((x) => /^-\w*q|^--query/.test(x) || /^-V|^--verify/.test(x)) &&
-            !a.some((x) => /^-\w*[eiUF]/.test(x) || longIs(x, ['--erase', '--install', '--upgrade', '--freshen', '--import', '--initdb', '--rebuilddb', '--setperms', '--setugids', '--restore', '--delsign', '--addsign', '--resign'])),
-          'only rpm -q or -V reads',
-        ),
+  // rpm only as a query, with options from a fixed list: -D, -E, --define, --predefine, --load and the like can run
+  // commands through macros, and the same letters glued to other options (-qD...) or to a value (-D'%x') too.
+  rpm: (a) => {
+    let query = false;
+    for (let i = 0; i < a.length; i++) {
+      const x = a[i];
+      if (!x.startsWith('-')) continue;
+      if (/^-[qailcdsfpRVv]+$/.test(x)) {
+        if (/[qV]/.test(x)) query = true;
+        continue;
+      }
+      if (x === '--qf' || x === '--queryformat') {
+        if ((a[++i] ?? '').includes('%(')) return 'rpm --queryformat with %( )';
+        continue;
+      }
+      if (/^--(qf|queryformat)=/.test(x)) {
+        if (x.includes('%(')) return 'rpm --queryformat with %( )';
+        continue;
+      }
+      if (/^--(query|verify|all|info|list|configfiles|docfiles|state|file|package|provides|requires|whatprovides|whatrequires|changelog|changes|last|scripts|triggers|dump|nodigest|nosignature|nofiles|xml|quiet|verbose)$/.test(x)) {
+        if (x === '--query' || x === '--verify') query = true;
+        continue;
+      }
+      return `rpm ${x} is not a reading option here`;
+    }
+    return ok(query, 'only rpm -q or -V reads');
+  },
   dnf: all(noOpt(['-c', '--config', '--setopt', '--installroot']), subIn(['list', 'info', 'check-update', 'updateinfo', 'repolist', 'repoquery', 'search', 'provides', 'deplist', 'history', 'needs-restarting'], false), (a) => {
     const w = plain(a);
     return w[0] === 'history' ? ok(w.length === 1 || ['list', 'info'].includes(w[1]), 'only dnf history list or info reads') : null;
@@ -437,7 +456,8 @@ const RULES: Record<string, Rule> = {
   openssl: (a) =>
     ok(
       ['x509', 'version', 's_client', 'verify', 'crl', 'req', 'ciphers'].includes(a[0] ?? '') &&
-        !a.some((x) => /^-(out|keyout|sess_out|keylogfile|msgfile|writerand|engine|provider|provider-path|provider_path|CA|CAkey|CAcreateserial|CAserial|signkey|new|newkey|set_serial|key|x509|config|proxy)$/.test(x)) &&
+        // OpenSSL 3 also takes --out and -out=file: compare the name without the second dash and the value.
+        !a.map((x) => x.replace(/^--/, '-').split('=')[0]).some((x) => /^-(out|keyout|sess_out|keylogfile|msgfile|writerand|engine|provider|provider-path|provider_path|CA|CAkey|CAcreateserial|CAserial|signkey|new|newkey|set_serial|key|x509|config|proxy)$/.test(x)) &&
         (a[0] !== 'req' || a.includes('-noout')),
       'only openssl reading commands',
     ),
