@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.32 (14 Dec 2026)
+
+- Server access, Read: rpm --queryformat passes only plain fields such as %{NAME} (rpm expands macros in it, and %{lua:...} could run code), and rg --hostname-bin asks
+- Everything of 1.6.31, 1.6.30 and 1.6.29 below, which were not released on their own
+
 ## 1.6.31 (14 Dec 2026)
 
 - Server access, Read: rpm reads only with a fixed list of query options (its macro options can run commands, also glued to other letters), OpenSSL options are recognised also as --out and -out=file, and blkid --cache-file asks

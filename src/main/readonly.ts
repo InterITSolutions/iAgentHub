@@ -277,12 +277,18 @@ const ceph: Rule = (a) => {
   return null;
 };
 
+/**
+ * rpm expands macros in a query format before it uses it, so %{lua:...}, %{expand:...} or %(...) would run code. Only
+ * plain header tags pass: %{NAME}, %{NAME:date}, %-20{NAME}, and %% for a percent sign.
+ */
+const plainQf = (f: string) => !/%(?!-?\d*\{[A-Za-z0-9_]+(?::[A-Za-z0-9_]+)?\})/.test(f.replace(/%%/g, ''));
+
 const PBM_GROUPS = ['datastore', 'user', 'acl', 'remote', 'sync-job', 'verify-job', 'prune-job', 'disk', 'network', 'subscription', 'cert', 'dns', 'node', 'garbage-collection', 'task'];
 
 const RULES: Record<string, Rule> = {
   // files and text
   cat: any, tac: any, head: any, tail: any,
-  zcat: any, bzcat: any, xzcat: any, zgrep: any, grep: any, egrep: any, fgrep: any, rg: noOpt(['--pre']),
+  zcat: any, bzcat: any, xzcat: any, zgrep: any, grep: any, egrep: any, fgrep: any, rg: noOpt(['--pre', '--hostname-bin']),
   wc: any, cut: any, tr: any, column: any, nl: any, fold: any, paste: any, rev: any, expand: any, comm: any, join: any,
   sort: noOpt(['-o', '--output', '--compress-program']),
   uniq: (a) => ok(plain(a).length <= 1, 'with two files uniq writes the second'),
@@ -393,11 +399,11 @@ const RULES: Record<string, Rule> = {
         continue;
       }
       if (x === '--qf' || x === '--queryformat') {
-        if ((a[++i] ?? '').includes('%(')) return 'rpm --queryformat with %( )';
+        if (!plainQf(a[++i] ?? '')) return 'rpm --queryformat with more than plain %{TAG}';
         continue;
       }
       if (/^--(qf|queryformat)=/.test(x)) {
-        if (x.includes('%(')) return 'rpm --queryformat with %( )';
+        if (!plainQf(x.slice(x.indexOf('=') + 1))) return 'rpm --queryformat with more than plain %{TAG}';
         continue;
       }
       if (/^--(query|verify|all|info|list|configfiles|docfiles|state|file|package|provides|requires|whatprovides|whatrequires|changelog|changes|last|scripts|triggers|dump|nodigest|nosignature|nofiles|xml|quiet|verbose)$/.test(x)) {

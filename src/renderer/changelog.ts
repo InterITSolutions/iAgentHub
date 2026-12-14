@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.32',
+    date: '14 Dec 2026',
+    items: [
+      "Server access, Read: rpm --queryformat passes only plain fields such as %{NAME} (rpm expands macros in it, and %{lua:...} could run code), and rg --hostname-bin asks",
+      "Everything of 1.6.31, 1.6.30 and 1.6.29 below, which were not released on their own",
+    ],
+  },
+  {
     version: '1.6.31',
     date: '14 Dec 2026',
     items: [
