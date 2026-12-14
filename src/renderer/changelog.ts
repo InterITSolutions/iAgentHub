@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.30',
+    date: '14 Dec 2026',
+    items: [
+      "Server access, Read: tighter checks of what counts as only reading. A shortened long option (such as --out= for --output=) now counts as the option it stands for, a sed search with a backslash or [ ] and nft with more than a plain list now ask you, and ip -batch is caught in all its short forms",
+      "Everything of 1.6.29 below, which was not released on its own",
+    ],
+  },
+  {
     version: '1.6.29',
     date: '13 Dec 2026',
     items: [

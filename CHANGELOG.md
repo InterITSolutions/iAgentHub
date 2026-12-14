@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.30 (14 Dec 2026)
+
+- Server access, Read: tighter checks of what counts as only reading. A shortened long option (such as --out= for --output=) now counts as the option it stands for, a sed search with a backslash or [ ] and nft with more than a plain list now ask you, and ip -batch is caught in all its short forms
+- Everything of 1.6.29 below, which was not released on its own
+
 ## 1.6.29 (13 Dec 2026)
 
 - Server access: for each ticked server you choose what runs without asking. **Ask** (the default) asks for every command, as before. **Read** runs at once only commands iAgentHub can tell just read (cat, grep, journalctl, systemctl status, apt list, docker ps, pct list and the like, and GET calls of the Proxmox API); anything that could change something, or that it can not tell, still asks you, and the window says why. **Read & write** runs everything without asking. Each command is still listed, with whether it ran without asking

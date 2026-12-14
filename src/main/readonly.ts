@@ -196,11 +196,20 @@ const wordsIn = (list: string[]): Rule => (args) => {
   return w.length ? ok(!bad, `"${bad}" is not a reading command`) : 'needs a reading command';
 };
 /** Refused when an option is one of these (short ones also inside a group such as -xo). */
+/**
+ * Whether a long option may be one of these names. GNU programs (and Python's argparse) take any unique beginning of a
+ * long option, so --out=x is --output=x: a word that is the start of a refused name counts as that name.
+ */
+const longIs = (a: string, names: string[]) => {
+  if (!a.startsWith('--')) return false;
+  const name = a.split('=')[0];
+  return name.length > 2 && names.some((o) => o.startsWith(name));
+};
 const noOpt = (list: string[]): Rule => (args) => {
   for (const a of args) {
     if (!a.startsWith('-')) continue;
     for (const o of list) {
-      const hit = o.startsWith('--') ? a === o || a.startsWith(o + '=') : !a.startsWith('--') && a.slice(1).includes(o.slice(1));
+      const hit = o.startsWith('--') ? longIs(a, [o]) : !a.startsWith('--') && a.slice(1).includes(o.slice(1));
       if (hit) return `${a} may change something`;
     }
   }
@@ -231,18 +240,23 @@ const docker: Rule = (args) => {
 };
 
 /** sed -n scripts that only print: N, N,M, $, /search/, /a/,/b/, each followed by p, joined with ;. */
-const SED_ADDR = String.raw`(?:\d+|\$|\/[^/\n]*\/)`;
+// No backslash and no [ in a /search/: sed reads \/ as part of the search and may read / inside [ ] the same way, so
+// with them the script could end somewhere else than it seems here and hide a command such as e (which runs a program).
+const SED_ADDR = String.raw`(?:\d+|\$|\/[^/\n\\[]*\/)`;
 const SED_PART = `${SED_ADDR}(?:,${SED_ADDR})?p`;
 const SED_PRINT = new RegExp(`^\\s*${SED_PART}(?:\\s*;\\s*${SED_PART})*\\s*;?\\s*$`);
 
 /** ip: after the object (addr, route, link...) only these verbs read. */
 const IP_READ_VERBS = ['show', 'list', 'ls', 'lst', 'get', 'help'];
 const ip: Rule = (a) => {
-  if (a.some((x) => /^-(b|batch|force|n|netns)$/.test(x))) return 'ip -batch or -netns is not read-only here';
+  // ip takes any beginning of its options: -b, -ba, -batch are all -batch (commands from a file), -n... is -netns.
+  if (a.some((x) => /^--?(b|fo|n)/.test(x) && !/^--?br(ief)?$/.test(x))) return 'ip -batch, -force or -netns is not read-only here';
   const w = plain(a);
   if (w.length > 1 && !IP_READ_VERBS.includes(w[1])) return `ip ${w[0]} ${w[1]} is not a reading command`;
   return ok(w[0] !== 'monitor' && w[0] !== 'netns' && w[0] !== 'vrf', `ip ${w[0]} is not read-only here`);
 };
+
+const NFT_VERBS = ['add', 'create', 'insert', 'replace', 'delete', 'destroy', 'flush', 'reset', 'rename', 'import', 'export', 'monitor', 'describe', 'list'];
 
 /** ceph: what may follow each command. */
 const CEPH_READ: Record<string, string[]> = {
@@ -272,7 +286,7 @@ const RULES: Record<string, Rule> = {
   wc: any, cut: any, tr: any, column: any, nl: any, fold: any, paste: any, rev: any, expand: any, comm: any, join: any,
   sort: noOpt(['-o', '--output', '--compress-program']),
   uniq: (a) => ok(plain(a).length <= 1, 'with two files uniq writes the second'),
-  ls: any, dir: any, stat: any, file: noOpt(['-C', '--compile']), du: any, df: any, tree: noOpt(['-o', '-R']),
+  ls: any, dir: any, stat: any, file: noOpt(['-C', '--compile']), du: any, df: any, tree: noOpt(['-o', '-R', '--output']),
   find: (a) => {
     const bad = a.find((x) => ['-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprint0', '-fprintf', '-fls'].includes(x));
     return bad ? `find ${bad} runs or writes` : null;
@@ -321,7 +335,7 @@ const RULES: Record<string, Rule> = {
   free: any, vmstat: any, iostat: any, mpstat: any, pidstat: any, sar: noOpt(['-o']), nproc: any, arch: any,
   lscpu: any, lsmem: any, lspci: any, lsusb: any, lsblk: any, lsmod: any, blkid: noOpt(['-c']), findmnt: any,
   mount: (a) => ok(a.every((x, i) => x === '-l' || x === '-t' || (a[i - 1] === '-t' && !x.startsWith('-'))), 'mount with arguments mounts'),
-  dmidecode: noOpt(['--dump-bin', '--from-dump']), sensors: noOpt(['-s']),
+  dmidecode: noOpt(['--dump-bin', '--from-dump']), sensors: noOpt(['-s', '--set']),
   dmesg: noOpt(['-c', '-C', '--clear', '--read-clear', '-n', '--console-level', '-D', '--console-off', '-E', '--console-on', '-w', '--follow']),
   ps: any, pgrep: any, pidof: any, pstree: any, top: (a) => ok(a.some((x) => /^-\w*b/.test(x)), 'top needs -b (batch) to end'),
   lsof: any, fuser: noOpt(['-k', '--kill']), ss: noOpt(['-K', '--kill', '-D', '--diag']), netstat: any,
@@ -332,10 +346,16 @@ const RULES: Record<string, Rule> = {
   networkctl: subIn(['list', 'status', 'lldp', 'label'], true),
   env: (a) => ok(a.every((x) => x === '-0' || x === '--null'), 'env with arguments runs a program'),
   printenv: any, which: any, whereis: any, type: any, command: (a) => ok(a[0] === '-v' || a[0] === '-V', 'command runs a program'),
-  sysctl: (a) => ok(!a.some((x) => x.includes('=') || /^-\w*[wpf]|^--(write|load|system)/.test(x)), 'sysctl with a value sets it'),
+  sysctl: (a) => ok(!a.some((x) => x.includes('=') || /^-\w*[wpf]/.test(x) || longIs(x, ['--write', '--load', '--system'])), 'sysctl with a value sets it'),
   ulimit: (a) => ok(a.every((x) => x.startsWith('-')), 'ulimit with a value sets it'), getenforce: any, sestatus: any, 'aa-status': any, apparmor_status: any,
   ufw: subIn(['status', 'show', 'version'], false),
-  nft: (a) => ok(!a.some((x) => /^-\w*f|^--file/.test(x)) && (a[0] === 'list' || (!!a[0]?.startsWith('-') && a.includes('list'))), 'only nft list reads'),
+  // nft reads its words as one script, so "list ruleset ';' flush ruleset" would run two commands: only list, with
+  // plain names after it and a few display options.
+  nft: (a) => {
+    if (a.some((x) => x.startsWith('-') && !/^-[anjsty]+$|^--(handle|numeric|stateless|json|terse)$/.test(x))) return 'nft options are not read-only here';
+    const w = plain(a);
+    return ok(w[0] === 'list' && w.every((x) => /^[A-Za-z0-9_.-]+$/.test(x)) && !w.slice(1).some((x) => NFT_VERBS.includes(x)), 'only nft list with plain names reads');
+  },
   iptables: (a) => ok(a.every((x) => /^-(L|S|n|v|x|t|w)+$|^--(list|list-rules|numeric|verbose|exact|line-numbers|table|wait)$/.test(x) || !x.startsWith('-')) && a.some((x) => /^-\w*[LS]|^--list/.test(x)), 'only iptables -L or -S reads'),
   ip6tables: (a) => RULES.iptables(a),
   'iptables-save': noOpt(['-f', '--file', '-M', '--modprobe']), 'ip6tables-save': noOpt(['-f', '--file', '-M', '--modprobe']),
@@ -362,9 +382,13 @@ const RULES: Record<string, Rule> = {
   dpkg: (a) => ok(a.length > 0 && a.every((x) => !x.startsWith('-') || /^-(l|L|s|S|p|C|V)$|^--(list|listfiles|status|search|print-avail|audit|verify|print-architecture|print-foreign-architectures|get-selections|compare-versions|version)$/.test(x)) && a.some((x) => x.startsWith('-')), 'only dpkg -l, -L, -s, -S and other reading options'),
   'dpkg-query': any, 'apt-mark': subIn(['showhold', 'showauto', 'showmanual', 'showinstall', 'showremove', 'showpurge'], false),
   rpm: (a) =>
-    a.some((x) => /^-[ED]$|^--(eval|define|macros|rcfile|pipe|dbpath|root)/.test(x))
+    a.some((x) => /^-[ED]$/.test(x) || longIs(x, ['--eval', '--define', '--macros', '--rcfile', '--pipe', '--dbpath', '--root']))
       ? 'rpm macros can run commands'
-      : ok(a.some((x) => /^-\w*q|^--query/.test(x) || /^-V|^--verify/.test(x)) && !a.some((x) => /^-\w*[eiUF]|^--(erase|install|upgrade|freshen|import|initdb|rebuilddb|setperms|setugids|restore)/.test(x)), 'only rpm -q or -V reads'),
+      : ok(
+          a.some((x) => /^-\w*q|^--query/.test(x) || /^-V|^--verify/.test(x)) &&
+            !a.some((x) => /^-\w*[eiUF]/.test(x) || longIs(x, ['--erase', '--install', '--upgrade', '--freshen', '--import', '--initdb', '--rebuilddb', '--setperms', '--setugids', '--restore', '--delsign', '--addsign', '--resign'])),
+          'only rpm -q or -V reads',
+        ),
   dnf: all(noOpt(['-c', '--config', '--setopt', '--installroot']), subIn(['list', 'info', 'check-update', 'updateinfo', 'repolist', 'repoquery', 'search', 'provides', 'deplist', 'history', 'needs-restarting'], false), (a) => {
     const w = plain(a);
     return w[0] === 'history' ? ok(w.length === 1 || ['list', 'info'].includes(w[1]), 'only dnf history list or info reads') : null;
