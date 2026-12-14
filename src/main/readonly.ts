@@ -277,12 +277,6 @@ const ceph: Rule = (a) => {
   return null;
 };
 
-/**
- * rpm expands macros in a query format before it uses it, so %{lua:...}, %{expand:...} or %(...) would run code. Only
- * plain header tags pass: %{NAME}, %{NAME:date}, %-20{NAME}, and %% for a percent sign.
- */
-const plainQf = (f: string) => !/%(?!-?\d*\{[A-Za-z0-9_]+(?::[A-Za-z0-9_]+)?\})/.test(f.replace(/%%/g, ''));
-
 const PBM_GROUPS = ['datastore', 'user', 'acl', 'remote', 'sync-job', 'verify-job', 'prune-job', 'disk', 'network', 'subscription', 'cert', 'dns', 'node', 'garbage-collection', 'task'];
 
 const RULES: Record<string, Rule> = {
@@ -389,6 +383,7 @@ const RULES: Record<string, Rule> = {
   'dpkg-query': any, 'apt-mark': subIn(['showhold', 'showauto', 'showmanual', 'showinstall', 'showremove', 'showpurge'], false),
   // rpm only as a query, with options from a fixed list: -D, -E, --define, --predefine, --load and the like can run
   // commands through macros, and the same letters glued to other options (-qD...) or to a value (-D'%x') too.
+  // --queryformat is left out on purpose: rpm expands macros in it (%{lua:...}, %{load:...}), so it always asks.
   rpm: (a) => {
     let query = false;
     for (let i = 0; i < a.length; i++) {
@@ -396,14 +391,6 @@ const RULES: Record<string, Rule> = {
       if (!x.startsWith('-')) continue;
       if (/^-[qailcdsfpRVv]+$/.test(x)) {
         if (/[qV]/.test(x)) query = true;
-        continue;
-      }
-      if (x === '--qf' || x === '--queryformat') {
-        if (!plainQf(a[++i] ?? '')) return 'rpm --queryformat with more than plain %{TAG}';
-        continue;
-      }
-      if (/^--(qf|queryformat)=/.test(x)) {
-        if (!plainQf(x.slice(x.indexOf('=') + 1))) return 'rpm --queryformat with more than plain %{TAG}';
         continue;
       }
       if (/^--(query|verify|all|info|list|configfiles|docfiles|state|file|package|provides|requires|whatprovides|whatrequires|changelog|changes|last|scripts|triggers|dump|nodigest|nosignature|nofiles|xml|quiet|verbose)$/.test(x)) {

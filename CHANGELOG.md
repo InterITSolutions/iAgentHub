@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.33 (14 Dec 2026)
+
+- Server access, Read: rpm --queryformat always asks now (rpm expands macros in it, and some of them load files or run code); rpm -qi, -ql, -qa and the other query options still read without asking
+- Everything of 1.6.29 to 1.6.32 below, which were not released on their own
+
 ## 1.6.32 (14 Dec 2026)
 
 - Server access, Read: rpm --queryformat passes only plain fields such as %{NAME} (rpm expands macros in it, and %{lua:...} could run code), and rg --hostname-bin asks

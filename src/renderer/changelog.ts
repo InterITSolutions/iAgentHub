@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.33',
+    date: '14 Dec 2026',
+    items: [
+      "Server access, Read: rpm --queryformat always asks now (rpm expands macros in it, and some of them load files or run code); rpm -qi, -ql, -qa and the other query options still read without asking",
+      "Everything of 1.6.29 to 1.6.32 below, which were not released on their own",
+    ],
+  },
+  {
     version: '1.6.32',
     date: '14 Dec 2026',
     items: [
