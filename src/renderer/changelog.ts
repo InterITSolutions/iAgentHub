@@ -1,6 +1,18 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.37',
+    date: '15 Dec 2026',
+    items: [
+      "\"claude\" typed in a chat's own terminal after Claude ended there (Windows) now continues that chat's conversation, with its instructions, instead of starting another one the chat then followed. With options (claude --version, claude update) it runs as usual",
+      "Fixed: when many Claude chats started at once (for example when iAgentHub opens again), some answered the \"trust this folder\" question with No and Claude did not start. Claude draws slowly then, and a second arrow key went round the list back to \"No, exit\" before the screen showed it. iAgentHub now presses a key only after Claude has drawn the screen for the last one",
+      "Snapshots in every approved time: iAgentHub now makes the snapshot itself, just before the first change on a server that is a VM on a Proxmox host on the list, also in a time you approve with Approve a time… and on a server set to Read & write. Reading never makes one, and there is one per server per time. If the snapshot fails, nothing is changed on that server. Daytime work without an approved time never makes snapshots",
+      "iAgentHub finds each server's VM itself (by its address, or by exactly the same name when the address can not be read); the agent no longer has to name it. Only web entries on port 8006 (or with a read-only token) are asked, so the account of another web entry is never sent anywhere",
+      "When the work is done, the chat says so and lists the servers that do not run as before; iAgentHub removes the snapshots of all the others and keeps those. When the time runs out before the work is reported done, all snapshots stay and you get a notice",
+      "Snapshots are on by default and can be turned off for one time: the tick in the approval window and in Approve a time…, and Snapshots off / Snapshots on next to each approved time in Settings → Server access",
+    ],
+  },
+  {
     version: '1.6.36',
     date: '14 Dec 2026',
     items: [

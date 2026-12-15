@@ -177,6 +177,7 @@ const api: HubApi = {
   accessInspectSource: () => ipcRenderer.invoke('hub:accessInspectSource'),
   accessRevoke: (id) => ipcRenderer.invoke('hub:accessRevoke', id),
   accessAddTimeGrant: (g) => ipcRenderer.invoke('hub:accessAddTimeGrant', g),
+  accessTimeGrantSnapshots: (id, on) => ipcRenderer.invoke('hub:accessTimeGrantSnapshots', id, on),
   accessRemoveTimeGrant: (id) => ipcRenderer.invoke('hub:accessRemoveTimeGrant', id),
   accessForgetPin: (key) => ipcRenderer.invoke('hub:accessForgetPin', key),
   accessInstall: (part) => ipcRenderer.invoke('hub:accessInstall', part),

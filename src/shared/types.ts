@@ -677,6 +677,18 @@ export interface AccessTimeGrant {
    * iagenthub-… of exactly these VMs may be made, rolled back and removed, and the VMs started; nothing else.
    */
   snapshots?: AccessMaintSnapshot[];
+  /** The name of the snapshots iAgentHub makes in this time (iagenthub-<day>-<time>). */
+  snapName?: string;
+  /** The servers whose VM iAgentHub has made a snapshot of in this time (before their first change). */
+  taken?: string[];
+  /** Ticked servers that get no snapshot: not a VM iAgentHub found on a Proxmox host on the list. */
+  noSnapshot?: string[];
+  /** The instances that changed something in this time; one of them ends it with maintenance/done. */
+  usedBy?: string[];
+  /** Keep the snapshots after the time instead of removing them when all is well (only when the user asked for it). */
+  keep?: boolean;
+  /** The user turned snapshots off for this time (they are on by default). */
+  snapOff?: boolean;
   at: number;
 }
 
@@ -1127,7 +1139,10 @@ export interface HubApi {
   accessInspectSource(): Promise<{ ok: boolean; error?: string; count?: number; listFields?: string[]; entryFields?: string[]; secretFields?: string[]; found?: { host: boolean; user: boolean } }>;
   accessRevoke(grantId: string | 'all'): Promise<AccessState>;
   /** Approves a time ahead for changes on some servers; date YYYY-MM-DD and time HH:MM are local. */
-  accessAddTimeGrant(g: { entryIds: string[]; date: string; time: string; minutes: number; agent: AgentKind; scheduleId?: string }): Promise<AccessState>;
+  /** iAgentHub looks for each server's VM on the Proxmox hosts on the list, for a snapshot before its first change. */
+  accessAddTimeGrant(g: { entryIds: string[]; date: string; time: string; minutes: number; agent: AgentKind; scheduleId?: string; noSnapshots?: boolean }): Promise<AccessState>;
+  /** Snapshots on or off for one approved time. */
+  accessTimeGrantSnapshots(id: string, on: boolean): Promise<AccessState>;
   accessRemoveTimeGrant(id: string): Promise<AccessState>;
   accessForgetPin(key: string): Promise<AccessState>;
   accessInstall(part: 'pwsh' | 'module' | 'poshSsh' | 'rdm'): Promise<AccessState>;

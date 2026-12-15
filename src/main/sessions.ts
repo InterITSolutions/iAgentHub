@@ -111,6 +111,9 @@ const ENDED = ']7791;iagenthub-agent-ended';
 const ENDED_SEQ = '\x1b' + ENDED + '\x07';
 const PS_ENDED = ` } finally { [Console]::Write([char]27 + '${ENDED}' + [char]7) }`;
 const SH_ENDED = `; printf '\\033${ENDED}\\007'`;
+/** Claude started again by "claude" in the chat's own terminal (psClaudeAgain): it says when it ends, like a start from the app. */
+const STARTED = ']7791;iagenthub-agent-started';
+const STARTED_SEQ = '\x1b' + STARTED + '\x07';
 
 /** A text for an agent that can not be put on a command line. */
 function promptFile(text: string): string {
@@ -177,6 +180,33 @@ function buildCodexLaunch(
   return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: prompt, sysEnv: sys, exe: found?.file, trustEnv: trust, addDirEnv: addDir };
 }
 
+/**
+ * "claude" typed in a chat's own terminal after Claude ended there continues that chat's conversation, with the same
+ * instructions, instead of starting another one that the chat would then lose track of. With options (claude --version,
+ * claude update) it is Claude Code as usual. The conversation id and options are checked here, so they are safe to put in.
+ */
+function psClaudeAgain(claudeArgs: string[]): string {
+  const at = claudeArgs.findIndex((a) => a === '--resume' || a === '--session-id');
+  const id = at >= 0 ? claudeArgs[at + 1] : '';
+  if (!UUID_RE.test(id ?? '')) return '';
+  const rest = claudeArgs.filter((_a, i) => i !== at && i !== at + 1);
+  if (!rest.every((a) => /^[A-Za-z0-9._:=-]{1,80}$/.test(a))) return '';
+  const extra = rest.map((a) => ` '${a}'`).join('') + (process.env.IAGENTHUB_SETTINGS ? ' --settings $env:IAGENTHUB_SETTINGS' : '');
+  return (
+    '; function global:claude { ' +
+    '$c = Get-Command claude -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1; ' +
+    "if (-not $c) { Write-Host 'Claude Code was not found.'; return }; " +
+    'if ($args.Count) { & $c.Source @args; return }; ' +
+    "$d = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }; " +
+    `$how = if (Get-ChildItem -LiteralPath (Join-Path $d 'projects') -Filter '${id}.jsonl' -Recurse -Depth 1 -ErrorAction SilentlyContinue | Select-Object -First 1) { '--resume' } else { '--session-id' }; ` +
+    "Write-Host 'iAgentHub: continuing the conversation of this chat.'; " +
+    `[Console]::Write([char]27 + '${STARTED}' + [char]7); ` +
+    `try { & $c.Source $how '${id}'${extra} --append-system-prompt $env:IAGENTHUB_SYSTEM` +
+    PS_ENDED +
+    ' }'
+  );
+}
+
 function buildLaunch(claudeArgs: string[], prompt?: string, extraSystem = '', more = ''): { file: string; args: string[]; promptEnv?: string; sysEnv: string } {
   const system = HUB_SYSTEM_PROMPT + more + (extraSystem ? ` ${extraSystem}` : '');
   if (process.platform === 'win32') {
@@ -191,6 +221,7 @@ function buildLaunch(claudeArgs: string[], prompt?: string, extraSystem = '', mo
       promptEnv = pwsh ? prompt : escapeForLegacyPowerShell(prompt);
     }
     cmd += PS_ENDED;
+    cmd += psClaudeAgain(claudeArgs);
     return { file: pwsh ?? 'powershell.exe', args: ['-NoLogo', '-NoExit', '-Command', cmd], promptEnv, sysEnv };
   }
   const sh = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
@@ -360,8 +391,8 @@ const HUB_SYSTEM_PROMPT =
   'Some servers run reading commands without asking (the list says which): plain reading commands such as cat, grep, journalctl, systemctl status, apt list or docker ps, on Windows Get-Service, Get-WinEvent or Get-CimInstance, and GET calls of the API, run at once; anything that could change something, or that iAgentHub can not tell is only reading, waits for the user’s approval. ' +
   'If the user says no, do not ask again. Never try to read passwords from Remote Desktop Manager yourself. ' +
   'When the user wants changes done at a set time, such as updates tonight, ask for a maintenance time: write JSON to a file, then curl.exe -s -X POST http://127.0.0.1:47821/access/maintenance -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN" --data-binary "@<file>". ' +
-  'Format: {"servers":["name from the list"],"date":"YYYY-MM-DD","time":"02:00","minutes":60,"task":"the whole job, as you would write it to a colleague","snapshots":[{"server":"name from the list","pve":"its Proxmox host from the list","vmid":105}],"wave":10}; leave out "date" for the next time it is that time. ' +
-  'Before you ask, find for each server that is a VM on a Proxmox host on your list its VM id (GET /cluster/resources?type=vm on that host, and compare the VM\'s address) and put it in "snapshots": a snapshot is made before its update and removed when it runs again ("keepSnapshots":true keeps it until the next maintenance). ' +
+  'Format: {"servers":["name from the list"],"date":"YYYY-MM-DD","time":"02:00","minutes":60,"task":"the whole job, as you would write it to a colleague","wave":10}; leave out "date" for the next time it is that time. ' +
+  'iAgentHub itself finds each server\'s VM on the Proxmox hosts on your list, makes a snapshot before the first change and removes it when all runs again; "snapshots" is only needed for a VM it would not find, and "keepSnapshots":true only when the user asks to keep them. ' +
   'It updates one server first, then "wave" servers at the same time (1 to 25, 10 when left out). Give about 15 minutes per wave and 15 more, for example 60 minutes for 20 servers in waves of 10. ' +
   'The user is asked; if they approve, iAgentHub starts a scheduled chat at that time that may change those servers until the time ends. Never ask for such a time on your own. ' +
   'When you write an email for the user (Gmail, or Outlook through Microsoft 365), do not add a signature or a name block at the end: iAgentHub adds the user’s own signature when the email is saved or sent. ' +
@@ -392,8 +423,8 @@ const CODEX_SERVER_PROMPT =
   'Some servers run reading commands without asking (the list says which): plain reading commands such as cat, grep, journalctl, systemctl status, apt list or docker ps, on Windows Get-Service, Get-WinEvent or Get-CimInstance, and GET calls of the API, run at once; anything that could change something, or that iAgentHub can not tell is only reading, waits for the user’s approval. ' +
   'If the user says no, do not ask again. Never read files of Remote Desktop Manager or of iAgentHub yourself, and never try to read passwords. ' +
   'When the user wants changes done at a set time, such as updates tonight, ask for a maintenance time: write JSON to a file, then curl.exe -s -X POST http://127.0.0.1:47821/access/maintenance -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN" --data-binary "@<file>". ' +
-  'Format: {"servers":["name from the list"],"date":"YYYY-MM-DD","time":"02:00","minutes":60,"task":"the whole job, as you would write it to a colleague","snapshots":[{"server":"name from the list","pve":"its Proxmox host from the list","vmid":105}],"wave":10}; leave out "date" for the next time it is that time. ' +
-  'Before you ask, find for each server that is a VM on a Proxmox host on your list its VM id (GET /cluster/resources?type=vm on that host, and compare the VM\'s address) and put it in "snapshots": a snapshot is made before its update and removed when it runs again ("keepSnapshots":true keeps it until the next maintenance). ' +
+  'Format: {"servers":["name from the list"],"date":"YYYY-MM-DD","time":"02:00","minutes":60,"task":"the whole job, as you would write it to a colleague","wave":10}; leave out "date" for the next time it is that time. ' +
+  'iAgentHub itself finds each server\'s VM on the Proxmox hosts on your list, makes a snapshot before the first change and removes it when all runs again; "snapshots" is only needed for a VM it would not find, and "keepSnapshots":true only when the user asks to keep them. ' +
   'It updates one server first, then "wave" servers at the same time (1 to 25, 10 when left out). Give about 15 minutes per wave and 15 more, for example 60 minutes for 20 servers in waves of 10. ' +
   'The user is asked; if they approve, iAgentHub starts a scheduled chat at that time that may change those servers until the time ends. Never ask for such a time on your own.';
 
@@ -996,7 +1027,18 @@ export class SessionManager extends EventEmitter {
 
   private pushData(e: Entry, d: string) {
     // With its escape and end characters: the bare words shown in a file or an answer do not count.
-    if ((e.buffer.slice(-ENDED_SEQ.length) + d).includes(ENDED_SEQ)) e.agentEnded = true;
+    const tail = e.buffer.slice(-Math.max(ENDED_SEQ.length, STARTED_SEQ.length)) + d;
+    // Started again in its own terminal, in the chat's conversation: as a fresh start (the trust question may come again).
+    if (tail.includes(STARTED_SEQ) && e.agentEnded && tail.lastIndexOf(STARTED_SEQ) > tail.lastIndexOf(ENDED_SEQ)) {
+      e.agentEnded = false;
+      e.sawHook = false;
+      e.trustWaiting = false;
+      e.trustAnswered = false;
+      e.spawnedAt = Date.now();
+      e.startPrompt = undefined;
+      this.setStatus(e, 'starting', { activity: undefined, waitingReason: undefined });
+    }
+    if (tail.includes(ENDED_SEQ) && tail.lastIndexOf(ENDED_SEQ) > tail.lastIndexOf(STARTED_SEQ)) e.agentEnded = true;
     if (agentOf(e.meta) === 'codex') this.codexScreen(e, d);
     else this.claudeScreen(e, d);
     e.buffer += d;
@@ -1045,8 +1087,26 @@ export class SessionManager extends EventEmitter {
       const i = scr.lastIndexOf('\u276f');
       return i >= 0 ? scr.slice(i + 1, i + 40) : '';
     };
+    // The screen is read only when Claude has drawn it again after the last key and then stayed quiet for a moment.
+    // When many chats start at once Claude draws slowly: a second arrow sent before the first one was drawn went
+    // round the list back to "No, exit", while the screen still showed Yes, and Enter then said No.
+    let keyAt = e.offset;
+    let seen = e.offset;
+    let quietSince = Date.now();
+    const until = Date.now() + 30_000;
+    const leave = () => {
+      e.trustWaiting = true;
+      this.setStatus(e, 'waiting', { waitingReason: 'Asks whether you trust this folder' });
+    };
     const step = () => {
       if (!proc || e.proc !== proc) return;
+      if (Date.now() > until) return leave();
+      if (e.offset !== seen) {
+        seen = e.offset;
+        quietSince = Date.now();
+        return void setTimeout(step, 100);
+      }
+      if (Date.now() - quietSince < 500 || (moves > 0 && e.offset === keyAt)) return void setTimeout(step, 100);
       if (/^\s*(\d\.\s*)?Yes,?\s*(I\s*trust|proceed)/i.test(chosen())) {
         proc.write('\r');
         this.sendStartPrompt(e, proc);
@@ -1055,16 +1115,13 @@ export class SessionManager extends EventEmitter {
         }, 6000);
         return;
       }
-      if (moves >= 3) {
-        e.trustWaiting = true;
-        this.setStatus(e, 'waiting', { waitingReason: 'Asks whether you trust this folder' });
-        return;
-      }
+      if (moves >= 3) return leave();
       moves++;
+      keyAt = e.offset;
       proc.write('\x1b[B');
-      setTimeout(step, 400);
+      setTimeout(step, 100);
     };
-    setTimeout(step, 500);
+    setTimeout(step, 300);
   }
 
   /**

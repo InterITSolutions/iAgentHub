@@ -584,6 +584,9 @@ async function init() {
   else delete process.env.IAGENTHUB_SETTINGS;
   access.on('changed', (st) => send('hub:access', st));
   access.on('answered', (id: string, choice: AccessChoice) => void telegram.closeApproval(id, choice));
+  access.on('snapshotsLeft', (text: string) => {
+    if (Notification.isSupported()) new Notification({ title: 'Snapshots were kept', body: text.slice(0, 250) }).show();
+  });
   access.on('request', (r: AccessRequest) => {
     if (r.id) void telegram.askApproval(r, !!win?.isFocused());
     if (!win?.isFocused()) win?.flashFrame(true);
@@ -911,9 +914,15 @@ async function handleAccess(c: AccessCall): Promise<{ status: number; text: stri
     return access.run(s.id, displayName(s), 'api', entry, { method: h('x-method') || c.query.get('method') || 'GET', path: h('x-path') || c.query.get('path') || '', body: c.body || undefined, timeout, full: /^full$/i.test(h('x-account')) }, agent);
   if (c.route === '/access/maintenance') return askMaintenance(s, c.body);
   if (c.route === '/access/maintenance/done') {
-    const n = access.endMaintenance(s.id);
-    return n
-      ? { status: 200, text: 'The approved time has ended. Changes on these servers ask the user again.' }
+    let keep: unknown = [];
+    try {
+      keep = c.body.trim() ? (JSON.parse(c.body) as { keep?: unknown }).keep ?? [] : [];
+    } catch {
+      return { status: 400, text: 'Send nothing, or JSON: {"keep":["server name"]} for the servers whose snapshot stays.' };
+    }
+    const r = await access.endMaintenance(s.id, keep);
+    return r.ended
+      ? { status: 200, text: `The approved time has ended. Changes on these servers ask the user again.${r.lines.length ? '\n' + r.lines.join('\n') : ''}` }
       : { status: 200, text: 'There is no approved time running for this chat.' };
   }
   return { status: 404, text: 'Use /access/list, /access/ssh, /access/ps, /access/api or /access/maintenance.' };
@@ -958,14 +967,15 @@ async function askMaintenance(s: HubSession, body: string): Promise<{ status: nu
   if ('error' in t) return { status: 400, text: t.error };
   const start = new Date(`${date}T${time.padStart(5, '0')}:00`);
   if (!(start.getTime() > now.getTime() + 60_000)) return { status: 400, text: 'That time is already over (or starts within a minute). Choose a later time.' };
-  // Each VM's snapshot, checked by iAgentHub itself before the user sees it.
-  const sn = await access.maintenanceSnapshots(raw.snapshots, t.ids, agent);
+  // Each VM's snapshot, found and checked by iAgentHub itself before the user sees it.
+  const sn = await access.grantSnapshots(raw.snapshots, t.ids, agent);
   if ('error' in sn) return { status: 400, text: sn.error };
   const snaps = sn.list;
   const noSnap = t.names.filter((_n, i) => !snaps.some((x) => x.serverId === t.ids[i]));
   const endAt = new Date(start.getTime() + minutes * 60_000);
   const hm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   const day = start.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+  let snapsOn = true;
   const run = async (): Promise<boolean> => {
     if (!win || win.isDestroyed()) return false;
     focusWindow();
@@ -978,23 +988,25 @@ async function askMaintenance(s: HubSession, body: string): Promise<{ status: nu
         `Servers: ${t.names.join(', ')}\nWhen: ${day}, ${hm(start)} to ${hm(endAt)}\n\nWhat it will do:\n${task.length > 900 ? `${task.slice(0, 900)}…` : task}\n\n` +
         (t.names.length > 1 ? `In waves: first one server, then up to ${wave} at the same time. It stops at the first problem.\n\n` : '') +
         (snaps.length
-          ? `Before the update, a snapshot of each VM:\n${snaps
+          ? `Before the first change on each VM, iAgentHub makes its snapshot itself:\n${snaps
               .slice(0, 25)
               .map((x) => `  ${x.serverName}: VM ${x.vmid}${x.vmName ? ` (${x.vmName})` : ''} on ${x.pveName}, ${x.match === 'address' ? 'its address matches' : 'by its name only'}`)
               .join('\n')}${snaps.length > 25 ? `\n  and ${snaps.length - 25} more` : ''}\n` +
-            `On the Proxmox hosts it may only make, roll back and remove its own snapshots (iagenthub-…) of these VMs, and start them; nothing else there. ` +
-            `${keep ? 'The snapshots stay until the next maintenance of the VM.' : 'Each snapshot is removed when everything runs again after the update.'}\n` +
-            (noSnap.length ? `No snapshot (not a VM on a Proxmox host on the list): ${noSnap.join(', ')}\n` : '') +
+            `If a snapshot fails, nothing is changed on that server. On the Proxmox hosts the chat may only roll back and remove these snapshots and start these VMs; nothing else there. ` +
+            `${keep ? 'The snapshots stay after the work.' : 'When the work is done, iAgentHub removes the snapshot of every server that runs as before, and keeps the others.'}\n` +
+            (noSnap.length ? `No snapshot (no VM of it found on a Proxmox host on the list): ${noSnap.join(', ')}\n` : '') +
             '\n'
-          : `No snapshots: none of these servers was given as a VM on a Proxmox host on the list.\n\n`) +
+          : `No snapshots: iAgentHub found none of these servers as a VM on a Proxmox host on the list.\n\n`) +
         `At ${hm(start)} iAgentHub starts a scheduled ${agent === 'codex' ? 'Codex' : 'Claude'} chat for this, in ${s.worktreePath || s.cwd}. ` +
         `Only that chat, and only until ${hm(endAt)}, may change these servers without asking. Before and after, changes ask as always. ` +
         'You can take it back in Settings → Server access, and the task in Scheduled tasks.',
+      ...(snaps.length ? { checkboxLabel: 'Make the snapshots (recommended)', checkboxChecked: true } : {}),
       buttons: ['Approve', 'No'],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
     });
+    snapsOn = !snaps.length || r.checkboxChecked !== false;
     return r.response === 0;
   };
   const p = askChain.then(run, run);
@@ -1008,14 +1020,14 @@ async function askMaintenance(s: HubSession, body: string): Promise<{ status: nu
       name,
       cwd: s.worktreePath || s.cwd,
       agent,
-      task: maintenancePrompt(t.names, task, hm(endAt), displayName(s), { snaps, keep, wave, stamp: date.replace(/-/g, '') }),
+      task: maintenancePrompt(t.names, task, hm(endAt), displayName(s), { snaps, keep, wave, stamp: `${date.replace(/-/g, '')}-${time.padStart(5, '0').replace(':', '')}` }),
       worktree: false,
       enabled: true,
       when: { kind: 'once', time: time.padStart(5, '0'), date },
     });
     const made = schedules.all().find((x) => !before.has(x.id));
     if (!made) throw new Error('the scheduled task was not made');
-    access.addTimeGrant({ entryIds: t.ids, date, time, minutes, agent, scheduleId: made.id, snapshots: snaps });
+    access.addTimeGrant({ entryIds: t.ids, date, time, minutes, agent, scheduleId: made.id, snapshots: snaps, keep, noSnapshots: !snapsOn });
   } catch (e) {
     return { status: 500, text: `It was approved, but could not be planned: ${(e as Error).message}. Tell the user.` };
   }
@@ -1042,16 +1054,12 @@ function maintenancePrompt(
     'How:\n' +
     '1. Before changing anything, write down on each server what runs: services (systemctl list-units --type=service --state=running, or Get-Service | Where-Object Status -eq Running on Windows), containers (docker ps, pct list, qm list) and listening ports (ss -tlnp). Keep that list in your answer.\n' +
     (o.snaps.length
-      ? `2. Before you change a VM, make its snapshot on its Proxmox host, and change it only when the snapshot is done:\n${o.snaps
+      ? `2. Snapshots: iAgentHub makes the snapshot ${snapName} of a VM itself, just before your first change on it, and tells you so in that command's answer (unless the user turned snapshots off for this time: then no answer mentions one, and there is none to roll back to). Do not make snapshots yourself. These VMs get one:\n${o.snaps
           .map((x) => `   - ${x.serverName}: VM ${x.vmid} (${x.type}) on node ${x.node}, host "${x.pveName}"`)
           .join('\n')}\n` +
-        `   Make it: ${api} with X-Method: POST, X-Path: /nodes/<node>/<qemu|lxc>/<vmid>/snapshot and the body {"snapname":"${snapName}","description":"Before the maintenance of ${o.stamp}"}. ` +
-        'It answers with a task id (UPID); read GET /nodes/<node>/tasks/<UPID>/status until it is stopped, and check that exitstatus is OK. If the snapshot fails, do not change that VM; say so in the report.\n' +
-        (o.keep
-          ? `   The snapshot stays after the maintenance. Before making it, remove the older snapshots of that VM whose name starts with iagenthub- (GET .../snapshot lists them; DELETE .../snapshot/<name>), so only the newest one stays.\n`
-          : '   When the VM runs again as before (step 5), remove its snapshot: DELETE /nodes/<node>/<qemu|lxc>/<vmid>/snapshot/' + snapName + ', and wait for its task.\n') +
-        '   On the Proxmox hosts you may only make, roll back and remove snapshots named iagenthub-… of exactly these VMs, and start these VMs. Anything else there would ask the user, who is asleep: do not try it.\n' +
-        (noSnap.length ? `   No snapshot for: ${noSnap.join(', ')} (not a VM on a Proxmox host on your list); be all the more careful there.\n` : '')
+        '   If iAgentHub answers that it could not make the snapshot, nothing was changed there: leave that server alone and say so in the report.\n' +
+        `   For a rollback (step 6) use ${api}. On the Proxmox hosts you may only roll back to and remove these snapshots and start these VMs. Anything else there would ask the user, who is asleep: do not try it.\n` +
+        (noSnap.length ? `   No snapshot for: ${noSnap.join(', ')} (no VM of it found on a Proxmox host on your list); be all the more careful there.\n` : '')
       : '2. There are no snapshots for these servers; be careful.\n') +
     `3. Order: first one server, the one that matters least if you can tell, all the way through (snapshot, update, restart if needed, check). Only when it runs again as before, go on in waves of up to ${o.wave} servers at the same time: ` +
     'snapshots of all of the wave, then start the update on all of them at once, then check all of them. Start the next wave only when every server of this one runs again as before. ' +
@@ -1063,9 +1071,14 @@ function maintenancePrompt(
     '5. Restart only if the updates need it (for example /var/run/reboot-required) and the work above allows it. On a Proxmox host, never restart the host itself unless the work above says so. After a restart, wait until the server answers again. ' +
     'Then check that everything from step 1 runs again and the applications answer (for example their port or health page); start what does not, and check again.\n' +
     `6. If a server does not run again as before and you can not fix it within 10 minutes${o.snaps.length ? ': roll its VM back to the snapshot (POST /nodes/<node>/<qemu|lxc>/<vmid>/snapshot/' + snapName + '/rollback, then POST /nodes/<node>/<qemu|lxc>/<vmid>/status/start if it is stopped), check that it runs as before, and keep that snapshot. Data written on it since the snapshot is lost, so say so in the report. Then' : ':'} finish the checks of this wave, start no new wave, and write what happened.\n` +
+    'Then end the approved time, so nothing stays allowed longer than needed: curl.exe -s -X POST http://127.0.0.1:47821/access/maintenance/done -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN"' +
+    (o.snaps.length
+      ? ` --data-binary '{"keep":["<server>"]}', listing in "keep" every server that does not run as before or that you rolled back (an empty list when all is well). ` +
+        `iAgentHub then ${o.keep ? 'keeps all snapshots, as the user asked' : 'removes the snapshots of all the other servers'} and answers what it did.\n`
+      : '.\n') +
     'End with a short report per server: what was updated, whether it was restarted, whether everything runs as before' +
-    (o.snaps.length ? ', and what happened to its snapshot' : '') +
-    '. Then end the approved time, so nothing stays allowed longer than needed: curl.exe -s -X POST http://127.0.0.1:47821/access/maintenance/done -H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Token: $env:IAGENTHUB_TOKEN"'
+    (o.snaps.length ? ', and what happened to its snapshot (from the answer of maintenance/done)' : '') +
+    '.'
   );
 }
 
@@ -1494,7 +1507,23 @@ function registerIpc() {
   ipcMain.handle('hub:accessSetSource', (_e, src: { kind?: string; url?: string; key?: string; secret?: string }) => access.setSource(src ?? {}));
   ipcMain.handle('hub:accessInspectSource', () => access.inspectSource());
   ipcMain.handle('hub:accessRevoke', (_e, id: string) => access.revoke(String(id)));
-  ipcMain.handle('hub:accessAddTimeGrant', (_e, g: Parameters<AccessManager['addTimeGrant']>[0]) => access.addTimeGrant(g));
+  ipcMain.handle('hub:accessAddTimeGrant', async (_e, g: Parameters<AccessManager['addTimeGrant']>[0]) => {
+    // The VMs to snapshot are found by iAgentHub here; nothing about them is taken from the window.
+    const ids = Array.isArray(g?.entryIds) ? g.entryIds.map(String) : [];
+    const agent = g?.agent === 'codex' ? 'codex' : 'claude';
+    const sn = await access.grantSnapshots(undefined, ids, agent);
+    return access.addTimeGrant({
+      entryIds: ids,
+      date: g.date,
+      time: g.time,
+      minutes: g.minutes,
+      agent,
+      ...(g.scheduleId ? { scheduleId: g.scheduleId } : {}),
+      snapshots: 'list' in sn ? sn.list : [],
+      noSnapshots: g.noSnapshots === true,
+    });
+  });
+  ipcMain.handle('hub:accessTimeGrantSnapshots', (_e, id: string, on: boolean) => access.setTimeGrantSnapshots(String(id), on === true));
   ipcMain.handle('hub:accessRemoveTimeGrant', (_e, id: string) => access.removeTimeGrant(String(id)));
   ipcMain.handle('hub:accessForgetPin', (_e, key: string) => access.forgetPin(String(key)));
   ipcMain.handle('hub:accessInstall', (_e, part: 'pwsh' | 'module' | 'poshSsh' | 'rdm') => {

@@ -115,6 +115,7 @@ function TimeGrantDialog({ st, servers, onClose, onState }: { st: AccessState; s
   const [time, setTime] = useState('02:00');
   const [minutes, setMinutes] = useState(120);
   const [forWho, setForWho] = useState('');
+  const [snaps, setSnaps] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -127,7 +128,7 @@ function TimeGrantDialog({ st, servers, onClose, onState }: { st: AccessState; s
     setBusy(true);
     setError('');
     try {
-      onState(await hub.accessAddTimeGrant({ entryIds: ids.filter((id) => usable.some((e) => e.id === id)), date, time, minutes, agent, ...(task ? { scheduleId: task.id } : {}) }));
+      onState(await hub.accessAddTimeGrant({ entryIds: ids.filter((id) => usable.some((e) => e.id === id)), date, time, minutes, agent, ...(task ? { scheduleId: task.id } : {}), ...(snaps ? {} : { noSnapshots: true }) }));
       onClose();
     } catch (e) {
       setError(errorText(e));
@@ -187,6 +188,12 @@ function TimeGrantDialog({ st, servers, onClose, onState }: { st: AccessState; s
             </label>
           ))}
         </div>
+        <label className="ap-keep tg-snap">
+          <input type="checkbox" checked={snaps} onChange={(ev) => setSnaps(ev.target.checked)} />
+          <span>
+            Snapshot before the first change on each server that is a VM on a Proxmox host on the list. It is removed when the agent reports that all runs as before, and kept when not.
+          </span>
+        </label>
         {error && <div className="git-error">{error}</div>}
       </div>
       <div className="ap-actions">
@@ -194,7 +201,7 @@ function TimeGrantDialog({ st, servers, onClose, onState }: { st: AccessState; s
           Cancel
         </button>
         <button className="btn primary" disabled={busy || !ids.some((id) => usable.some((e) => e.id === id))} onClick={() => void approve()}>
-          {busy ? 'Approving…' : 'Approve this time'}
+          {busy ? (snaps ? 'Finding the VMs…' : 'Approving…') : 'Approve this time'}
         </button>
       </div>
     </Modal>
@@ -769,9 +776,24 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
               </div>
               <div className="set-desc">
                 {names} · {t.scheduleId ? `only the scheduled task “${t.scheduleName ?? ''}”` : `any ${AGENT_LABEL[t.agent]} instance`}
-                {t.snapshots?.length ? ` · snapshots of ${t.snapshots.map((x) => `VM ${x.vmid} on ${x.pveName}`).join(', ')}` : ''}
+                {t.snapshots?.length
+                  ? t.snapOff
+                    ? ' · snapshots off'
+                    : ` · snapshot of ${t.snapshots.map((x) => `${x.serverName} (VM ${x.vmid} on ${x.pveName}${(t.taken ?? []).includes(x.serverId) ? ', made' : ''})`).join(', ')}`
+                  : ''}
+                {t.noSnapshot?.length ? ` · no snapshot for ${t.noSnapshot.join(', ')} (no VM found on a Proxmox host on the list)` : ''}
               </div>
             </div>
+            {!!t.snapshots?.length && (
+              <button
+                className="btn small ghost"
+                disabled={!!busy}
+                title={t.snapOff ? 'Make a snapshot before the first change on each VM in this time' : 'No snapshots in this time; snapshots already made stay'}
+                onClick={() => void act('timegrant', () => hub.accessTimeGrantSnapshots(t.id, !!t.snapOff))}
+              >
+                {t.snapOff ? 'Snapshots on' : 'Snapshots off'}
+              </button>
+            )}
             <button className="btn small" disabled={!!busy} onClick={() => void act('timegrant', () => hub.accessRemoveTimeGrant(t.id))}>
               Take back
             </button>
