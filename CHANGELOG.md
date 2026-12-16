@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.39 (16 Dec 2026)
+
+- Another iAgentHub window, for a second screen: the button with two squares at the top (or New window above a chat) opens the whole app once more, with its own list of chats. Click a chat in its list to open it there, as in the main window. Both windows can show the same chat; the one you use gives it its size. Each window opens again with the chat it showed when iAgentHub starts
+- Menu shortcuts and files a chat opens go to the window in front, or to the one that shows that chat
+- Overview: rest the pointer on an agent and a small look at its chat opens beside it: its state, what it said last and its live terminal, at the line it writes now. Click to open the chat itself
+- Overview in more colour: each group on the map has a colour of its own, Claude and Codex wear their own colour round each agent, and the sky behind has more light
+- The buttons above a chat go onto a second line in a narrow window, instead of covering the chat's name
+- Cross-check: when the Git check takes longer than Claude waits for an answer (or fails), the push is now stopped with a note to try again, instead of going through. The checking chat runs by itself only commands known to read (and plain Git reads); anything else asks you first
+
 ## 1.6.38 (16 Dec 2026)
 
 - Tasks at a set time from a chat: ask a chat for something at a set time (a post on Thursday at 15:03, a check every morning) and it plans it with iAgentHub. You approve it in a window that shows when, where and the whole task; only then is it kept. It runs at its time also after iAgentHub was updated or closed, or the computer started again. A chat sees and removes only the tasks it planned. Claude's own scheduling, which ended with its terminal, is turned to iAgentHub for anything at a set time; short repeats while it works stay with Claude

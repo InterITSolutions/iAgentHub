@@ -392,11 +392,11 @@ export interface CrossCheck {
 }
 
 /** A window besides the main one: chats moved out of the main window, or the overview on its own (e.g. on a second screen). */
-export type WindowKind = 'chats' | 'wall';
+export type WindowKind = 'chats' | 'wall' | 'app';
 
 export interface SavedWindow {
   kind: WindowKind;
-  /** The chats in it (chats windows). */
+  /** The chats in it (chats windows), or the chat it shows (a whole iAgentHub window). */
   ids: string[];
   bounds?: { x: number; y: number; width: number; height: number };
   maximized?: boolean;

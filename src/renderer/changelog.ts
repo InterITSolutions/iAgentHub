@@ -1,6 +1,18 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.39',
+    date: '16 Dec 2026',
+    items: [
+      "Another iAgentHub window, for a second screen: the button with two squares at the top (or New window above a chat) opens the whole app once more, with its own list of chats. Click a chat in its list to open it there, as in the main window. Both windows can show the same chat; the one you use gives it its size. Each window opens again with the chat it showed when iAgentHub starts",
+      "Menu shortcuts and files a chat opens go to the window in front, or to the one that shows that chat",
+      "Overview: rest the pointer on an agent and a small look at its chat opens beside it: its state, what it said last and its live terminal, at the line it writes now. Click to open the chat itself",
+      "Overview in more colour: each group on the map has a colour of its own, Claude and Codex wear their own colour round each agent, and the sky behind has more light",
+      "The buttons above a chat go onto a second line in a narrow window, instead of covering the chat's name",
+      "Cross-check: when the Git check takes longer than Claude waits for an answer (or fails), the push is now stopped with a note to try again, instead of going through. The checking chat runs by itself only commands known to read (and plain Git reads); anything else asks you first",
+    ],
+  },
+  {
     version: '1.6.38',
     date: '16 Dec 2026',
     items: [

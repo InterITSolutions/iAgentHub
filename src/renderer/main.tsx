@@ -22,5 +22,9 @@ hub.onRefit((id) => refitTerminals(id));
 
 // The main window, or another one: chats moved out of it, or the overview on its own.
 const kind = new URLSearchParams(location.search).get('w');
-createRoot(document.getElementById('root')!).render(kind === 'chats' ? <ChatsWindow /> : kind === 'wall' ? <WallWindow /> : <App />);
+// Another whole-app window starts on the chat it was opened with (or showed last time).
+const startId = new URLSearchParams(location.search).get('chat') || undefined;
+createRoot(document.getElementById('root')!).render(
+  kind === 'chats' ? <ChatsWindow /> : kind === 'wall' ? <WallWindow /> : kind === 'app' ? <App secondary startId={startId} /> : <App />,
+);
 

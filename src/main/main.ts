@@ -123,6 +123,23 @@ function anyFocused() {
   return allWindows().some((w) => w.isFocused());
 }
 
+/** The window in front, of those that show the whole app (the main one when none is in front). */
+function frontAppWindow(): BrowserWindow | undefined {
+  const front = [...extras.values()].find((x) => x.kind === 'app' && !x.win.isDestroyed() && x.win.isFocused());
+  return front?.win ?? (win && !win.isDestroyed() ? win : undefined);
+}
+
+/** A menu command or file to open goes to one window: the one in front. */
+function sendFront(channel: string, ...args: unknown[]) {
+  frontAppWindow()?.webContents.send(channel, ...args);
+}
+
+/** A whole-app window that shows this chat now. */
+function appWindowShowing(id: string): BrowserWindow | undefined {
+  const all = [...extras.values()].filter((x) => x.kind === 'app' && !x.win.isDestroyed() && x.ids[0] === id);
+  return (all.find((x) => x.win.isFocused()) ?? all[0])?.win;
+}
+
 /** To every window: each shows what it has of it. */
 function send(channel: string, ...args: unknown[]) {
   for (const w of allWindows()) w.webContents.send(channel, ...args);
@@ -144,6 +161,14 @@ function selectChat(id: string) {
     x.win.show();
     x.win.focus();
     x.win.webContents.send('hub:select', id);
+    return;
+  }
+  // Shown in another whole-app window: that one comes forward; else the main window shows it.
+  const other = selectedId === id ? undefined : appWindowShowing(id);
+  if (other) {
+    if (other.isMinimized()) other.restore();
+    other.show();
+    other.focus();
     return;
   }
   if (win && !win.isDestroyed()) win.webContents.send('hub:select', id);
@@ -218,18 +243,20 @@ function openExtraWindow(kind: WindowKind, ids: string[], saved?: SavedWindow) {
   }
   if (kind === 'chats' && !ids.length) return;
   const place = placeWindow(saved);
+  const app = kind === 'app';
   const wall = kind === 'wall';
   const w = new BrowserWindow({
     ...place.bounds,
     minWidth: 560,
     minHeight: 380,
     title: wall ? 'iAgentHub Overview' : 'iAgentHub',
+    ...(app ? { minWidth: 760, minHeight: 480 } : {}),
     backgroundColor: wall ? '#03070b' : '#101113',
     show: false,
     titleBarStyle: 'hidden',
     ...(isMac
       ? { trafficLightPosition: { x: 14, y: 12 } }
-      : { titleBarOverlay: { color: wall ? '#03070b' : '#15161a', symbolColor: '#a5a8ae', height: 36 } }),
+      : { titleBarOverlay: { color: wall ? '#03070b' : app ? '#0b0c0e' : '#15161a', symbolColor: '#a5a8ae', height: app ? 40 : 36 } }),
     icon: path.join(__dirname, '../../build/icon.png'),
     webPreferences: {
       preload: path.join(__dirname, '../preload/preload.js'),
@@ -240,7 +267,7 @@ function openExtraWindow(kind: WindowKind, ids: string[], saved?: SavedWindow) {
     },
   });
   const wid = w.id;
-  extras.set(wid, { win: w, kind, ids: [] });
+  extras.set(wid, { win: w, kind, ids: app ? ids.slice(0, 1) : [] });
   if (kind === 'chats') setWindowChats(wid, ids);
   w.once('ready-to-show', () => {
     if (place.maximize) w.maximize();
@@ -269,7 +296,7 @@ function openExtraWindow(kind: WindowKind, ids: string[], saved?: SavedWindow) {
     send('hub:refit');
     saveWindows();
   });
-  void w.loadFile(path.join(__dirname, '../renderer/index.html'), { query: { w: kind } });
+  void w.loadFile(path.join(__dirname, '../renderer/index.html'), { query: app && ids[0] ? { w: kind, chat: ids[0] } : { w: kind } });
   saveWindows();
 }
 
@@ -278,6 +305,7 @@ function restoreExtraWindows() {
   const known = new Set(manager.list().filter((s) => s.managed).map((s) => s.id));
   for (const saved of prefs.data.extraWindows ?? []) {
     if (saved.kind === 'wall') openExtraWindow('wall', [], saved);
+    else if (saved.kind === 'app') openExtraWindow('app', (saved.ids ?? []).filter((id) => known.has(id)).slice(0, 1), saved);
     else if (saved.kind === 'chats') {
       const ids = (saved.ids ?? []).filter((id) => known.has(id));
       if (ids.length) openExtraWindow('chats', ids, saved);
@@ -628,7 +656,7 @@ async function init() {
     const n = new Notification({ title: `Codex ${u.latest} is available`, body: `You have ${u.installed}. Update it in iAgentHub: Settings → Updates.` });
     n.on('click', () => {
       focusWindow();
-      send('hub:menu', 'updates');
+      sendFront('hub:menu', 'updates');
     });
     n.show();
   });
@@ -851,8 +879,15 @@ async function init() {
       // A path to another computer is not opened: looking at it would offer the user's sign-in there.
       if (!id || isNetworkPath(file)) return;
       const base = manager.folderOf(id) ?? os.homedir();
-      win?.webContents.send('hub:openFile', { id, path: path.resolve(base, file) });
-      focusWindow();
+      // In the window that shows that chat (another whole-app window, or the main one).
+      const there = id === selectedId ? frontAppWindow() : appWindowShowing(id);
+      const target = there ?? win;
+      target?.webContents.send('hub:openFile', { id, path: path.resolve(base, file) });
+      if (target && target !== win) {
+        if (target.isMinimized()) target.restore();
+        target.show();
+        target.focus();
+      } else focusWindow();
     },
     guard: (p, hubId) => {
       // Every email Claude writes gets the user's signature, and nothing goes out without the user's OK.
@@ -1095,7 +1130,7 @@ function createWindow() {
 
   // Development aid: IAGENTHUB_TEST_MODAL=settings|git|history|new opens that window after loading.
   const testModal = process.env.IAGENTHUB_TEST_MODAL;
-  if (testModal) win.webContents.once('did-finish-load', () => setTimeout(() => send('hub:menu', testModal), 1500));
+  if (testModal) win.webContents.once('did-finish-load', () => setTimeout(() => sendFront('hub:menu', testModal), 1500));
 
   // Development aid: IAGENTHUB_TEST_ACCESS=1 shows the approval window for a made-up request.
   if (process.env.IAGENTHUB_TEST_ACCESS)
@@ -1588,11 +1623,11 @@ function buildMenu() {
     {
       label: 'Instance',
       submenu: [
-        { label: 'New Instance', accelerator: 'Cmd+Shift+N', registerAccelerator: false, click: () => send('hub:menu', 'new') },
-        { label: 'Past Conversations', accelerator: 'Cmd+Shift+H', registerAccelerator: false, click: () => send('hub:menu', 'history') },
-        { label: 'Git', accelerator: 'Cmd+Shift+G', registerAccelerator: false, click: () => send('hub:menu', 'git') },
+        { label: 'New Instance', accelerator: 'Cmd+Shift+N', registerAccelerator: false, click: () => sendFront('hub:menu', 'new') },
+        { label: 'Past Conversations', accelerator: 'Cmd+Shift+H', registerAccelerator: false, click: () => sendFront('hub:menu', 'history') },
+        { label: 'Git', accelerator: 'Cmd+Shift+G', registerAccelerator: false, click: () => sendFront('hub:menu', 'git') },
         { type: 'separator' },
-        { label: 'Settings…', accelerator: 'Cmd+,', registerAccelerator: false, click: () => send('hub:menu', 'settings') },
+        { label: 'Settings…', accelerator: 'Cmd+,', registerAccelerator: false, click: () => sendFront('hub:menu', 'settings') },
       ],
     },
     {
@@ -2033,7 +2068,7 @@ function registerIpc() {
   ipcMain.on('hub:resize', (_e, id: string, cols: number, rows: number) => manager.resize(id, cols, rows));
   // ---- Other windows: chats moved out of the main one, the overview on its own ----
   ipcMain.handle('hub:windowOpen', (_e, kind: WindowKind, ids?: string[]) => {
-    if (kind !== 'chats' && kind !== 'wall') throw new Error('Unknown window.');
+    if (kind !== 'chats' && kind !== 'wall' && kind !== 'app') throw new Error('Unknown window.');
     openExtraWindow(kind, Array.isArray(ids) ? ids.map(String) : []);
   });
   ipcMain.handle('hub:windowInfo', (e): WindowInfo => {
@@ -2063,8 +2098,15 @@ function registerIpc() {
   ipcMain.handle('hub:crossChecks', () => crossChecks?.list() ?? []);
   ipcMain.handle('hub:crossCheckAnyway', (_e, author: string) => crossChecks?.anyway(String(author)));
 
-  ipcMain.on('hub:selected', (_e, id: string | null) => {
+  ipcMain.on('hub:selected', (e, id: string | null) => {
     selectedId = id;
+    // A whole-app window remembers the chat it shows, to show it again at the next start.
+    const w = BrowserWindow.fromWebContents(e.sender);
+    const x = w ? extras.get(w.id) : undefined;
+    if (x?.kind === 'app' && id && x.ids[0] !== id) {
+      x.ids = [String(id)];
+      saveWindows();
+    }
     // Switching to an agent of a shared chat: it hears what the other said meanwhile.
     if (id) chats?.catchUp(String(id));
   });

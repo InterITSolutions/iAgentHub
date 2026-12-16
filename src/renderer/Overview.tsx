@@ -14,6 +14,10 @@ const FONT = 'Bahnschrift, "DIN Alternate", "Avenir Next Condensed", "Segoe UI",
 const COLORS: Record<SessionStatus, string> = {
   working: '#56c2e6', waiting: '#f4b740', idle: '#74d39a', error: '#f07178', starting: '#375e74', ended: '#5c6068',
 };
+/** Each group on the map has a colour of its own, so the map reads at a glance. */
+const HUES = ['#5fe1ff', '#b68cff', '#ff7ad9', '#ffb357', '#7dffa8', '#6aa8ff', '#ff8a6a', '#4ff0d0'];
+/** Claude and Codex wear their own colour round each agent. */
+const AGENT_HUE: Record<string, string> = { claude: '#ff9e6b', codex: '#a48bff' };
 const fade = (color: string, alpha: number) => `${color}${Math.round(255 * Math.max(0, Math.min(1, alpha))).toString(16).padStart(2, '0')}`;
 const ease = (t: number) => 1 - (1 - Math.min(1, Math.max(0, t))) ** 3;
 const font = (size: number, bold = false) => `${bold ? '600 ' : ''}${size}px ${FONT}`;
@@ -503,14 +507,16 @@ function sky(ctx: CanvasRenderingContext2D, anim: Animation, width: number, heig
     ctx.fillRect(0, 0, width, height);
   };
   cloud(width * (0.28 + Math.sin(t * 0.031) * 0.06), height * (0.3 + Math.cos(t * 0.027) * 0.07), Math.max(width, height) * 0.55, '#1b6b8a', 0.16);
-  cloud(width * (0.72 + Math.cos(t * 0.023) * 0.05), height * (0.74 + Math.sin(t * 0.035) * 0.06), Math.max(width, height) * 0.5, '#3a2f8f', 0.13);
+  cloud(width * (0.72 + Math.cos(t * 0.023) * 0.05), height * (0.74 + Math.sin(t * 0.035) * 0.06), Math.max(width, height) * 0.5, '#3a2f8f', 0.17);
+  cloud(width * (0.86 + Math.sin(t * 0.019) * 0.05), height * (0.18 + Math.cos(t * 0.021) * 0.06), Math.max(width, height) * 0.38, '#8a2b7f', 0.11);
+  cloud(width * (0.12 + Math.cos(t * 0.017) * 0.04), height * (0.84 + Math.sin(t * 0.025) * 0.05), Math.max(width, height) * 0.34, '#1f7a5c', 0.09);
   const cam = anim.cam;
   for (const st of anim.stars) {
     const px = (((st.x * width + cam.x * st.z * 0.3 + t * 3 * st.z) % width) + width) % width;
     const py = (((st.y * height + cam.y * st.z * 0.3) % height) + height) % height;
     const twinkle = reduced ? 0.75 : 0.55 + 0.45 * Math.sin(t * st.speed + st.phase);
     const size = 0.6 + st.z * 1.5;
-    ctx.fillStyle = fade(st.z > 0.75 ? '#e4fbff' : HOLO, (0.1 + st.z * 0.6) * twinkle * on);
+    ctx.fillStyle = fade(st.z > 0.9 ? HUES[Math.floor(st.phase * 7) % HUES.length] : st.z > 0.75 ? '#e4fbff' : HOLO, (0.1 + st.z * 0.6) * twinkle * on);
     ctx.fillRect(px, py, size, size);
   }
   if (reduced) return;
@@ -603,7 +609,7 @@ function hubCore(ctx: CanvasRenderingContext2D, center: Point, r: number, model:
   ctx.globalAlpha = 1;
 }
 
-function orbitRing(ctx: CanvasRenderingContext2D, orbit: Orbit, p: Point, scene: Scene, anim: Animation, boot: number, model: Overview) {
+function orbitRing(ctx: CanvasRenderingContext2D, orbit: Orbit, p: Point, scene: Scene, anim: Animation, boot: number, model: Overview, hue = HOLO) {
   const draw = ease((boot - 0.24) / 0.52);
   if (!draw) return;
   const team = orbit.system.kind === 'team';
@@ -617,7 +623,7 @@ function orbitRing(ctx: CanvasRenderingContext2D, orbit: Orbit, p: Point, scene:
     const mid = along(start, end, 0.5);
     const bend = Math.min(60, distance(start, end) * 0.18);
     const control = { x: mid.x - ((end.y - start.y) / length) * bend, y: mid.y + ((end.x - start.x) / length) * bend };
-    const color = calling ? COLORS.waiting : HOLO;
+    const color = calling ? COLORS.waiting : hue;
     ctx.beginPath();
     ctx.moveTo(start.x, start.y);
     ctx.quadraticCurveTo(control.x, control.y, end.x, end.y);
@@ -640,17 +646,18 @@ function orbitRing(ctx: CanvasRenderingContext2D, orbit: Orbit, p: Point, scene:
   }
   ctx.setLineDash([2, 6]);
   ctx.lineDashOffset = -anim.spin * 30;
-  arc(ctx, p, orbit.r, -Math.PI / 2, -Math.PI / 2 + TAU * draw, 1, fade(HOLO, team ? 0.32 : 0.2));
+  glow(ctx, p, orbit.r * 1.15, hue, 0.05 * draw);
+  arc(ctx, p, orbit.r, -Math.PI / 2, -Math.PI / 2 + TAU * draw, 1, fade(hue, team ? 0.45 : 0.32));
   ctx.setLineDash([]);
   if (team) for (let i = 0; i < 3; i++) {
     const start = anim.ticks * 0.6 + TAU * i / 3;
-    arc(ctx, p, orbit.r + Math.min(10, orbit.r * 0.25), start, start + 0.5 * draw, 1.5, fade(HOLO, 0.3));
+    arc(ctx, p, orbit.r + Math.min(10, orbit.r * 0.25), start, start + 0.5 * draw, 1.5, fade(hue, 0.45));
   }
 
   ctx.globalAlpha = ease((boot - 0.65) / 0.34);
   ctx.textAlign = 'center';
   ctx.font = font(scene.size, true);
-  ctx.fillStyle = '#9fd8ea';
+  ctx.fillStyle = hue;
   const y = orbit.heading.y + p.y - orbit.y + scene.size;
   ctx.fillText(orbit.title, p.x, y);
   ctx.font = font(scene.detailSize);
@@ -659,14 +666,14 @@ function orbitRing(ctx: CanvasRenderingContext2D, orbit: Orbit, p: Point, scene:
   ctx.globalAlpha = 1;
 }
 
-function groupCore(ctx: CanvasRenderingContext2D, orbit: Orbit, p: Point, anim: Animation, boot: number) {
+function groupCore(ctx: CanvasRenderingContext2D, orbit: Orbit, p: Point, anim: Animation, boot: number, hue = HOLO) {
   const draw = ease((boot - 0.25) / 0.4);
   if (!draw) return;
   ctx.globalAlpha = draw;
-  glow(ctx, p, orbit.coreR * 1.8, HOLO, 0.16);
+  glow(ctx, p, orbit.coreR * 2, hue, 0.24);
   for (let i = 0; i < 6; i++) {
     const start = anim.spin * 1.4 + TAU * i / 6;
-    arc(ctx, p, orbit.coreR, start, start + (TAU / 6 - 0.18) * draw, 2.5, fade(HOLO, 0.5));
+    arc(ctx, p, orbit.coreR, start, start + (TAU / 6 - 0.18) * draw, 2.5, fade(hue, 0.75));
   }
   if (orbit.system.kind !== 'team') {
     ctx.textAlign = 'center';
@@ -703,8 +710,17 @@ function drawNode(ctx: CanvasRenderingContext2D, node: DrawnNode, s: HubSession,
   }
   const flashing = reduced ? 0 : Math.max(0, 1 - (time - (anim.flashes.get(s.id) ?? -1)) * 1.5);
   const pulse = s.status === 'working' && !reduced ? 0.5 + 0.5 * Math.sin(time / 0.3 + r) : 0.35;
-  glow(ctx, node, r * 2.6, color, 0.22 * pulse + flashing * 0.45 + (hot ? 0.25 : 0));
+  glow(ctx, node, r * 2.8, color, 0.3 * pulse + flashing * 0.45 + (hot ? 0.3 : 0));
   dot(ctx, node, r, '#061219');
+  // Claude or Codex: three short arcs of its colour turning slowly round it.
+  if (!node.core) {
+    const agentHue = AGENT_HUE[s.agent ?? 'claude'];
+    const ring = r + Math.min(9, r * 0.9);
+    for (let i = 0; i < 3; i++) {
+      const start = (reduced ? 0 : -time * 0.5) + TAU * i / 3;
+      arc(ctx, node, ring, start, start + 0.7, 1.4, fade(agentHue, hot ? 0.9 : 0.55));
+    }
+  }
   arc(ctx, node, r, 0, TAU, hot ? 2.5 : 1.5, color);
   if (node.core) for (let i = 0; i < 8; i++) {
     const start = (s.status === 'starting' ? 0 : anim.spin * 1.6) + TAU * i / 8;
@@ -899,8 +915,9 @@ function draw(ctx: CanvasRenderingContext2D, scene: Scene, model: Overview, anim
     const lag = Math.min(0.2, i * 0.04);
     const out = ease((boot - 0.18 - lag) / 0.4);
     const origin = along(scene.center, orbit, out);
-    orbitRing(ctx, orbit, origin, scene, anim, boot, model);
-    if (!orbit.system.core) groupCore(ctx, orbit, origin, anim, boot);
+    const hue = HUES[i % HUES.length];
+    orbitRing(ctx, orbit, origin, scene, anim, boot, model, hue);
+    if (!orbit.system.core) groupCore(ctx, orbit, origin, anim, boot, hue);
     for (const [j, base] of orbit.nodes.entries()) {
       const opacity = base.core ? out : ease((boot - 0.32 - lag - Math.min(0.12, j * 0.018)) / 0.35);
       if (opacity <= 0.02) continue;
@@ -918,7 +935,7 @@ function draw(ctx: CanvasRenderingContext2D, scene: Scene, model: Overview, anim
       const start = along(origin, node, Math.min(1, orbit.coreR / Math.max(1, distance(origin, node))));
       const color = COLORS[s.status];
       const gradient = ctx.createLinearGradient(start.x, start.y, node.x, node.y);
-      gradient.addColorStop(0, fade(HOLO, 0.05));
+      gradient.addColorStop(0, fade(hue, 0.18));
       gradient.addColorStop(1, fade(color, s.status === 'working' ? 0.4 : 0.16));
       line(ctx, start, node, hot === node.id ? fade(color, 0.9) : gradient, hot === node.id ? 2 : 1);
       if (!reduced && s.status === 'working' && Math.random() < dt * (1.2 + (anim.sound.get(s.id)?.level ?? 0) * 3)) {
@@ -1713,6 +1730,35 @@ export function OverviewModal({ sessions, teams, intro, onSelect, onClose, wall 
   const [hot, setHot] = useState<string | null>(null);
   const [events, setEvents] = useState<ReturnType<typeof recordChanges>>([]);
   const hovered = hot ? model.byId.get(hot) : undefined;
+  // Resting on an agent a moment shows a small live look at its chat; a click opens the chat itself.
+  const [peek, setPeek] = useState<string | null>(null);
+  useEffect(() => {
+    if (!hot || holos.some((h) => h.id === hot)) {
+      setPeek(null);
+      return;
+    }
+    const t = setTimeout(() => setPeek(hot), 380);
+    return () => clearTimeout(t);
+  }, [hot, holos]);
+  const peekS = peek && peek === hot ? model.byId.get(peek) : undefined;
+  const peekAt = (() => {
+    const node = peekS ? map.current.drawn.get(peekS.id) : undefined;
+    const el = canvas.current;
+    if (!node || !el) return null;
+    const p = toScreen(map.current.anim.cam, node);
+    // Room up to the list on the right (the map may or may not run under it).
+    const panel = el.parentElement?.querySelector('.overview-panel');
+    const W = panel ? panel.getBoundingClientRect().left - el.getBoundingClientRect().left : el.clientWidth - map.current.sideW;
+    const H = el.clientHeight;
+    const w = Math.min(540, W - 16);
+    const h = 300;
+    const gap = node.r * map.current.anim.cam.s + 24;
+    // Beside the agent where there is room, else above or below it: never over it.
+    if (p.x + gap + w <= W - 8) return { left: p.x + gap, top: clamp(p.y - 70, 8, Math.max(8, H - h - 8)), w };
+    if (p.x - gap - w >= 8) return { left: p.x - gap - w, top: clamp(p.y - 70, 8, Math.max(8, H - h - 8)), w };
+    const left = clamp(p.x - w / 2, 8, Math.max(8, W - w - 8));
+    return { left, top: p.y + gap + h <= H - 8 ? p.y + gap : Math.max(8, p.y - gap - h), w };
+  })();
 
   useLayoutEffect(() => {
     const state = map.current;
@@ -1915,7 +1961,28 @@ export function OverviewModal({ sessions, teams, intro, onSelect, onClose, wall 
             Click an agent to open its chat here · Scroll to zoom, drag to move, double-click to see all · {wall ? 'Esc closes the chat in front' : 'Esc closes'}
           </div>
         )}
-        {hovered && (
+        {peekS && peekAt && (
+          <div className={`ov-peek s-${peekS.status}`} style={{ left: peekAt.left, top: peekAt.top, width: peekAt.w }} aria-hidden="true">
+            <div className="ov-peek-head">
+              <AgentBadge agent={peekS.agent} compact />
+              <b className="truncate">{displayName(peekS)}</b>
+              <span className="ov-peek-state">
+                <i />
+                {needsYou(peekS) ? 'Needs you' : what(peekS)} · {duration(peekS.statusSince, now)}
+              </span>
+            </div>
+            {peekS.lastAssistant && <div className="ov-peek-said">{firstLine(peekS.lastAssistant, 220)}</div>}
+            {peekS.managed && peekS.alive ? (
+              <div className="ov-peek-term">
+                <TerminalPane key={peekS.id} id={peekS.id} visible focused={false} fontSize={11} gpu={false} onSize={noSize} mirror tail />
+              </div>
+            ) : (
+              <div className="ov-peek-off">{peekS.managed ? 'Closed. Its conversation is saved.' : 'Running outside iAgentHub.'}</div>
+            )}
+            <div className="ov-peek-foot">Click to open its chat</div>
+          </div>
+        )}
+        {hovered && peek !== hovered.id && (
           <div className="overview-tip" ref={tooltip} role="tooltip">
             <b>{displayName(hovered)}</b> · {hovered.agent === 'codex' ? 'Codex' : 'Claude'}
             <br />

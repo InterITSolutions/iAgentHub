@@ -598,8 +598,8 @@ function SessionHeader({
               onClick={onNewWindow}
               title={
                 splitOn
-                  ? 'Moves these terminals to a window of their own, on another screen when there is one'
-                  : 'Moves this chat to a window of its own, on another screen when there is one'
+                  ? 'Another iAgentHub window with its own list, showing this chat, on another screen when there is one'
+                  : 'Another iAgentHub window with its own list, showing this chat, on another screen when there is one'
               }
             >
               New window
@@ -737,9 +737,13 @@ function InfoPanel({ s, onResume }: { s: HubSession; onResume: () => void }) {
 
 type ModalKind = 'new' | 'team' | 'review' | 'history' | 'settings' | 'git' | 'setup' | 'board' | 'overview' | 'daily' | null;
 
-export function App() {
+/**
+ * The whole app. secondary: another window of it (on a second screen, say), with its own list and chat; things that
+ * happen once (first-start setup, reopening chats, missed tasks) stay in the main window.
+ */
+export function App({ secondary = false, startId }: { secondary?: boolean; startId?: string } = {}) {
   const [sessions, setSessions] = useState<HubSession[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(startId ?? null);
   /** Terminals shown side by side (two or more), in order. */
   /**
    * Side-by-side views: several can be kept. The one shown is the one with the selected terminal; picking a
@@ -857,7 +861,7 @@ export function App() {
   // First start: offer to install what is missing and to connect GitHub.
   const setupChecked = useRef(false);
   useEffect(() => {
-    if (!prefs || setupChecked.current || prefs.setupSeen) return;
+    if (!prefs || setupChecked.current || prefs.setupSeen || secondary) return;
     setupChecked.current = true;
     void Promise.all([hub.tools(), hub.github()]).then(([t, g]) => {
       if (t.some((x) => !x.installed && !x.optional) || !g.loggedIn) setModal((m) => m ?? 'setup');
@@ -868,6 +872,7 @@ export function App() {
   useEffect(() => {
     if (!prefs || restoreChecked.current) return;
     restoreChecked.current = true;
+    if (secondary) return;
     if (prefs.restoreMode === 'ask') void hub.restoreList().then(setRestore);
   }, [prefs]);
 
@@ -1122,6 +1127,7 @@ export function App() {
       c('board', 'Board', () => setModal('board')),
       c('overview', 'Overview', () => setModal('overview')),
       c('overview-window', 'Overview in its own window (for another screen)', () => void hub.windowOpen('wall').catch((e) => setToast(errorText(e)))),
+      c('app-window', 'Another iAgentHub window (for another screen)', () => void hub.windowOpen('app', selectedId ? [selectedId] : []).catch((e) => setToast(errorText(e)))),
       ...(selected?.managed && !selectedElsewhere
         ? [c('new-window', 'Move this chat to a new window', () => void hub.windowOpen('chats', [selected.id]).catch((e) => setToast(errorText(e))))]
         : []),
@@ -1291,6 +1297,17 @@ export function App() {
         </div>
         <div className="drag-space" />
         <UsageMeter />
+        <button
+          className="tb-btn tb-icon"
+          onClick={() => void hub.windowOpen('app', selectedId ? [selectedId] : []).catch((e) => setToast(errorText(e)))}
+          title="Another iAgentHub window, with its own list of chats (on another screen when there is one)"
+          aria-label="Another window"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="1.5" y="3" width="8.5" height="7" rx="1.2" fill="none" stroke="currentColor" strokeWidth="1.3" opacity="0.6" />
+            <rect x="6" y="6" width="8.5" height="7" rx="1.2" fill="none" stroke="currentColor" strokeWidth="1.4" />
+          </svg>
+        </button>
         <button className="tb-btn tb-icon" onClick={() => setModal('settings')} title={`Settings (${MOD}+,)`} aria-label="Settings">
           <Icon name="settings" />
         </button>
@@ -1618,9 +1635,8 @@ export function App() {
               onNewWindow={
                 selected.managed && !selectedElsewhere
                   ? () => {
-                      const ids = gridOn ? panes.map((p) => p.id) : [selected.id];
-                      if (gridOn) setView([]);
-                      void hub.windowOpen('chats', ids).catch((e) => setToast(errorText(e)));
+                      // The whole app once more, on the other screen: its own list, this chat shown first.
+                      void hub.windowOpen('app', [selected.id]).catch((e) => setToast(errorText(e)));
                     }
                   : undefined
               }
@@ -1658,7 +1674,7 @@ export function App() {
               const t = teams.find((x) => x.id === selected.team!.id);
               return t ? <TeamBar team={t} onPlan={() => setPlanTeam(t.id)} onReview={() => setReviewOne(t.managerId)} onError={setToast} /> : null;
             })()}
-          <MissedTasksBar onError={setToast} />
+          {!secondary && <MissedTasksBar onError={setToast} />}
           {restoreItems.length > 0 && (
             <div className="restore-bar">
               <span>

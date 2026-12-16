@@ -76,10 +76,14 @@ interface Props {
    * beside the one where you work with it (the overview), so the two do not take the size from each other.
    */
   mirror?: boolean;
+  /** With mirror: fit the width and show the bottom lines (a small look), not the whole screen made tiny. */
+  tail?: boolean;
 }
 
-export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, gpu = true, onSize, onFocus, onOpenPath, onAttach, mirror = false }: Props) {
+export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, gpu = true, onSize, onFocus, onOpenPath, onAttach, mirror = false, tail = false }: Props) {
   const mirrorRef = useRef(mirror);
+  const tailRef = useRef(tail);
+  tailRef.current = tail;
   mirrorRef.current = mirror;
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -187,13 +191,26 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
         const cs = getComputedStyle(el);
         const w = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
         const h = el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
-        const scale = Math.max(0.2, Math.min(1, w / screen.offsetWidth, h / screen.offsetHeight));
+        const tailOnly = tailRef.current;
+        const scale = Math.max(0.2, Math.min(1, w / screen.offsetWidth, tailOnly ? 1 : h / screen.offsetHeight));
         const small = scale < 0.999;
+        // A small look shows the lines up to where the program writes now (its cursor), the rest above cut off.
+        const rowH = screen.offsetHeight / Math.max(1, term.rows);
+        const upTo = Math.min(term.rows, term.buffer.active.cursorY + 2) * rowH * scale;
+        const lift = tailOnly ? Math.min(0, h - upTo) : 0;
         outer.style.transformOrigin = '0 0';
-        outer.style.transform = small ? `scale(${scale})` : '';
+        outer.style.transform = small || lift ? `translateY(${lift}px) scale(${scale})` : '';
         outer.style.width = small ? `${screen.offsetWidth}px` : '';
         outer.style.height = small ? `${screen.offsetHeight}px` : '';
       };
+      let tailFrame = 0;
+      const followCursor = term.onCursorMove(() => {
+        if (!tailRef.current || !follow || tailFrame) return;
+        tailFrame = requestAnimationFrame(() => {
+          tailFrame = 0;
+          scaleMirror();
+        });
+      });
       const unscale = () => {
         const outer = term.element;
         if (!outer) return;
@@ -379,6 +396,8 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
         offSize();
         window.removeEventListener(REFIT_EVENT, refit);
         linkSub.dispose();
+        followCursor.dispose();
+        cancelAnimationFrame(tailFrame);
         ro.disconnect();
         hostRef.current?.removeEventListener('contextmenu', onContext);
         hostRef.current?.removeEventListener('mousedown', onRightButton, true);

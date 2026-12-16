@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { AgentKind, CreateOptions, CrossCheck, HubSession } from '../shared/types';
 import { git } from './git';
 import { HOOK_PORT } from './hooks';
+import { readOnlyReason } from './readonly';
 
 /**
  * Cross-check (Settings → Agents): before an agent's work goes out (a push, a release, a deploy), the other agent checks
@@ -22,6 +23,22 @@ export function goesOut(command: string): string {
   if (/\b(kubectl (apply|rollout)|helm (upgrade|install)|terraform apply|pulumi up)\b/i.test(c)) return 'a deploy';
   if (/(^|[\s/\\"'.])deploy[\w.-]*\.(sh|ps1|cmd|bat)\b/i.test(c)) return 'a deploy';
   return '';
+}
+
+/**
+ * Git commands the checking chat may run without asking: one plain git command that only reads, with no options before
+ * the subcommand (no -c, -C) and no option that writes a file or runs another program.
+ */
+const READ_GIT = /^git(\.exe)? (--no-pager )?(log|diff|show|status|blame|rev-parse|rev-list|merge-base|ls-files|shortlog|describe|grep)( [^;&|<>$`()\r\n{}]*)?$/i;
+const GIT_WRITES = /(^| )(--output|-o\b|--ext-diff|--textconv|--open-files-in-pager|-O)/;
+/** Claude Code's hook must be answered in 3 seconds, or the command runs: a slower check stops the command instead. */
+const HOOK_BUDGET_MS = 2200;
+
+/** Whether a shell command of the checking chat only reads: on the read-only list, or a plain git read. */
+function reviewerReads(command: string): boolean {
+  const c = command.trim();
+  if (!readOnlyReason(c)) return true;
+  return READ_GIT.test(c) && !GIT_WRITES.test(c);
 }
 
 /** Git commands that change the repository; the checking chat only reads. */
@@ -94,7 +111,7 @@ export class CrossChecks extends EventEmitter {
   }
 
   /** Claude's PreToolUse hook: the checking chat only reads, and the writing one waits for the check. */
-  async guard(hubId: string, tool: string, input: Record<string, unknown>): Promise<{ decision: 'deny'; reason: string } | null> {
+  async guard(hubId: string, tool: string, input: Record<string, unknown>): Promise<{ decision: 'deny' | 'ask'; reason: string } | null> {
     const me = hubId ? this.session(hubId) : undefined;
     if (!me) return null;
     const command = SHELL_TOOLS.has(tool) ? String(input.command ?? '') : '';
@@ -102,10 +119,21 @@ export class CrossChecks extends EventEmitter {
       if (EDIT_TOOLS.has(tool)) return { decision: 'deny', reason: 'iAgentHub: you are the cross-check of another chat and only read. Write what should change in your answer instead.' };
       if (command && (goesOut(command) || CHANGES_GIT.test(command)))
         return { decision: 'deny', reason: 'iAgentHub: you are the cross-check of another chat and only read: no commits, pushes or deploys. Write what should change in your answer instead.' };
+      // Only commands known to read run by themselves (an allowlist, not a list of what is forbidden); anything else
+      // waits for the user, and PowerShell always does (its commands are not checked here).
+      if (command && (tool !== 'Bash' || !reviewerReads(command)))
+        return { decision: 'ask', reason: 'iAgentHub: the cross-check only reads, and this command may change something. Allow it only if it does not.' };
       return null;
     }
-    if (!command) return null;
-    const r = await this.gate(hubId, command);
+    if (!command || !goesOut(command) || !this.d.enabled()) return null;
+    // Stopped when the answer would come too late or fails: Claude Code runs a command whose hook did not answer.
+    const late = new Promise<{ ok: boolean; reason: string }>((r) =>
+      setTimeout(() => r({ ok: false, reason: 'iAgentHub Cross-check is still reading the Git state of this folder, so it stopped this. Run the same command again in a few seconds.' }), HOOK_BUDGET_MS),
+    );
+    const r = await Promise.race([
+      this.gate(hubId, command).catch((e: Error) => ({ ok: false, reason: `iAgentHub Cross-check could not read the Git state (${e.message.slice(0, 200)}), so it stopped this. Run it again; tell the user if it keeps failing.` })),
+      late,
+    ]);
     return r.ok ? null : { decision: 'deny', reason: r.reason };
   }
 
