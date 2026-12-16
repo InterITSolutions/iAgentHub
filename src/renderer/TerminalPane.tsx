@@ -71,9 +71,16 @@ interface Props {
   onOpenPath?: (paths: string[]) => void;
   /** Files were dropped or pasted into the terminal (their paths, already typed in). */
   onAttach?: (paths: string[]) => void;
+  /**
+   * Shows the instance at the size its program runs at, made smaller to fit, and never changes that size: for a view
+   * beside the one where you work with it (the overview), so the two do not take the size from each other.
+   */
+  mirror?: boolean;
 }
 
-export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, gpu = true, onSize, onFocus, onOpenPath, onAttach }: Props) {
+export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, gpu = true, onSize, onFocus, onOpenPath, onAttach, mirror = false }: Props) {
+  const mirrorRef = useRef(mirror);
+  mirrorRef.current = mirror;
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<(() => void) | null>(null);
@@ -91,6 +98,8 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
   visibleRef.current = visible;
   const gpuRef = useRef(gpu);
   gpuRef.current = gpu;
+  /** Gives the instance this terminal's size again (see take below). */
+  const takeRef = useRef<((force?: boolean) => void) | null>(null);
   /** Turns drawing by the graphics card on or off for this terminal. */
   const glRef = useRef<((on: boolean) => void) | null>(null);
 
@@ -169,16 +178,61 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
       glRef.current = setGl;
       setGl(visibleRef.current && gpuRef.current && isPageShown());
 
+      // A mirror keeps the size of the program and is made smaller to fit its place.
+      const scaleMirror = () => {
+        const el = hostRef.current;
+        const outer = term.element;
+        const screen = outer?.querySelector<HTMLElement>('.xterm-screen');
+        if (!el || !outer || !screen || !screen.offsetWidth || !screen.offsetHeight) return;
+        const cs = getComputedStyle(el);
+        const w = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+        const h = el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+        const scale = Math.max(0.2, Math.min(1, w / screen.offsetWidth, h / screen.offsetHeight));
+        const small = scale < 0.999;
+        outer.style.transformOrigin = '0 0';
+        outer.style.transform = small ? `scale(${scale})` : '';
+        outer.style.width = small ? `${screen.offsetWidth}px` : '';
+        outer.style.height = small ? `${screen.offsetHeight}px` : '';
+      };
+      const unscale = () => {
+        const outer = term.element;
+        if (!outer) return;
+        outer.style.transform = '';
+        outer.style.width = '';
+        outer.style.height = '';
+      };
+      /**
+       * The same instance can be on screen twice (the main window and the overview on another screen). The one you
+       * use gives it its size; the other follows that size, made smaller when it does not fit, until you use it.
+       */
+      let follow = mirrorRef.current;
+      /** The size this terminal last gave the instance. */
+      let mine = { cols: 0, rows: 0 };
       const doFit = () => {
         const el = hostRef.current;
         if (!el || el.offsetWidth === 0 || el.offsetHeight === 0) return;
+        if (follow) {
+          scaleMirror();
+          return;
+        }
         const dims = fit.proposeDimensions();
         if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows)) return;
         if (dims.cols !== term.cols || dims.rows !== term.rows) fit.fit();
+        mine = { cols: term.cols, rows: term.rows };
         hub.resize(id, term.cols, term.rows);
         onSizeRef.current(term.cols, term.rows);
       };
       fitRef.current = doFit;
+      /** You use this one: it gives the instance its own size again (always when forced, else only while it follows). */
+      const take = (force = false) => {
+        if (mirrorRef.current || (!follow && !force)) return;
+        if (follow) {
+          follow = false;
+          unscale();
+        }
+        doFit();
+      };
+      takeRef.current = take;
 
       // Live chunks are positioned by offset, so the snapshot and the stream join without gaps or repeats.
       let end = -1;
@@ -194,8 +248,20 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
         end = stop;
       };
       const unsub = subscribeTerminal(id, write, () => term.reset());
+      /** Shows the instance at the size another view gave it. */
+      const followSize = (cols?: number, rows?: number) => {
+        if (!cols || !rows) return;
+        follow = true;
+        if (cols !== term.cols || rows !== term.rows) term.resize(cols, rows);
+        requestAnimationFrame(scaleMirror);
+      };
+      const offSize = hub.onSize((sz) => {
+        if (sz.id !== id || (sz.cols === mine.cols && sz.rows === mine.rows)) return;
+        followSize(sz.cols, sz.rows);
+      });
       void hub.snapshot(id).then((s) => {
         if (disposed) return;
+        if (mirrorRef.current) followSize(s.cols, s.rows);
         term.write(s.data);
         end = s.end;
         for (const [st, d] of queue) write(st, d);
@@ -204,9 +270,14 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
 
       term.onData((d) => {
         const out = withoutPointerMoves(d);
-        if (out) hub.write(id, out);
+        if (!out) return;
+        take();
+        hub.write(id, out);
       });
-      term.textarea?.addEventListener('focus', () => onFocusRef.current?.());
+      term.textarea?.addEventListener('focus', () => {
+        take();
+        onFocusRef.current?.();
+      });
       term.onBinary((d) => hub.write(id, d));
 
       // Paths go in quoted when they have spaces; Claude and Codex attach the images among them.
@@ -290,15 +361,22 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
 
       const ro = new ResizeObserver(() => doFit());
       ro.observe(hostRef.current);
-      requestAnimationFrame(doFit);
+      // Shown: it gives the instance its size (even when the size of another view came first); hidden: it follows.
+      requestAnimationFrame(() => (visibleRef.current ? take(true) : doFit()));
       // Another view showed this instance at its own size: the terminal on screen sets it back to its own.
-      const refit = () => {
-        if (visibleRef.current) doFit();
+      // Or another view let it go: the one on screen takes it again.
+      const refit = (ev: Event) => {
+        const only = (ev as CustomEvent<string | undefined>).detail;
+        if (visibleRef.current && (!only || only === id)) take(true);
       };
       window.addEventListener(REFIT_EVENT, refit);
 
       cleanup = () => {
+        // It gave the instance its size: another view of it on screen (another window too) takes it now.
+        if (!follow && mine.cols) hub.refitAll(id);
+        takeRef.current = null;
         unsub();
+        offSize();
         window.removeEventListener(REFIT_EVENT, refit);
         linkSub.dispose();
         ro.disconnect();
@@ -349,7 +427,7 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
   // was resized while it was hidden, or no frame came (Windows took the window for hidden), and a terminal taller or
   // wider than its place was shown.
   useLayoutEffect(() => {
-    if (visible) fitRef.current?.();
+    if (visible) takeRef.current?.(true);
   }, [visible]);
 
   // Every pane refits when the layout changes.
@@ -363,20 +441,26 @@ export function TerminalPane({ id, visible, focused = true, box, fontSize = 13, 
   useEffect(() => {
     if (!visible || !focused) return;
     const r = requestAnimationFrame(() => {
-      fitRef.current?.();
+      takeRef.current?.(true);
       termRef.current?.focus();
     });
     return () => cancelAnimationFrame(r);
   }, [visible, focused]);
 
-  return <div className={`term-host ${box ? 'in-grid' : ''} ${focused ? 'is-focused' : ''} ${visible ? 'is-visible' : ''}`} style={box} ref={hostRef} onMouseDown={() => onFocusRef.current?.()} />;
+  return <div className={`term-host ${box ? 'in-grid' : ''} ${focused ? 'is-focused' : ''} ${visible ? 'is-visible' : ''}`} style={box} ref={hostRef} onMouseDown={() => {
+    takeRef.current?.();
+    onFocusRef.current?.();
+  }} />;
 }
 
 const REFIT_EVENT = 'iagenthub-refit';
 
-/** Every terminal on screen gives its instance its own size again (after another view showed one at a different size). */
-export function refitTerminals() {
-  window.dispatchEvent(new Event(REFIT_EVENT));
+/**
+ * Every terminal on screen gives its instance its own size again (after another view showed one at a different size);
+ * with an id, only the terminals of that instance.
+ */
+export function refitTerminals(id?: string) {
+  window.dispatchEvent(new CustomEvent(REFIT_EVENT, { detail: id }));
 }
 
 export function focusTerminalSoon() {

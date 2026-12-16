@@ -168,6 +168,8 @@ export interface CodexEvent {
   /** meta: a subagent's conversation. */
   sub?: boolean;
   files?: { path: string; kind: 'new' | 'edited' }[];
+  /** A shell command it runs, in full. */
+  command?: string;
   model?: string;
   usage?: { context: number; contextMax: number; totalIn: number; totalOut: number; model?: string };
   limits?: { fiveHour?: UsageWindow; week?: UsageWindow; plan?: string };
@@ -179,6 +181,19 @@ function windowOf(w: unknown): { minutes: number; win: UsageWindow } | undefined
   const resetsAt = typeof x.resets_at === 'number' ? x.resets_at * 1000 : typeof x.resets_in_seconds === 'number' ? Date.now() + x.resets_in_seconds * 1000 : 0;
   if (!resetsAt) return undefined;
   return { minutes: x.window_minutes ?? 0, win: { used: Math.max(0, Math.min(100, x.used_percent)), resetsAt } };
+}
+
+/** The whole command of a shell call, or undefined for other calls. */
+function shellCommand(name: string, args: string): string | undefined {
+  const n = name.toLowerCase();
+  if (!(n === 'shell' || n === 'exec_command' || n === 'local_shell' || n === 'shell_command')) return undefined;
+  try {
+    const j = JSON.parse(args) as { command?: string | string[]; cmd?: string };
+    const c = j.command ?? j.cmd;
+    return Array.isArray(c) ? c.join(' ') : String(c ?? '');
+  } catch {
+    return args;
+  }
 }
 
 function describeCall(name: string, args: string): string {
@@ -252,7 +267,7 @@ export function parseCodexLine(line: string, cwd = ''): CodexEvent | null {
       const name = String(p.name ?? (p.type === 'local_shell_call' ? 'local_shell' : 'tool'));
       const args = typeof p.arguments === 'string' ? p.arguments : typeof p.input === 'string' ? p.input : JSON.stringify(p.action ?? p.arguments ?? '');
       const files = name === 'apply_patch' || /\*\*\* (Add|Update) File:/.test(args) ? patchFiles(args, cwd) : [];
-      return { kind: 'tool', text: describeCall(name, args), at, files: files.length ? files : undefined };
+      return { kind: 'tool', text: describeCall(name, args), at, files: files.length ? files : undefined, command: shellCommand(name, args) };
     }
     return null;
   }

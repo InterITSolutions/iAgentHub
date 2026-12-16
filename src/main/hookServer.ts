@@ -8,13 +8,19 @@ export type HookPayload = Record<string, unknown> & {
   cwd?: string;
 };
 
+type Guarded = { decision: 'deny' | 'ask'; reason: string; updatedInput?: Record<string, unknown> };
+
 export type AccessCall = { route: string; hubId: string; headers: http.IncomingHttpHeaders; query: URLSearchParams; body: string };
 
 export type HookHandlers = {
   onEvent: (p: HookPayload, hubId: string) => void;
   onOpen?: (file: string, hubId: string) => void;
   /** Returns a reason to refuse a tool call, or null. */
-  guard?: (p: HookPayload) => { decision: 'deny' | 'ask'; reason: string; updatedInput?: Record<string, unknown> } | null;
+  guard?: (p: HookPayload, hubId: string) => Guarded | null | Promise<Guarded | null>;
+  /** A chat planning a task at a set time (/schedules/...). */
+  onSchedules?: (c: AccessCall & { method: string }) => Promise<{ status: number; text: string }>;
+  /** Codex asking before it pushes or deploys, with Cross-check on (/review/request). */
+  onReview?: (c: AccessCall) => Promise<{ status: number; text: string }>;
   onAccess?: (c: AccessCall) => Promise<{ status: number; text: string }>;
   /** A team's manager asking iAgentHub (/team/...). */
   onTeam?: (c: AccessCall & { method: string }) => Promise<{ status: number; text: string }>;
@@ -46,15 +52,17 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
       const isChat = route === '/chat/send';
       const isChats = route.startsWith('/chats/');
       const isImon = route === '/imon' || route.startsWith('/imon/');
+      const isReview = route === '/review/request';
+      const isSchedules = route.startsWith('/schedules/');
       const isStatus = route === '/status';
       // Browsers send an Origin header; Claude's curl does not. A web page must never reach these.
       const fromPage = !!req.headers.origin;
       if (
         !ALLOWED_HOSTS.has(req.headers.host ?? '') ||
         fromPage ||
-        !(isOpen || isHook || isAccess || isStatus || isTeam || isChat || isChats || isImon) ||
+        !(isOpen || isHook || isAccess || isStatus || isTeam || isChat || isChats || isImon || isReview || isSchedules) ||
         (isImon && req.method !== 'GET') ||
-        (req.method !== 'POST' && !((isAccess || isTeam || isChats || isImon) && req.method === 'GET'))
+        (req.method !== 'POST' && !((isAccess || isTeam || isChats || isImon || isSchedules) && req.method === 'GET'))
       ) {
         res.writeHead(404);
         res.end();
@@ -90,10 +98,14 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
           res.end(r.text);
           return;
         }
-        if (isAccess || isTeam || isChats || isImon) {
+        if (isAccess || isTeam || isChats || isImon || isReview || isSchedules) {
           const call = { route, hubId, headers: req.headers, query: url.searchParams, body };
           const method = req.method ?? 'GET';
-          const handler = isImon
+          const handler = isSchedules
+            ? h.onSchedules?.({ ...call, method })
+            : isReview
+            ? h.onReview?.(call)
+            : isImon
             ? h.onMonitoring?.(call)
             : isTeam
               ? h.onTeam?.({ ...call, method })
@@ -109,7 +121,10 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
             });
           return;
         }
-        let answer = '{}';
+        const done = (answer: string) => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(answer);
+        };
         try {
           if (isOpen) {
             const file = body.trim().replace(/^["']|["']$/g, '');
@@ -117,16 +132,28 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
           } else {
             const p = JSON.parse(body) as HookPayload;
             if (p.hook_event_name === 'PreToolUse' && h.guard) {
-              const g = h.guard(p);
-              if (g) answer = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: g.decision, permissionDecisionReason: g.reason, ...(g.updatedInput ? { updatedInput: g.updatedInput } : {}) } });
+              // The guard may need a moment (Cross-check looks at the folder's Git state).
+              void Promise.resolve(h.guard(p, hubId))
+                .catch((e: Error) => {
+                  console.error('[hook] guard failed', e);
+                  return null;
+                })
+                .then((g) => {
+                  try {
+                    h.onEvent(p, hubId);
+                  } catch (e) {
+                    console.error('[hook] bad payload', e);
+                  }
+                  done(g ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: g.decision, permissionDecisionReason: g.reason, ...(g.updatedInput ? { updatedInput: g.updatedInput } : {}) } }) : '{}');
+                });
+              return;
             }
             h.onEvent(p, hubId);
           }
         } catch (e) {
           console.error('[hook] bad payload', e);
         }
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(answer);
+        done('{}');
       });
     });
     server.on('error', (e: NodeJS.ErrnoException) => {

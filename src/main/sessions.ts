@@ -41,6 +41,8 @@ interface Entry {
   offset: number;
   pending: string;
   pendingStart: number;
+  /** The terminal size its program runs at now. */
+  size?: { cols: number; rows: number };
   flushTimer?: NodeJS.Timeout;
   lastRefresh: number;
   refreshTimer?: NodeJS.Timeout;
@@ -61,6 +63,10 @@ interface Entry {
   teamToken?: string;
   /** Key for opening other chats (/chats/...). */
   chatsToken?: string;
+  /** Key for asking for a cross-check (/review/...). */
+  reviewToken?: string;
+  /** Key for planning tasks at a set time (/schedules/...). Not for a Cross-check chat. */
+  scheduleToken?: string;
   // Codex: no hooks, so its conversation file is followed instead.
   codexSince?: number;
   codexFollower?: CodexFollower;
@@ -501,6 +507,10 @@ export class SessionManager extends EventEmitter {
   managerPrompt: () => string = () => '';
   /** How to open another chat with a task; set by the app. */
   openChatsPrompt: () => string = () => '';
+  /** How to plan a task at a set time; set by the app. */
+  schedulesPrompt: () => string = () => '';
+  /** What an agent is told about Cross-check; set by the app. */
+  crossCheckPrompt: (agent: AgentKind) => string = () => '';
   /** Lines a message up for an instance (set by main); used to bring a continued Codex chat's instructions up to date. */
   lineUp: (id: string, text: string, from: string) => void = () => {};
 
@@ -623,6 +633,7 @@ export class SessionManager extends EventEmitter {
       model: model || undefined,
       team: o.team,
       openedBy: o.openedBy,
+      reviewerOf: o.reviewerOf,
     };
     const args = ['--session-id', id];
     if (o.worktree) {
@@ -660,6 +671,7 @@ export class SessionManager extends EventEmitter {
       model: String(o.model ?? '').trim() || undefined,
       team: o.team,
       openedBy: o.openedBy,
+      reviewerOf: o.reviewerOf,
     };
     if (o.worktree) {
       // Codex has no worktree option of its own, so the app makes one the same way Claude Code does.
@@ -669,7 +681,9 @@ export class SessionManager extends EventEmitter {
     }
     const e = this.newEntry(meta);
     this.entries.set(id, e);
-    this.spawn(e, meta.model ? ['-m', meta.model] : [], prompt ?? (meta.team?.role === 'manager' ? '' : undefined), o.cols, o.rows);
+    // A Cross-check chat only reads: Codex's own sandbox keeps it to that.
+    const ro = meta.reviewerOf ? ['-s', 'read-only'] : [];
+    this.spawn(e, [...(meta.model ? ['-m', meta.model] : []), ...ro], prompt ?? (meta.team?.role === 'manager' ? '' : undefined), o.cols, o.rows);
     return id;
   }
 
@@ -751,6 +765,7 @@ export class SessionManager extends EventEmitter {
       if (!sessionId) return [];
       if (!UUID_RE.test(sessionId)) throw new Error('Invalid conversation id.');
       const model = m.model && MODEL_RE.test(m.model) ? ['-m', m.model] : [];
+      if (m.reviewerOf) model.push('-s', 'read-only');
       return findCodexRollout(sessionId) ? ['resume', sessionId, ...model] : model;
     }
     if (!UUID_RE.test(sessionId)) throw new Error('Invalid conversation id.');
@@ -785,8 +800,8 @@ export class SessionManager extends EventEmitter {
     const manager = e.meta.team?.role === 'manager';
     // Any instance may open other chats when the user asks it, except one that was opened that way or works in a team.
     // A chat the user opened from another one (New chat from here) may open chats like any other.
-    const opener = (!e.meta.openedBy || !!e.meta.openedBy.byUser) && !e.meta.team;
-    const opens = opener ? this.openChatsPrompt() : '';
+    const opener = (!e.meta.openedBy || !!e.meta.openedBy.byUser) && !e.meta.team && !e.meta.reviewerOf;
+    const opens = (opener ? this.openChatsPrompt() : '') + (e.meta.reviewerOf ? '' : this.crossCheckPrompt(codex ? 'codex' : 'claude') + this.schedulesPrompt());
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
     const trustDirs = codex && this.claudeTrust() ? [...new Set([this.runDir(e.meta), path.resolve(e.meta.cwd)])] : [];
     const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string } = codex
@@ -796,11 +811,16 @@ export class SessionManager extends EventEmitter {
     e.token = servers || monitoring ? randomBytes(32).toString('hex') : undefined;
     e.teamToken = manager ? randomBytes(32).toString('hex') : undefined;
     e.chatsToken = opener ? randomBytes(32).toString('hex') : undefined;
+    e.reviewToken = randomBytes(32).toString('hex');
+    e.scheduleToken = e.meta.reviewerOf ? undefined : randomBytes(32).toString('hex');
     const env = childEnv(e.meta.id, e.token ?? '', spec.promptEnv, spec.sysEnv);
     if (e.teamToken) env.IAGENTHUB_TEAM_TOKEN = e.teamToken;
     else delete env.IAGENTHUB_TEAM_TOKEN;
     if (e.chatsToken) env.IAGENTHUB_CHATS_TOKEN = e.chatsToken;
     else delete env.IAGENTHUB_CHATS_TOKEN;
+    env.IAGENTHUB_REVIEW_TOKEN = e.reviewToken;
+    if (e.scheduleToken) env.IAGENTHUB_SCHEDULE_TOKEN = e.scheduleToken;
+    else delete env.IAGENTHUB_SCHEDULE_TOKEN;
     if (spec.exe) env.IAGENTHUB_CODEX_EXE = spec.exe;
     else delete env.IAGENTHUB_CODEX_EXE;
     if (spec.trustEnv) env.IAGENTHUB_TRUST = spec.trustEnv;
@@ -821,6 +841,8 @@ export class SessionManager extends EventEmitter {
       throw err;
     }
     e.proc = proc;
+    e.size = { cols: Math.max(20, Math.floor(cols) || 120), rows: Math.max(5, Math.floor(rows) || 34) };
+    this.emit('size', { id: e.meta.id, ...e.size });
     e.sawHook = false;
     e.trustWaiting = false;
     e.trustAnswered = false;
@@ -977,6 +999,7 @@ export class SessionManager extends EventEmitter {
         // The call is written before Codex asks about it on screen; that question stays until it is answered.
         if (!e.codexAsk) this.setStatus(e, 'working', { activity: ev.text, waitingReason: undefined });
         else m.activity = ev.text;
+        if (ev.command && (ev.at ?? Date.now()) >= (e.spawnedAt ?? 0) - 5000) this.emit('agentCommand', m.id, ev.command);
         for (const f of ev.files ?? []) {
           const list = m.changedFiles ?? [];
           const old = list.find((x) => samePath(x.path, f.path));
@@ -1166,7 +1189,7 @@ export class SessionManager extends EventEmitter {
     const e = this.entries.get(id);
     if (!e) return { data: '', end: 0 };
     this.flush(e);
-    return { data: e.buffer, end: e.offset };
+    return { data: e.buffer, end: e.offset, cols: e.size?.cols, rows: e.size?.rows };
   }
 
   /** Changes fields the app keeps for an instance. */
@@ -1323,10 +1346,17 @@ export class SessionManager extends EventEmitter {
   }
 
   resize(id: string, cols: number, rows: number) {
-    const p = this.entries.get(id)?.proc;
-    if (!p || !(cols > 0) || !(rows > 0)) return;
+    const e = this.entries.get(id);
+    const p = e?.proc;
+    if (!e || !p || !(cols > 0) || !(rows > 0)) return;
+    const c = Math.floor(cols);
+    const r = Math.floor(rows);
+    const same = e.size?.cols === c && e.size?.rows === r;
     try {
-      p.resize(Math.floor(cols), Math.floor(rows));
+      p.resize(c, r);
+      e.size = { cols: c, rows: r };
+      // Views that show it at its own size (the overview's chats) follow it.
+      if (!same) this.emit('size', { id, cols: c, rows: r });
     } catch {
       /* process already gone */
     }
@@ -1593,6 +1623,20 @@ export class SessionManager extends EventEmitter {
   /** A request to /team comes from the manager's own terminal. */
   teamTokenMatches(id: string, token: string): boolean {
     const t = this.entries.get(id)?.teamToken;
+    if (!t || !token || token.length !== t.length) return false;
+    return timingSafeEqual(Buffer.from(token), Buffer.from(t));
+  }
+
+  /** A request to /schedules comes from that instance's own terminal. */
+  scheduleTokenMatches(id: string, token: string): boolean {
+    const t = this.entries.get(id)?.scheduleToken;
+    if (!t || !token || token.length !== t.length) return false;
+    return timingSafeEqual(Buffer.from(token), Buffer.from(t));
+  }
+
+  /** A request to /review comes from that instance's own terminal. */
+  reviewTokenMatches(id: string, token: string): boolean {
+    const t = this.entries.get(id)?.reviewToken;
     if (!t || !token || token.length !== t.length) return false;
     return timingSafeEqual(Buffer.from(token), Buffer.from(t));
   }

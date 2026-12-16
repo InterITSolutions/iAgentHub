@@ -10,6 +10,17 @@ import './features.css';
 import './files.css';
 import './agents.css';
 import './media.css';
+import './windows.css';
 import { App } from './App';
+import { ChatsWindow } from './ChatsWindow';
+import { WallWindow } from './WallWindow';
+import { hub } from './api';
+import { refitTerminals } from './TerminalPane';
 
-createRoot(document.getElementById('root')!).render(<App />);
+// Another window fitted an instance to itself, or gave it back: each window fits the terminals it shows again.
+hub.onRefit((id) => refitTerminals(id));
+
+// The main window, or another one: chats moved out of it, or the overview on its own.
+const kind = new URLSearchParams(location.search).get('w');
+createRoot(document.getElementById('root')!).render(kind === 'chats' ? <ChatsWindow /> : kind === 'wall' ? <WallWindow /> : <App />);
+

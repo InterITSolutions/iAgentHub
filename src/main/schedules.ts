@@ -5,8 +5,13 @@ import { randomUUID } from 'node:crypto';
 import type { Schedule } from '../shared/types';
 import { isNetworkPath } from './media';
 
-/** A run that was due while the app was closed still starts if it is at most this late. */
-const GRACE = 60 * 60_000;
+/** A run that was due while the app was closed still starts if it is at most this late (unless the task says otherwise). */
+const GRACE_MIN = 60;
+/** How late a task may say it still starts: 15 minutes to a day. */
+export const clampGrace = (n: unknown): number | undefined => {
+  const v = Math.round(Number(n));
+  return Number.isFinite(v) && v > 0 ? Math.min(1440, Math.max(15, v)) : undefined;
+};
 
 function at(day: Date, time: string): Date {
   const [h, m] = time.split(':').map((x) => parseInt(x, 10));
@@ -108,6 +113,11 @@ export class ScheduleManager extends EventEmitter {
       enabled: input.enabled !== false,
       when: { kind, time, days: kind === 'weekly' ? [...new Set(input.when.days)].filter((d) => d >= 0 && d <= 6).sort() : undefined, date: kind === 'once' ? input.when.date : undefined },
     };
+    const by = input.createdBy;
+    if (by && typeof by.id === 'string' && by.id) s.createdBy = { id: by.id.slice(0, 80), name: String(by.name ?? '').slice(0, 80) };
+    if (typeof input.resume === 'string' && input.resume) s.resume = input.resume.slice(0, 80);
+    const grace = clampGrace(input.graceMinutes);
+    if (grace) s.graceMinutes = grace;
     return s;
   }
 
@@ -116,6 +126,8 @@ export class ScheduleManager extends EventEmitter {
     const s = this.clean(input);
     s.lastRun = old?.lastRun;
     s.lastResult = old?.lastResult;
+    // Saved again by the user: it waits for its next time, whether it was missed or not.
+    s.missedAt = undefined;
     s.device = typeof input.device === 'string' && input.device ? input.device : old?.device || this.device || undefined;
     if (old?.localCwd && old.cwd === s.cwd) s.localCwd = old.localCwd;
     // A changed time should not count as missed right away.
@@ -184,6 +196,21 @@ export class ScheduleManager extends EventEmitter {
     return done;
   }
 
+  /** The tasks a chat asked for. */
+  madeBy(chatId: string): Schedule[] {
+    return this.all().filter((s) => s.createdBy?.id === chatId);
+  }
+
+  /** The user saw that it was missed: it waits for its next time. */
+  dismissMissed(id: string): Schedule[] {
+    const s = this.list.find((x) => x.id === id);
+    if (s?.missedAt) {
+      s.missedAt = undefined;
+      this.save();
+    }
+    return this.all();
+  }
+
   runNow(id: string): Schedule[] {
     const s = this.list.find((x) => x.id === id);
     if (!s) throw new Error('This scheduled task no longer exists.');
@@ -193,6 +220,7 @@ export class ScheduleManager extends EventEmitter {
 
   private start(s: Schedule) {
     s.lastRun = Date.now();
+    s.missedAt = undefined;
     try {
       const id = this.run(s);
       s.lastResult = 'Started';
@@ -207,20 +235,24 @@ export class ScheduleManager extends EventEmitter {
 
   private tick() {
     const now = new Date();
+    const missed: Schedule[] = [];
     for (const s of this.list) {
       if (!s.enabled) continue;
       if (s.device && this.device && s.device !== this.device) continue;
       const due = lastDue(s, now);
       if (due === undefined) continue;
       if ((s.lastRun ?? 0) >= due) continue;
-      if (now.getTime() - due > GRACE) {
-        // Missed by more than an hour (the app was closed): wait for the next time.
+      if (now.getTime() - due > (s.graceMinutes ?? GRACE_MIN) * 60_000) {
+        // Missed by more than it may be late (the app was closed): the user is told and can start it; else it waits for the next time.
         s.lastRun = due;
+        s.missedAt = due;
         s.lastResult = `Missed at ${new Date(due).toLocaleString()} (iAgentHub was not running)`;
+        missed.push(s);
         this.save();
         continue;
       }
       this.start(s);
     }
+    if (missed.length) this.emit('missed', missed.map((x) => ({ ...x })));
   }
 }

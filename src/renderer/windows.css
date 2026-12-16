@@ -1,0 +1,86 @@
+/* ---------- A chat that is in another window (main window) ---------- */
+
+.elsewhere {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--ink-0);
+}
+.elsewhere-card { max-width: 420px; text-align: center; color: var(--text-2); }
+.elsewhere-card svg { color: var(--focus); }
+.elsewhere-card h3 { margin: 12px 0 6px; color: var(--text); font-size: 16px; font-weight: 600; }
+.elsewhere-card p { margin: 0 0 16px; line-height: 1.55; }
+.elsewhere-actions { display: flex; justify-content: center; gap: 8px; }
+
+/* ---------- A window with chats moved out of the main one ---------- */
+
+.cw { display: flex; flex-direction: column; height: 100%; background: var(--ink-1); }
+.cw-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 148px 0 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--ink-2);
+  -webkit-app-region: drag;
+}
+.cw.mac .cw-bar { padding: 0 12px 0 84px; }
+.cw-bar button, .cw-menu { -webkit-app-region: no-drag; }
+.cw-brand { font-weight: 600; letter-spacing: 0.02em; }
+.cw-sum { color: var(--text-2); font-size: 12.5px; white-space: nowrap; }
+.cw-sum em { font-style: normal; }
+.cw-sum .working { color: var(--working); }
+.cw-sum .waiting { color: var(--waiting); }
+.cw-gap { flex: 1; }
+.cw-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--ink-4);
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cw-btn:hover:not(:disabled) { color: var(--text); background: var(--ink-3); }
+.cw-btn:disabled { opacity: 0.45; cursor: default; }
+.cw-seg { display: flex; overflow: hidden; border: 1px solid var(--ink-4); border-radius: var(--radius-s); }
+.cw-seg button { height: 22px; padding: 0 9px; border: 0; background: transparent; color: var(--text-3); font-size: 12px; cursor: pointer; }
+.cw-seg button.on { background: var(--ink-4); color: var(--text); }
+.cw-add { position: relative; }
+.cw-menu {
+  position: absolute;
+  top: 28px;
+  right: 0;
+  z-index: 20;
+  min-width: 260px;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--ink-4);
+  border-radius: var(--radius-m);
+  background: var(--ink-2);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.5);
+}
+.cw-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.cw-item:hover { background: var(--ink-3); }
+.cw-body { display: flex; flex: 1; min-height: 0; }
+.cw-body .stage { flex: 1; }

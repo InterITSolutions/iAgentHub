@@ -106,6 +106,8 @@ export interface HubSession {
   team?: TeamRef;
   /** Another instance opened it with a task (asked by the user there); its answers go back to that one. */
   openedBy?: OpenedBy;
+  /** Cross-check: the chat whose changes this one checks (it only reads). */
+  reviewerOf?: string;
 }
 
 export interface OpenedBy {
@@ -362,6 +364,50 @@ export interface Prefs {
   collapsedGroups?: string[];
   /** The list shows only instances that run (not closed ones) on this computer. */
   activeOnly?: boolean;
+  /** Windows besides the main one, opened again where they were when iAgentHub starts (this computer only). */
+  extraWindows?: SavedWindow[];
+  /** Before an agent pushes or deploys, the other agent checks its latest changes. */
+  crossCheck?: boolean;
+  /** iAgentHub starts when the user signs in to the computer. */
+  openAtLogin?: boolean;
+}
+
+/** Cross-check: the other agent checking a chat's changes before they go out. */
+export interface CrossCheck {
+  /** The chat whose changes are checked. */
+  author: string;
+  /** The chat that checks them. */
+  reviewer?: string;
+  reviewerAgent: AgentKind;
+  /** anyway: the user let it go out without (waiting for) the check. */
+  status: 'checking' | 'passed' | 'failed' | 'anyway';
+  /** What was about to go out: git push, a deploy… */
+  what: string;
+  command: string;
+  commits: number;
+  uncommitted: boolean;
+  at: number;
+  /** The checking agent's answer. */
+  answer?: string;
+}
+
+/** A window besides the main one: chats moved out of the main window, or the overview on its own (e.g. on a second screen). */
+export type WindowKind = 'chats' | 'wall';
+
+export interface SavedWindow {
+  kind: WindowKind;
+  /** The chats in it (chats windows). */
+  ids: string[];
+  bounds?: { x: number; y: number; width: number; height: number };
+  maximized?: boolean;
+  fullScreen?: boolean;
+}
+
+/** Which window a page is: the main one, or another one with its chats. */
+export interface WindowInfo {
+  kind: 'main' | WindowKind;
+  wid: number;
+  ids: string[];
 }
 
 export type StorageItemState = 'linked' | 'local' | 'elsewhere' | 'missing';
@@ -495,6 +541,8 @@ export interface CreateOptions {
   team?: TeamRef;
   /** Set by iAgentHub for an instance another one opened. */
   openedBy?: OpenedBy;
+  /** Set by iAgentHub for a Cross-check chat: the chat whose changes it checks. */
+  reviewerOf?: string;
   cols: number;
   rows: number;
 }
@@ -517,6 +565,15 @@ export interface DataChunk {
 export interface Snapshot {
   data: string;
   end: number;
+  /** The terminal size the program runs at now. */
+  cols?: number;
+  rows?: number;
+}
+
+export interface TermSize {
+  id: string;
+  cols: number;
+  rows: number;
 }
 
 export interface AppInfo {
@@ -869,6 +926,14 @@ export interface Schedule {
   device?: string;
   /** The project's folder on this computer, when the task was written on another one. Not synced. */
   localCwd?: string;
+  /** A chat asked for it (the user approved it): that chat. */
+  createdBy?: { id: string; name: string };
+  /** Continue this chat at that time, with the task as a message, instead of starting a new one. */
+  resume?: string;
+  /** How late it may still start when iAgentHub was not running (minutes; 60 when missing). */
+  graceMinutes?: number;
+  /** It was missed by more than that (iAgentHub was not running): when. Cleared when it runs or the user dismisses it. */
+  missedAt?: number;
 }
 
 /** One instance's work on its own branch, for review and merge. */
@@ -1060,6 +1125,8 @@ export interface HubApi {
   saveSchedule(s: Schedule): Promise<Schedule[]>;
   deleteSchedule(id: string): Promise<Schedule[]>;
   runSchedule(id: string): Promise<Schedule[]>;
+  /** Forgets that a scheduled task was missed (it waits for its next time). */
+  dismissMissed(id: string): Promise<Schedule[]>;
   onSchedules(cb: (s: Schedule[]) => void): () => void;
   devices(): Promise<DevicesState>;
   devicesPair(): Promise<DevicesState>;
@@ -1162,4 +1229,29 @@ export interface HubApi {
   onReset(cb: (id: string) => void): () => void;
   onSelect(cb: (id: string) => void): () => void;
   onMenu(cb: (cmd: string) => void): () => void;
+  /** The program of an instance now runs at this terminal size. */
+  onSize(cb: (s: TermSize) => void): () => void;
+  /** Opens another window: chats moved out of the main one, or the overview on its own; on another screen when there is one. */
+  windowOpen(kind: WindowKind, ids?: string[]): Promise<void>;
+  /** Which window this page is. */
+  windowInfo(): Promise<WindowInfo>;
+  /** A chats window sets which chats are in it (they leave any other window); none closes it. */
+  windowSetChats(ids: string[]): Promise<void>;
+  /** The chat goes back to the main window, which shows it. */
+  windowBringBack(id: string): Promise<void>;
+  /** Shows the chat where it is: in the main window, or in the window it was moved to. */
+  windowShowChat(id: string): Promise<void>;
+  /** The chats that are in another window: chat id → window id. */
+  detached(): Promise<Record<string, number>>;
+  onDetached(cb: (d: Record<string, number>) => void): () => void;
+  /** Every window fits its terminals again (after one showed an instance at another size). */
+  refitAll(id?: string): void;
+  onRefit(cb: (id?: string) => void): () => void;
+  /** Server access as it is now, without reading the server list again. */
+  accessNow(): Promise<AccessState>;
+  /** Cross-check: the checks of the chats' changes before they go out. */
+  crossChecks(): Promise<CrossCheck[]>;
+  onCrossChecks(cb: (c: CrossCheck[]) => void): () => void;
+  /** Lets a chat's push or deploy go out without (waiting for) its check. */
+  crossCheckAnyway(author: string): Promise<void>;
 }

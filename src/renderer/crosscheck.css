@@ -1,0 +1,16 @@
+/* Cross-check: above the terminal of a chat whose changes the other agent checks before they go out. */
+.xc-bar { display: flex; align-items: center; gap: 10px; padding: 7px 16px; border-bottom: 1px solid var(--line); background: var(--ink-1); font-size: 12.5px; color: var(--text-2); }
+.xc-bar > span { flex: 1; min-width: 0; line-height: 1.45; }
+.xc-bar b { color: var(--text); font-weight: 600; }
+.xc-bar .btn { flex: none; }
+.xc-bar.checking { box-shadow: inset 3px 0 0 var(--working); }
+.xc-bar.failed { box-shadow: inset 3px 0 0 var(--error); background: color-mix(in srgb, var(--error) 6%, var(--ink-1)); }
+.xc-bar.passed { box-shadow: inset 3px 0 0 var(--idle); }
+.xc-bar.reviewer { box-shadow: inset 3px 0 0 var(--focus); }
+.xc-mark { flex: none; color: var(--working); }
+.xc-mark.failed { color: var(--error); }
+.xc-mark.passed { color: var(--idle); }
+.xc-bar.reviewer .xc-mark { color: var(--focus); }
+.xc-mark.checking circle:last-of-type { transform-origin: 9px 9px; animation: xc-turn 2.4s linear infinite; }
+@keyframes xc-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .xc-mark.checking circle:last-of-type { animation: none; } }

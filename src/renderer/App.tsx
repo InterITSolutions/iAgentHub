@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt, SharedChat, Team } from '../shared/types';
 import { TeamBar, TeamPlanModal } from './TeamPlan';
 import { SharedChatBar } from './SharedChat';
+import { CrossCheckBar, useCrossChecks } from './CrossCheck';
 import { asPaste } from '../shared/paste';
 import { errorText, hub, isMac } from './api';
 import { GitModal } from './GitPanel';
@@ -18,7 +19,7 @@ import { OverviewModal } from './Overview';
 import { DailyModal } from './Daily';
 import { GroupMessageModal, GroupNotesModal, GroupToolsMenu, NO_INFO } from './GroupTools';
 import { Palette, type Command } from './Palette';
-import { CodexUpdateBanner, PromptMenu, UpdateBanner } from './Extras';
+import { CodexUpdateBanner, MissedTasksBar, PromptMenu, UpdateBanner } from './Extras';
 import { clock, QueueMenu } from './Queue';
 import { ReviewModal } from './Review';
 import { focusTerminalSoon, TerminalPane } from './TerminalPane';
@@ -445,7 +446,10 @@ function SessionHeader({
   onManagePrompts,
   others,
   onOtherAgent,
+  onNewWindow,
 }: {
+  /** Moves this chat (or the side-by-side view with it) to a window of its own, e.g. on another screen. */
+  onNewWindow?: () => void;
   /** Brings the other agent (Claude or Codex) into this conversation. */
   onOtherAgent?: () => void;
   others: HubSession[];
@@ -586,6 +590,19 @@ function SessionHeader({
           {splitOn && (
             <button className="btn small ghost" onClick={onUnsplit} title={`Back to one terminal (${MOD}+Shift+D)`}>
               One terminal
+            </button>
+          )}
+          {onNewWindow && (
+            <button
+              className="btn small ghost"
+              onClick={onNewWindow}
+              title={
+                splitOn
+                  ? 'Moves these terminals to a window of their own, on another screen when there is one'
+                  : 'Moves this chat to a window of its own, on another screen when there is one'
+              }
+            >
+              New window
             </button>
           )}
           {s.managed && s.alive && (
@@ -764,6 +781,16 @@ export function App() {
       .then(setChats)
       .catch(() => {});
     return hub.onChats(setChats);
+  }, []);
+  /** Chats moved to another window (chat id → window): this window does not show their terminal. */
+  const [detached, setDetached] = useState<Record<string, number>>({});
+  const crossChecks = useCrossChecks();
+  useEffect(() => {
+    void hub
+      .detached()
+      .then(setDetached)
+      .catch(() => {});
+    return hub.onDetached(setDetached);
   }, []);
   /** The team whose plan is open. */
   const [planTeam, setPlanTeam] = useState<string | null>(null);
@@ -958,7 +985,9 @@ export function App() {
   const selected = sessions.find((s) => s.id === selectedId) ?? null;
   const attention = [...active, ...external, ...closed].filter((s) => s.status === 'waiting' || s.status === 'error');
   const workingCount = sessions.filter((s) => s.status === 'working').length;
-  const terminals = sessions.filter((s) => s.managed && s.ranThisRun);
+  // A chat moved to another window has its terminal there only (two would take its size from each other).
+  const terminals = sessions.filter((s) => s.managed && s.ranThisRun && detached[s.id] === undefined);
+  const selectedElsewhere = !!selectedId && detached[selectedId] !== undefined;
   const isTerm = (s: HubSession | null | undefined) => !!s && s.managed && s.ranThisRun;
   // The grid shows while the selected instance is one of its terminals.
   selRef.current = selectedId;
@@ -1092,6 +1121,10 @@ export function App() {
       c('history', 'Past conversations', () => setModal('history')),
       c('board', 'Board', () => setModal('board')),
       c('overview', 'Overview', () => setModal('overview')),
+      c('overview-window', 'Overview in its own window (for another screen)', () => void hub.windowOpen('wall').catch((e) => setToast(errorText(e)))),
+      ...(selected?.managed && !selectedElsewhere
+        ? [c('new-window', 'Move this chat to a new window', () => void hub.windowOpen('chats', [selected.id]).catch((e) => setToast(errorText(e))))]
+        : []),
       c('today', 'Today', () => setModal('daily')),
       ...(selected ? [c('git', 'Git', () => setModal('git')), c('files', 'Files', () => setFilesOn(true))] : []),
       ...(selected?.managed && selected.alive
@@ -1582,6 +1615,15 @@ export function App() {
               }}
               onPrompt={selected.managed && selected.alive ? (p) => typeInto(selected.id, p.text, p.send) : undefined}
               onManagePrompts={managePrompts}
+              onNewWindow={
+                selected.managed && !selectedElsewhere
+                  ? () => {
+                      const ids = gridOn ? panes.map((p) => p.id) : [selected.id];
+                      if (gridOn) setView([]);
+                      void hub.windowOpen('chats', ids).catch((e) => setToast(errorText(e)));
+                    }
+                  : undefined
+              }
               onOtherAgent={
                 selected.managed && !selected.team && !selected.syncedFrom && !chats.some((c) => c.members.includes(selected.id))
                   ? () =>
@@ -1610,11 +1652,13 @@ export function App() {
                 />
               ) : null;
             })()}
+          {selected?.managed && <CrossCheckBar s={selected} checks={crossChecks} sessions={sessions} onSelect={(id) => setSelectedId(id)} onError={setToast} />}
           {selected?.team?.role === 'manager' &&
             (() => {
               const t = teams.find((x) => x.id === selected.team!.id);
               return t ? <TeamBar team={t} onPlan={() => setPlanTeam(t.id)} onReview={() => setReviewOne(t.managerId)} onError={setToast} /> : null;
             })()}
+          <MissedTasksBar onError={setToast} />
           {restoreItems.length > 0 && (
             <div className="restore-bar">
               <span>
@@ -1702,7 +1746,28 @@ export function App() {
               ))}
             {gridOn && panes.map((p, i) => <div key={`f-${p.id}`} className={`cell-frame ${p.id === selectedId ? 'focused' : ''} s-${p.status}`} style={boxes[i].cell} aria-hidden="true" />)}
             {showInfo && <InfoPanel s={selected} onResume={() => void resumeSelected(selected)} />}
-            {selected && selected.managed && selected.ranThisRun && !selected.alive && !gridOn && (
+            {selected && selectedElsewhere && (
+              <div className="elsewhere">
+                <div className="elsewhere-card">
+                  <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
+                    <rect x="2.5" y="6.5" width="19" height="15" rx="2" fill="none" stroke="currentColor" strokeWidth="1.4" opacity="0.55" />
+                    <rect x="12.5" y="12.5" width="19" height="15" rx="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
+                    <path d="M17 20h10M23.5 16.5 27 20l-3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  <h3>{displayName(selected)} is in another window</h3>
+                  <p>Its terminal is shown there, so both keep their size. You can bring it back here at any time.</p>
+                  <div className="elsewhere-actions">
+                    <button className="btn small primary" onClick={() => void hub.windowShowChat(selected.id)}>
+                      Show that window
+                    </button>
+                    <button className="btn small ghost" onClick={() => void hub.windowBringBack(selected.id).then(focusTerminalSoon)}>
+                      Bring it back here
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+            {selected && selected.managed && selected.ranThisRun && !selected.alive && !gridOn && !selectedElsewhere && (
               <div className="ended-bar">
                 <span>This instance is closed. The conversation is saved.</span>
                 <button className="btn small primary" onClick={() => void resumeSelected(selected)}>
@@ -1769,10 +1834,25 @@ export function App() {
           };
           const go = (id: string) => {
             setModal(null);
-            select(id);
+            // A chat moved to another window is shown there.
+            if (detached[id] !== undefined) void hub.windowShowChat(id);
+            else select(id);
           };
           if (modal === 'board') return <BoardModal sessions={sessions} root={root} onSelect={go} onClose={close} />;
-          if (modal === 'overview') return <OverviewModal sessions={sessions} teams={teams} intro={prefs?.overviewIntro !== false} onSelect={go} onClose={close} />;
+          if (modal === 'overview')
+            return (
+              <OverviewModal
+                sessions={sessions}
+                teams={teams}
+                intro={prefs?.overviewIntro !== false}
+                onSelect={go}
+                onClose={close}
+                onPopOut={() => {
+                  close();
+                  void hub.windowOpen('wall').catch((e) => setToast(errorText(e)));
+                }}
+              />
+            );
           return <DailyModal onSelect={go} onClose={close} />;
         })()}
       {modal === 'new' && (

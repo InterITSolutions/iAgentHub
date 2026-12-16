@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { HooksState, Prefs, StorageItem, StorageState } from '../shared/types';
-import { errorText, hub } from './api';
+import { errorText, hub, isMac } from './api';
 import { CHANGELOG } from './changelog';
 import { Modal } from './Modals';
 import { AccessPanel } from './Access';
@@ -384,6 +384,12 @@ function TerminalSection({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partia
       </Row>
       <Row title="Notifications" desc="A system notification when an instance needs you, finishes or stops, while you are looking at something else.">
         <Toggle checked={prefs.notifications !== false} onChange={(v) => onPrefs({ notifications: v })} label="Notifications" />
+      </Row>
+      <Row
+        title={isMac ? 'Open at login' : 'Start when you sign in to Windows'}
+        desc="iAgentHub starts by itself when you sign in, so scheduled tasks run after the computer started again. After a restart someone has to sign in (or the computer signs in by itself); until then nothing runs."
+      >
+        <Toggle checked={!!prefs.openAtLogin} onChange={(v) => onPrefs({ openAtLogin: v })} label="Start at sign-in" />
       </Row>
       <Row title="After a restart" desc="What to do with instances that were open when iAgentHub closed.">
         <div className="segmented">

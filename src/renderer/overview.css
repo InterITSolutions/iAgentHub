@@ -343,3 +343,337 @@
   .ov-chat, .overview-events div { animation: none; }
   .ov-chat::before, .ov-chat-state i { animation: none !important; }
 }
+
+/* ---------- The surface: map, list and the chats over it ---------- */
+
+.overview-surface { position: absolute; inset: 0; }
+
+/* What an agent last said, under its row in the list and in the map's tip. */
+.overview-said {
+  grid-column: 1 / -1;
+  display: -webkit-box;
+  margin-top: 3px;
+  padding-left: 7px;
+  overflow: hidden;
+  border-left: 2px solid rgba(95, 225, 255, 0.22);
+  color: var(--overview-dim);
+  font-size: 12px;
+  line-height: 1.4;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.overview-tip-said {
+  display: -webkit-box;
+  margin-top: 6px;
+  padding-top: 6px;
+  overflow: hidden;
+  border-top: 1px solid rgba(95, 225, 255, 0.16);
+  color: #a9d6e3;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+}
+.overview-tip-act { display: block; margin-top: 5px; color: var(--overview-muted); }
+
+.ov-popout {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  margin-bottom: 14px;
+  border: 1px solid rgba(95, 225, 255, 0.26);
+  border-radius: 4px;
+  background: rgba(95, 225, 255, 0.05);
+  color: var(--overview-muted);
+  font: inherit;
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: color 120ms, border-color 120ms, background 120ms;
+}
+.ov-popout:hover { color: #f2fcff; border-color: var(--overview-holo); background: rgba(95, 225, 255, 0.11); }
+
+/* ---------- What needs an eye, above the list ---------- */
+
+.hud { display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px; }
+.hud-card {
+  --tone: var(--overview-holo);
+  position: relative;
+  padding: 10px 12px 11px;
+  border: 1px solid rgba(95, 225, 255, 0.16);
+  border-left: 2px solid var(--tone);
+  border-radius: 4px;
+  background: linear-gradient(180deg, rgba(95, 225, 255, 0.06), rgba(95, 225, 255, 0.015));
+}
+.hud-card.ask { --tone: var(--waiting); border-color: rgba(244, 183, 64, 0.35); background: linear-gradient(180deg, rgba(244, 183, 64, 0.1), rgba(244, 183, 64, 0.02)); animation: hud-call 2.4s ease-in-out infinite; }
+@keyframes hud-call { 50% { box-shadow: 0 0 0 1px rgba(244, 183, 64, 0.25), 0 0 26px rgba(244, 183, 64, 0.16); } }
+.hud-card h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  color: var(--overview-text);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+.hud-card h3 i { width: 8px; height: 8px; border-radius: 50%; background: var(--tone); box-shadow: 0 0 10px var(--tone); }
+.hud-card h3 i.time { border-radius: 2px; }
+.hud-card h3 i.next { background: #9db9ff; box-shadow: 0 0 10px #9db9ff; }
+.hud-card h3 i.watch { background: var(--idle); box-shadow: 0 0 10px var(--idle); }
+
+.hud-req + .hud-req { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(244, 183, 64, 0.18); }
+.hud-who { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; color: var(--overview-muted); font-size: 12.5px; }
+.hud-who b { color: var(--overview-text); font-weight: 600; }
+.hud-who span { margin-left: auto; color: var(--overview-dim); font-size: 11.5px; }
+.hud-cmd {
+  display: -webkit-box;
+  margin: 6px 0;
+  padding: 6px 8px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.45);
+  color: #f6e2b5;
+  font: 11.5px/1.45 'JetBrains Mono', Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+}
+.hud-note { margin: 4px 0; color: #f6d796; font-size: 12px; }
+.hud-note.bad, .hud-line .bad { color: var(--error); }
+.hud-actions { display: flex; gap: 6px; margin-top: 8px; }
+.hud-actions button {
+  flex: 1;
+  height: 26px;
+  border: 1px solid rgba(244, 183, 64, 0.45);
+  border-radius: 3px;
+  background: rgba(244, 183, 64, 0.1);
+  color: #fbe3ad;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.hud-actions button:hover:not(:disabled) { background: rgba(244, 183, 64, 0.22); }
+.hud-actions button.deny { border-color: rgba(240, 113, 120, 0.45); background: transparent; color: #ffb3b7; }
+.hud-actions button.deny:hover:not(:disabled) { background: rgba(240, 113, 120, 0.14); }
+.hud-actions button:disabled { opacity: 0.5; cursor: default; }
+
+.hud-time { display: flex; gap: 10px; align-items: flex-start; }
+.hud-time + .hud-time { margin-top: 10px; }
+.hud-ring { flex: none; }
+.hud-ring circle { fill: none; stroke-width: 3; }
+.hud-ring .track { stroke: rgba(95, 225, 255, 0.14); }
+.hud-ring .fill { stroke: var(--overview-holo); stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; transition: stroke-dasharray 900ms ease; filter: drop-shadow(0 0 4px rgba(95, 225, 255, 0.7)); }
+.hud-time:not(.on) .hud-ring .track { stroke-dasharray: 2 4; }
+.hud-time-text { display: flex; flex-direction: column; min-width: 0; font-size: 12.5px; line-height: 1.45; }
+.hud-time-text b { color: var(--overview-text); font-weight: 600; }
+.hud-time-text span { color: var(--overview-muted); }
+.hud-card .dim, .hud-time-text .dim { color: var(--overview-dim); }
+.hud-line { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; line-height: 1.7; }
+.hud-line > span:first-child { color: var(--overview-text); }
+.hud-line.col { flex-direction: column; gap: 0; line-height: 1.45; }
+.hud-line.col + .hud-line.col { margin-top: 6px; }
+
+/* ---------- An agent's chat over the map, like a hologram ---------- */
+
+.holo {
+  --tone: var(--overview-holo);
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0 12px 10px;
+  border: 1px solid color-mix(in srgb, var(--tone) 30%, transparent);
+  border-radius: 6px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--tone) 12%, transparent), transparent 120px),
+    rgba(3, 12, 18, 0.86);
+  box-shadow: 0 22px 70px rgba(0, 0, 0, 0.6), 0 0 34px color-mix(in srgb, var(--tone) 10%, transparent), inset 0 0 0 1px rgba(255, 255, 255, 0.02);
+  backdrop-filter: blur(9px) saturate(1.25);
+  opacity: 0.9;
+  transform-origin: var(--ox) var(--oy);
+  animation: holo-open 620ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  transition: opacity 160ms, border-color 160ms, box-shadow 160ms;
+}
+.holo.working { --tone: var(--working); }
+.holo.waiting { --tone: var(--waiting); }
+.holo.idle { --tone: var(--idle); }
+.holo.error { --tone: var(--error); }
+.holo.front {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--tone) 55%, transparent);
+  box-shadow: 0 26px 80px rgba(0, 0, 0, 0.66), 0 0 46px color-mix(in srgb, var(--tone) 18%, transparent), inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+}
+/* Fine lines, as on a projected image. */
+.holo::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: repeating-linear-gradient(0deg, rgba(95, 225, 255, 0.03) 0 1px, transparent 1px 3px);
+}
+.holo > * { position: relative; z-index: 1; }
+.holo.folded { padding-bottom: 0; }
+
+/* It starts as a point at its agent, draws a line, then opens to its full height. */
+@keyframes holo-open {
+  0% { transform: scale(0.03); opacity: 0; filter: brightness(2.4); }
+  40% { transform: scale(1, 0.012); opacity: 1; filter: brightness(2); }
+  100% { transform: none; filter: none; }
+}
+.holo-sweep {
+  position: absolute !important;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  z-index: 3 !important;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--tone), #ffffff, var(--tone), transparent);
+  box-shadow: 0 0 18px var(--tone);
+  opacity: 0;
+  animation: holo-sweep 900ms 380ms ease-out both;
+}
+@keyframes holo-sweep { 0% { top: 0; opacity: 1; } 100% { top: calc(100% - 2px); opacity: 0; } }
+
+.holo-corner {
+  position: absolute !important;
+  z-index: 2 !important;
+  width: 16px;
+  height: 16px;
+  pointer-events: none;
+  border: 0 solid var(--tone);
+  filter: drop-shadow(0 0 4px var(--tone));
+  transition: width 200ms, height 200ms;
+}
+.holo-corner.tl { top: -2px; left: -2px; border-width: 2px 0 0 2px; border-top-left-radius: 6px; }
+.holo-corner.tr { top: -2px; right: -2px; border-width: 2px 2px 0 0; border-top-right-radius: 6px; }
+.holo-corner.bl { bottom: -2px; left: -2px; border-width: 0 0 2px 2px; border-bottom-left-radius: 6px; }
+.holo-corner.br { bottom: -2px; right: -2px; border-width: 0 2px 2px 0; border-bottom-right-radius: 6px; }
+.holo.front .holo-corner { width: 22px; height: 22px; }
+
+.holo-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  margin: 0 -12px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--tone) 18%, transparent);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.holo-head:active { cursor: grabbing; }
+.holo.folded .holo-head { border-bottom: 0; }
+.holo-sigil {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+}
+.holo-sigil::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px dashed color-mix(in srgb, var(--tone) 70%, transparent);
+  border-radius: 50%;
+  animation: holo-turn 9s linear infinite;
+}
+.holo.working .holo-sigil::before { animation-duration: 2.6s; }
+@keyframes holo-turn { to { transform: rotate(360deg); } }
+.holo-title { flex: 1; min-width: 0; }
+.holo-title h3 {
+  margin: 0;
+  overflow: hidden;
+  color: #f2fcff;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-shadow: 0 0 14px color-mix(in srgb, var(--tone) 45%, transparent);
+}
+.holo-title span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  color: var(--overview-dim);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.holo-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--tone); box-shadow: 0 0 8px var(--tone); }
+.holo-tools { display: flex; flex: none; gap: 3px; }
+.holo-tools button {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--overview-muted);
+  cursor: pointer;
+  transition: color 120ms, border-color 120ms, background 120ms;
+}
+.holo-tools button:hover { color: #f2fcff; border-color: color-mix(in srgb, var(--tone) 50%, transparent); background: color-mix(in srgb, var(--tone) 12%, transparent); }
+.holo-tools .holo-x:hover { color: #ffd0d3; border-color: rgba(240, 113, 120, 0.5); background: rgba(240, 113, 120, 0.14); }
+.holo-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 9px 0 8px;
+  font-size: 12.5px;
+}
+.holo-state i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); }
+.holo.working .holo-state i, .holo.waiting .holo-state i { animation: ov-ping 1.4s ease-out infinite; }
+.holo-what { flex: 1; min-width: 0; overflow: hidden; color: #e4f8ff; white-space: nowrap; text-overflow: ellipsis; }
+.holo.waiting .holo-what { color: var(--waiting); }
+.holo.error .holo-what { color: var(--error); }
+.holo-since { color: var(--overview-dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.holo-term { min-height: 90px; background: rgba(5, 9, 12, 0.92); }
+.holo-term .term-host { padding: 6px 4px 4px 8px; }
+.holo .ov-send { margin-top: 8px; }
+.holo .ov-send textarea { min-height: 40px; max-height: 120px; resize: none; }
+.holo .ov-send button { min-width: 70px; }
+.holo .ov-chat-note { min-height: 15px; margin-top: 4px; font-size: 11.5px; }
+.holo-grip {
+  position: absolute !important;
+  right: 2px;
+  bottom: 2px;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  touch-action: none;
+  background: linear-gradient(135deg, transparent 0 50%, color-mix(in srgb, var(--tone) 60%, transparent) 50% 56%, transparent 56% 68%, color-mix(in srgb, var(--tone) 60%, transparent) 68% 74%, transparent 74%);
+}
+
+/* ---------- The overview in a window of its own ---------- */
+
+.modal.overview-modal.overview-wall { position: fixed; inset: 0; width: auto; height: auto; animation: none; }
+.ov-wall-drag { position: absolute; top: 0; left: 0; right: var(--overview-panel-width); height: 12px; z-index: 2; -webkit-app-region: drag; }
+.overview-wall > .modal-head { -webkit-app-region: drag; pointer-events: auto; }
+.overview-wall.mac > .modal-head { left: 84px; }
+.overview-wall .overview-panel { padding-top: 46px; }
+.wall-blank { height: 100%; background: #03070b; }
+
+@media (prefers-reduced-motion: reduce) {
+  .holo, .holo-sweep, .hud-card.ask, .holo-sigil::before { animation: none !important; }
+  .holo-sweep { display: none; }
+}
+
+/* Cross-check in the overview's list of what needs an eye. */
+.hud-card h3 i.xc { background: var(--working); box-shadow: 0 0 10px var(--working); }
+.hud-card.xc-bad h3 i.xc { background: var(--error); box-shadow: 0 0 10px var(--error); }
+.hud-link { padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.hud-link:hover { text-decoration: underline; }
+.hud-line .hud-actions { margin-top: 4px; }

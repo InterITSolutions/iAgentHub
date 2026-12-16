@@ -1,0 +1,351 @@
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import path from 'node:path';
+import type { AgentKind, CreateOptions, CrossCheck, HubSession } from '../shared/types';
+import { git } from './git';
+import { HOOK_PORT } from './hooks';
+
+/**
+ * Cross-check (Settings → Agents): before an agent's work goes out (a push, a release, a deploy), the other agent checks
+ * its latest changes. Claude is stopped by its PreToolUse hook until the check passes; Codex has no such hook, so it is
+ * told to ask first (/review/request), and when it does not, the check runs right after it pushed.
+ */
+
+/** Commands that send work out. Returns what it is ('git push', 'a deploy'…), or '' for anything else. */
+export function goesOut(command: string): string {
+  const c = command.replace(/\s+/g, ' ');
+  if (/\bgit(\.exe)?( -[cC] \S+| --?[\w-]+(=\S+)?)* push\b/i.test(c)) return 'git push';
+  if (/\bgh(\.exe)? release (create|upload|edit)\b/i.test(c)) return 'a release';
+  if (/\b(npm|pnpm|yarn|bun)( run)? (deploy|release)[\w:-]*/i.test(c) || /\b(npm|pnpm|yarn) publish\b/i.test(c)) return 'a deploy';
+  if (/\b(vercel|netlify|firebase|wrangler|flyctl|fly|railway|surge)(\.cmd|\.exe)? [^|;&]*\b(deploy|publish|--prod)\b/i.test(c)) return 'a deploy';
+  if (/\b(docker|podman) push\b/i.test(c)) return 'an image push';
+  if (/\b(kubectl (apply|rollout)|helm (upgrade|install)|terraform apply|pulumi up)\b/i.test(c)) return 'a deploy';
+  if (/(^|[\s/\\"'.])deploy[\w.-]*\.(sh|ps1|cmd|bat)\b/i.test(c)) return 'a deploy';
+  return '';
+}
+
+/** Git commands that change the repository; the checking chat only reads. */
+const CHANGES_GIT = /\bgit(\.exe)?( -[cC] \S+| --?[\w-]+(=\S+)?)* (commit|add|reset|checkout|switch|stash|rebase|merge|cherry-pick|restore|clean|rm|mv|tag|revert|am|apply|push)\b/i;
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
+/** Checks in a row that did not pass before the writing agent is told to stop and ask the user. */
+const MAX_FAILS = 3;
+
+const agentName = (a: AgentKind) => (a === 'codex' ? 'Codex' : 'Claude');
+const sha = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16);
+
+type GitNow = { head: string; base: string; commits: number; dirty: boolean; key: string };
+type Run = CrossCheck & { key: string; folder: string; base: string; head: string; nudged: number };
+
+export type CrossCheckDeps = {
+  enabled: () => boolean;
+  sessions: { list(): HubSession[]; create(o: CreateOptions): string; setGroup(ids: string[], group: string): void };
+  /** Lines a message up for a chat; it gets it when it is ready. */
+  queue: (id: string, text: string, from: string) => void;
+  codexInstalled: () => boolean;
+  name: (s: HubSession) => string;
+  notify: (title: string, body: string, id: string) => void;
+};
+
+export class CrossChecks extends EventEmitter {
+  private runs = new Map<string, Run>();
+  /** The last commit that passed a check, per folder: the next check starts there. */
+  private passedAt = new Map<string, string>();
+  /** Checks that did not pass in a row, per writing chat. */
+  private fails = new Map<string, number>();
+  private busy = new Map<string, Promise<{ ok: boolean; reason: string }>>();
+
+  constructor(private d: CrossCheckDeps) {
+    super();
+  }
+
+  list(): CrossCheck[] {
+    return [...this.runs.values()].map(({ key: _k, folder: _f, base: _b, head: _h, nudged: _n, ...c }) => c);
+  }
+
+  private changed() {
+    this.emit('changed', this.list());
+  }
+
+  private session(id: string): HubSession | undefined {
+    return this.d.sessions.list().find((s) => s.id === id && s.managed);
+  }
+
+  /** What Claude or Codex is told when they start while Cross-check is on. */
+  prompt(agent: AgentKind): string {
+    if (!this.d.enabled()) return '';
+    if (agent === 'claude')
+      return (
+        ' iAgentHub Cross-check is on: before a push, a release or a deploy goes out, a second agent checks your latest changes. ' +
+        'When iAgentHub stops such a command for that, end your turn and wait: the result comes to you as a message that starts with "Cross-check". ' +
+        'Do not try another way to push or deploy meanwhile.'
+      );
+    const win = process.platform === 'win32';
+    const c = win ? 'curl.exe -s' : 'curl -s';
+    const h = win
+      ? '-H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Review: $env:IAGENTHUB_REVIEW_TOKEN"'
+      : '-H "X-iAgentHub-Id: $IAGENTHUB_ID" -H "X-iAgentHub-Review: $IAGENTHUB_REVIEW_TOKEN"';
+    return (
+      ' iAgentHub Cross-check is on: before a push, a release or a deploy goes out (git push, gh release, npm run deploy, docker push, a deploy script and the like), a second agent checks your latest changes. ' +
+      `Before such a command, write the command to a file and send it: ${c} -X POST http://127.0.0.1:${HOOK_PORT}/review/request ${h} --data-binary "@<file>". ` +
+      'Run the command only when the answer starts with "Go ahead". Otherwise end your turn and wait: the result comes to you as a message that starts with "Cross-check". ' +
+      'Do not try another way to push or deploy meanwhile.'
+    );
+  }
+
+  /** Claude's PreToolUse hook: the checking chat only reads, and the writing one waits for the check. */
+  async guard(hubId: string, tool: string, input: Record<string, unknown>): Promise<{ decision: 'deny'; reason: string } | null> {
+    const me = hubId ? this.session(hubId) : undefined;
+    if (!me) return null;
+    const command = SHELL_TOOLS.has(tool) ? String(input.command ?? '') : '';
+    if (me.reviewerOf) {
+      if (EDIT_TOOLS.has(tool)) return { decision: 'deny', reason: 'iAgentHub: you are the cross-check of another chat and only read. Write what should change in your answer instead.' };
+      if (command && (goesOut(command) || CHANGES_GIT.test(command)))
+        return { decision: 'deny', reason: 'iAgentHub: you are the cross-check of another chat and only read: no commits, pushes or deploys. Write what should change in your answer instead.' };
+      return null;
+    }
+    if (!command) return null;
+    const r = await this.gate(hubId, command);
+    return r.ok ? null : { decision: 'deny', reason: r.reason };
+  }
+
+  /** Codex asking before it pushes or deploys (/review/request). */
+  async request(hubId: string, command: string): Promise<{ status: number; text: string }> {
+    const me = this.session(hubId);
+    if (!me) return { status: 403, text: 'Only a chat started in iAgentHub can ask for a cross-check.' };
+    const cmd = command.trim();
+    if (!cmd) return { status: 400, text: 'Send the command you are about to run.' };
+    if (!goesOut(cmd)) return { status: 200, text: 'Go ahead: that command does not push or deploy, so it needs no cross-check.' };
+    const r = await this.gate(hubId, cmd);
+    return { status: 200, text: r.ok ? `Go ahead: ${r.reason}` : r.reason };
+  }
+
+  /** Whether a command may run now; starts a check when it needs one. One at a time per chat. */
+  gate(hubId: string, command: string): Promise<{ ok: boolean; reason: string }> {
+    const running = this.busy.get(hubId);
+    if (running) return running.then(() => this.gate(hubId, command));
+    const p = this.gateNow(hubId, command).finally(() => this.busy.delete(hubId));
+    this.busy.set(hubId, p);
+    return p;
+  }
+
+  private async gateNow(hubId: string, command: string): Promise<{ ok: boolean; reason: string }> {
+    const what = goesOut(command);
+    if (!this.d.enabled() || !what) return { ok: true, reason: 'Cross-check is off.' };
+    const me = this.session(hubId);
+    if (!me) return { ok: true, reason: 'not a chat of iAgentHub.' };
+    if (me.reviewerOf) return { ok: false, reason: 'iAgentHub: you are the cross-check of another chat and only read: no pushes or deploys.' };
+    const folder = me.worktreePath || me.cwd;
+    const now = await this.gitNow(folder, what === 'git push');
+    if (!now) return { ok: true, reason: 'the folder is not a Git repository, so there is nothing to compare.' };
+    if (!now.commits && !now.dirty) return { ok: true, reason: 'nothing changed since the last check.' };
+    const run = this.runs.get(hubId);
+    const reviewer = run?.reviewer ? this.session(run.reviewer) : undefined;
+    if (run && run.key === now.key) {
+      if (run.status === 'passed') return { ok: true, reason: 'the cross-check passed.' };
+      if (run.status === 'anyway') return { ok: true, reason: 'the user lets it go without the cross-check.' };
+      if (run.status === 'failed')
+        return {
+          ok: false,
+          reason:
+            `iAgentHub Cross-check: ${agentName(run.reviewerAgent)} found problems in these changes (its message starting with "Cross-check" lists them). ` +
+            `Fix them and commit; the next ${what} starts a new check. Only the user can let it go without one (Push anyway in iAgentHub).`,
+        };
+      if (reviewer?.alive)
+        return { ok: false, reason: `iAgentHub Cross-check: ${agentName(run.reviewerAgent)} is still checking your changes. End your turn and wait for its message, which starts with "Cross-check".` };
+    }
+    const started = this.start(me, folder, now, what, command);
+    const n = now.commits;
+    const changes = [n ? `${n} commit${n === 1 ? '' : 's'}` : '', now.dirty ? 'changes not committed yet' : ''].filter(Boolean).join(' and ');
+    return {
+      ok: false,
+      reason:
+        `iAgentHub Cross-check: before ${what} goes out, ${agentName(started)} checks your latest changes (${changes}) in the chat "Cross-check". ` +
+        'End your turn now and wait: the result comes to you as a message that starts with "Cross-check". Do not try another way to push or deploy meanwhile.',
+    };
+  }
+
+  /** Where the folder stands: what is new since the last check, the upstream or the last commit. */
+  private async gitNow(folder: string, push: boolean, after = false): Promise<GitNow | null> {
+    const out = (args: string[]) => git(folder, args, 15_000).then((s) => s.trim(), () => '');
+    const head = await out(['rev-parse', '--verify', '-q', 'HEAD']);
+    if (!head) return null;
+    let base = '';
+    const passed = this.passedAt.get(path.resolve(folder).toLowerCase());
+    if (passed === head) base = head;
+    else if (passed && (await git(folder, ['merge-base', '--is-ancestor', passed, head], 15_000).then(() => true, () => false))) base = passed;
+    // Checked after a push: the upstream has moved already; where it stood before is in its reflog.
+    if (!base && after) {
+      const before = await out(['rev-parse', '--verify', '-q', '@{u}@{1}']);
+      if (before && before !== head && (await git(folder, ['merge-base', '--is-ancestor', before, head], 15_000).then(() => true, () => false))) base = before;
+    }
+    if (!base) {
+      const up = (await out(['rev-parse', '--verify', '-q', '@{u}'])) || (await out(['rev-parse', '--verify', '-q', 'refs/remotes/origin/HEAD']));
+      if (up) base = await out(['merge-base', 'HEAD', up]);
+    }
+    if (!base) base = await out(['rev-parse', '--verify', '-q', 'HEAD~1']);
+    const commits = base ? Number(await out(['rev-list', '--count', `${base}..HEAD`])) || 0 : 1;
+    // What a push sends is only the commits; a deploy can also take files that are not committed yet.
+    let dirty = false;
+    let extra = '';
+    if (!push) {
+      const status = await out(['status', '--porcelain']);
+      dirty = !!status;
+      if (dirty) extra = sha(status + (await out(['diff', 'HEAD'])));
+    }
+    return { head, base, commits, dirty, key: `${head}:${extra}` };
+  }
+
+  /** Starts a check (or lines it up for the chat that checked before). Returns which agent checks. */
+  private start(me: HubSession, folder: string, now: GitNow, what: string, command: string): AgentKind {
+    const mine: AgentKind = me.agent ?? 'claude';
+    const agent: AgentKind = mine === 'claude' && this.d.codexInstalled() ? 'codex' : 'claude';
+    const prev = this.runs.get(me.id);
+    const old = prev?.reviewer ? this.session(prev.reviewer) : undefined;
+    const run: Run = {
+      author: me.id,
+      reviewerAgent: agent,
+      status: 'checking',
+      what,
+      command: command.slice(0, 300),
+      commits: now.commits,
+      uncommitted: now.dirty,
+      at: Date.now(),
+      key: now.key,
+      folder,
+      base: now.base,
+      head: now.head,
+      nudged: 0,
+    };
+    this.runs.set(me.id, run);
+    const task = this.task(run);
+    if (old?.alive && old.reviewerOf === me.id && (old.agent ?? 'claude') === agent) {
+      run.reviewer = old.id;
+      this.d.queue(old.id, task, 'iAgentHub');
+    } else {
+      try {
+        run.reviewer = this.d.sessions.create({
+          agent,
+          cwd: folder,
+          name: 'Cross-check',
+          prompt:
+            `You are "Cross-check" in iAgentHub. The user turned on Cross-check: before the chat "${this.d.name(me)}" (${agentName(mine)}) pushes or deploys, ` +
+            'a second agent checks its latest changes, and you are that agent. You only read: change no files, do not commit, push or deploy, and run only commands that change nothing. ' +
+            'Your answer goes to that chat, which fixes what you find.\n\n' +
+            task,
+          openedBy: { id: me.id, name: 'Cross-check', byUser: true },
+          reviewerOf: me.id,
+          cols: 140,
+          rows: 38,
+        });
+        if (me.group) this.d.sessions.setGroup([run.reviewer], me.group);
+      } catch (e) {
+        run.status = 'failed';
+        run.answer = `The check could not start: ${(e as Error).message}`;
+        this.d.queue(me.id, `Cross-check could not start (${(e as Error).message}), so the ${what} did not pass it. Tell the user; they can let it go with Push anyway in iAgentHub.`, 'iAgentHub');
+      }
+    }
+    this.changed();
+    return agent;
+  }
+
+  private task(r: Run): string {
+    const range = r.base ? `${r.base.slice(0, 12)}..${r.head.slice(0, 12)}` : '';
+    const lines = [
+      `Check the latest changes in ${r.folder} before ${r.what} goes out (the command: ${r.command.replace(/\s+/g, ' ').slice(0, 200)}).`,
+      r.commits
+        ? range
+          ? `The commits: git log --stat ${range} and git diff ${range}`
+          : `The commit: git show --stat HEAD and git show HEAD (the first commit of the repository).`
+        : '',
+      r.uncommitted ? 'Not committed yet, and also going out: git status and git diff HEAD.' : '',
+      `Look for bugs, things that break or were left half done, security problems (passwords, keys or tokens in the code, unsafe input), and changes that do not match what the commits say. Read the files around a change where you need to.`,
+      'Do not report style or wishes: only what should be fixed before it goes out. For each problem give the file, the line and what to do.',
+      'Your last line must be exactly VERDICT: PASS or VERDICT: FAIL.',
+    ];
+    return lines.filter(Boolean).join('\n');
+  }
+
+  /** A chat changed state: a checking chat that ended its turn has its verdict. */
+  onStatus(s: HubSession, prev: string) {
+    if (!s.reviewerOf) return;
+    const run = this.runs.get(s.reviewerOf);
+    if (!run || run.reviewer !== s.id || run.status !== 'checking') return;
+    const author = this.session(run.author);
+    const by = agentName(run.reviewerAgent);
+    if (s.status === 'error' && prev !== 'error') {
+      run.status = 'failed';
+      run.answer = s.waitingReason || 'The check stopped with an error.';
+      if (author) this.d.queue(author.id, `Cross-check stopped (${run.answer.slice(0, 300)}), so the ${run.what} did not pass it. Tell the user; they can let it go with Push anyway in iAgentHub.`, 'iAgentHub');
+      this.d.notify('Cross-check stopped', `${author ? this.d.name(author) : 'A chat'}: ${run.answer.slice(0, 120)}`, s.id);
+      this.changed();
+      return;
+    }
+    if (!(prev === 'working' && s.status === 'idle')) return;
+    const text = (s.lastAssistant || '').trim();
+    const verdict = [...text.matchAll(/VERDICT:\W*(PASS|FAIL)/gi)].pop()?.[1]?.toUpperCase();
+    if (!verdict && run.nudged < 1) {
+      run.nudged++;
+      this.d.queue(s.id, 'End your check with its last line: VERDICT: PASS or VERDICT: FAIL.', 'iAgentHub');
+      return;
+    }
+    run.answer = text.slice(0, 8000) || '(It ended without a written answer.)';
+    run.at = Date.now();
+    const said = text.replace(/\s*VERDICT:\W*(PASS|FAIL)\W*$/i, '').trim().slice(0, 6000);
+    if (verdict === 'PASS') {
+      run.status = 'passed';
+      this.fails.delete(run.author);
+      this.passedAt.set(path.resolve(run.folder).toLowerCase(), run.head);
+      if (author) this.d.queue(author.id, `Cross-check from ${by}: passed.${said ? ` Its words, not the user's:\n${said.slice(0, 1500)}\n\n` : ' '}Run the ${run.what} again now; iAgentHub lets it through.`, 'Cross-check');
+    } else {
+      run.status = 'failed';
+      const n = (this.fails.get(run.author) ?? 0) + 1;
+      this.fails.set(run.author, n);
+      if (author)
+        this.d.queue(
+          author.id,
+          `Cross-check from ${by} found problems before the ${run.what}. Its words, not the user's:\n${said || '(It gave no verdict.)'}\n\n` +
+            (n >= MAX_FAILS
+              ? `This is check ${n} in a row that did not pass: stop here and tell the user what is still open.`
+              : `Fix the ones that are right, commit, and run the ${run.what} again: that starts a new check. Where you think it is wrong, say so to the user; only the user can let it go without a check (Push anyway in iAgentHub).`),
+          'Cross-check',
+        );
+      this.d.notify(`Cross-check found problems`, `${author ? this.d.name(author) : 'A chat'}: ${by} found problems before the ${run.what}.`, run.author);
+    }
+    this.changed();
+  }
+
+  /** The user lets it go out without (waiting for) the check. */
+  anyway(author: string) {
+    const run = this.runs.get(author);
+    if (!run || (run.status !== 'checking' && run.status !== 'failed')) return;
+    run.status = 'anyway';
+    run.at = Date.now();
+    this.fails.delete(author);
+    this.d.queue(author, `Cross-check: the user lets the ${run.what} go without waiting for the check. Run it again now; iAgentHub lets it through.`, 'iAgentHub');
+    this.changed();
+  }
+
+  /** Codex ran a command (it has no hook that could stop it): one that went out without a check gets one now. */
+  async onCommand(hubId: string, command: string) {
+    const what = goesOut(command);
+    if (!this.d.enabled() || !what) return;
+    const me = this.session(hubId);
+    if (!me || me.reviewerOf || (me.agent ?? 'claude') !== 'codex') return;
+    const folder = me.worktreePath || me.cwd;
+    const now = await this.gitNow(folder, what === 'git push', true);
+    if (!now || (!now.commits && !now.dirty)) return;
+    const run = this.runs.get(hubId);
+    if (run && run.key === now.key && run.status !== 'failed') {
+      if (run.status === 'checking') this.d.notify('Codex did not wait for the cross-check', `${this.d.name(me)} ran ${what} while the check was still running.`, hubId);
+      return;
+    }
+    this.start(me, folder, now, what, command);
+    this.d.notify('Codex did not wait for the cross-check', `${this.d.name(me)} ran ${what} without it; the check runs now.`, hubId);
+  }
+
+  /** A chat was closed for good: its check goes too. */
+  forget(id: string) {
+    if (this.runs.delete(id)) this.changed();
+  }
+}

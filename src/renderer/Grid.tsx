@@ -47,7 +47,10 @@ export function CellHead({
   onMaximize,
   onRemove,
   onContinue,
+  removeLabel = 'Take it out of this view (it keeps running)',
 }: {
+  /** What the button that takes it out says (in another window: back to the main one). */
+  removeLabel?: string;
   s: HubSession;
   style: CSSProperties;
   focused: boolean;
@@ -74,7 +77,7 @@ export function CellHead({
       <button className="icon-btn subtle" onClick={onMaximize} title="Show only this one" aria-label="Show only this one">
         <svg width="13" height="13" viewBox="0 0 14 14"><path d="M2.5 5.5v-3h3M8.5 2.5h3v3M11.5 8.5v3h-3M5.5 11.5h-3v-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
-      <button className="icon-btn subtle" onClick={onRemove} title="Take it out of this view (it keeps running)" aria-label="Take out of view">
+      <button className="icon-btn subtle" onClick={onRemove} title={removeLabel} aria-label={removeLabel}>
         <svg width="12" height="12" viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
       </button>
     </div>

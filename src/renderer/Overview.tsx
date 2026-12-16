@@ -1,9 +1,10 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject, type WheelEvent } from 'react';
-import type { HubSession, SessionStatus, Team } from '../shared/types';
-import { errorText, hub } from './api';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type RefObject, type WheelEvent } from 'react';
+import type { AccessChoice, AccessState, AccessTimeGrant, HubSession, IMonitoringState, Schedule, SessionStatus, Team } from '../shared/types';
+import { errorText, hub, isMac } from './api';
 import { AgentBadge } from './Agents';
 import { Modal } from './Modals';
-import { refitTerminals, TerminalPane } from './TerminalPane';
+import { useCrossChecks } from './CrossCheck';
+import { TerminalPane } from './TerminalPane';
 import { displayName, firstLine } from './util';
 import './overview.css';
 
@@ -414,8 +415,27 @@ interface Animation {
   /** How far each agent has grown under the pointer or while chosen, 0 to 1. */
   grow: Map<string, number>;
   cam: Camera;
-  /** When a message was last sent from the chat (for the light that runs to the agent). */
-  sentAt: number;
+  /** When a message was last sent from each agent's chat (for the light that runs to the agent). */
+  sent: Map<string, number>;
+}
+
+/** An agent's chat open over the map, where it is on the screen (the light runs from the agent to it). */
+interface HoloRect {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Where the light from an agent meets its chat: the nearest point of the chat's edge (none when the agent is under it). */
+function anchorOn(r: HoloRect, from: Point): Point | null {
+  const x = Math.max(r.x, Math.min(r.x + r.w, from.x));
+  const y = Math.max(r.y, Math.min(r.y + r.h, from.y));
+  if (x === from.x && y === from.y) return null;
+  // On the side that faces the agent; at least 24 px from a corner, so it meets the frame and not its corner marks.
+  if (from.x < r.x || from.x > r.x + r.w) return { x, y: Math.max(r.y + 24, Math.min(r.y + r.h - 24, y)) };
+  return { x: Math.max(r.x + 24, Math.min(r.x + r.w - 24, x)), y };
 }
 
 function makeStars(): Star[] {
@@ -803,9 +823,11 @@ function reticle(ctx: CanvasRenderingContext2D, node: DrawnNode, color: string, 
 }
 
 /** The light between the chosen agent and its chat: what it writes runs to the chat, what you send runs to it. */
-function beam(ctx: CanvasRenderingContext2D, from: Point, to: Point, color: string, anim: Animation, level: number, reduced: boolean) {
-  const c1 = { x: from.x + (to.x - from.x) * 0.55, y: from.y };
-  const c2 = { x: from.x + (to.x - from.x) * 0.45, y: to.y };
+function beam(ctx: CanvasRenderingContext2D, from: Point, to: Point, color: string, anim: Animation, level: number, reduced: boolean, sentAt: number) {
+  // It leaves the agent and reaches the chat at a right angle to the chat's edge.
+  const across = Math.abs(to.x - from.x) >= Math.abs(to.y - from.y);
+  const c1 = across ? { x: from.x + (to.x - from.x) * 0.55, y: from.y } : { x: from.x, y: from.y + (to.y - from.y) * 0.55 };
+  const c2 = across ? { x: from.x + (to.x - from.x) * 0.45, y: to.y } : { x: to.x, y: from.y + (to.y - from.y) * 0.45 };
   const g = ctx.createLinearGradient(from.x, from.y, to.x, to.y);
   g.addColorStop(0, fade(color, 0.55));
   g.addColorStop(1, fade(HOLO, 0.85));
@@ -826,7 +848,7 @@ function beam(ctx: CanvasRenderingContext2D, from: Point, to: Point, color: stri
     const f = (anim.time * (0.35 + level * 0.5) + i / lights) % 1;
     dot(ctx, bezier(from, c1, c2, to, f), 1.8, fade(color, 0.9));
   }
-  const sent = anim.time - anim.sentAt;
+  const sent = anim.time - sentAt;
   if (sent < 1.1) for (let i = 0; i < 9; i++) {
     const f = 1 - ease(sent / 0.9 - i * 0.05);
     if (f <= 0 || f >= 1) continue;
@@ -840,9 +862,9 @@ interface View {
   width: number;
   height: number;
   dpr: number;
-  /** The chosen agent and the left edge of its chat, when one is open. */
-  chosen: string | null;
-  chatX: number;
+  /** The agents whose chat is open, and where those chats are. */
+  marked: string[];
+  links: HoloRect[];
   /** Where the agents were in the frame before (the light to the chat is drawn under them). */
   last: Map<string, DrawnNode>;
 }
@@ -860,11 +882,13 @@ function draw(ctx: CanvasRenderingContext2D, scene: Scene, model: Overview, anim
   sky(ctx, anim, width, height, boot, dt, reduced);
   const cam = anim.cam;
   vignette(ctx, toScreen(cam, scene.center), width, height);
-  const before = view.chosen ? view.last.get(view.chosen) : undefined;
-  if (before && view.chatX < width && model.byId.has(before.id)) {
+  for (const link of view.links) {
+    const before = view.last.get(link.id);
+    const s = model.byId.get(link.id);
+    if (!before || !s) continue;
     const from = toScreen(cam, before);
-    const s = model.byId.get(before.id)!;
-    beam(ctx, from, { x: view.chatX, y: Math.max(70, Math.min(height - 70, from.y)) }, COLORS[s.status], anim, s.status === 'working' ? anim.sound.get(s.id)?.level ?? 0.3 : 0, reduced);
+    const to = anchorOn(link, from);
+    if (to) beam(ctx, from, to, COLORS[s.status], anim, s.status === 'working' ? anim.sound.get(s.id)?.level ?? 0.3 : 0, reduced, anim.sent.get(s.id) ?? -10);
   }
   ctx.setTransform(dpr * cam.s, 0, 0, dpr * cam.s, dpr * cam.x, dpr * cam.y);
   const corner = toWorld(cam, { x: 0, y: 0 });
@@ -882,7 +906,7 @@ function draw(ctx: CanvasRenderingContext2D, scene: Scene, model: Overview, anim
       if (opacity <= 0.02) continue;
       const s = model.byId.get(base.id)!;
       const was = anim.grow.get(base.id) ?? 0;
-      const grown = reduced ? (hot === base.id || view.chosen === base.id ? 1 : 0) : was + ((hot === base.id || view.chosen === base.id ? 1 : 0) - was) * Math.min(1, dt * 9);
+      const grown = reduced ? (hot === base.id || view.marked.includes(base.id) ? 1 : 0) : was + ((hot === base.id || view.marked.includes(base.id) ? 1 : 0) - was) * Math.min(1, dt * 9);
       if (grown > 0.001) anim.grow.set(base.id, grown);
       else anim.grow.delete(base.id);
       const node = { ...base, ...along(origin, { x: origin.x + base.x - orbit.x, y: origin.y + base.y - orbit.y }, opacity), r: base.r * (1 + grown * 0.3), origin, opacity };
@@ -921,19 +945,21 @@ function draw(ctx: CanvasRenderingContext2D, scene: Scene, model: Overview, anim
   for (const orbit of scene.orbits) for (const base of orbit.nodes) {
     const node = drawn.get(base.id);
     if (!node || !base.label || !labelOpacity) continue;
-    if (node.id === view.chosen) {
+    if (view.marked.includes(node.id)) {
       const l = base.label;
       ctx.beginPath();
       ctx.roundRect(l.x + node.x - base.x - 6, l.y + node.y - base.y - 3, l.w + 12, l.h + 6, 4);
       ctx.fillStyle = fade('#03090e', 0.86 * labelOpacity);
       ctx.fill();
     }
-    drawLabel(ctx, base.label, node, base, model.byId.get(node.id)!, scene, hot === node.id || node.id === view.chosen, labelOpacity);
+    drawLabel(ctx, base.label, node, base, model.byId.get(node.id)!, scene, hot === node.id || view.marked.includes(node.id), labelOpacity);
   }
   drawWaves(ctx, anim, drawn, scene);
-  const chosen = view.chosen ? drawn.get(view.chosen) : undefined;
-  if (chosen) reticle(ctx, chosen, COLORS[model.byId.get(chosen.id)!.status], anim.time, reduced);
-  const active = boot >= 1 && hot && hot !== view.chosen ? drawn.get(hot) : undefined;
+  for (const id of view.marked) {
+    const node = drawn.get(id);
+    if (node) reticle(ctx, node, COLORS[model.byId.get(id)!.status], anim.time, reduced);
+  }
+  const active = boot >= 1 && hot && !view.marked.includes(hot) ? drawn.get(hot) : undefined;
   if (active) hoverDetail(ctx, active, model.byId.get(active.id)!, scene, width, height);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
@@ -959,11 +985,10 @@ interface MapState {
   mapHover: string | null;
   panelHover: string | null;
   panelFocus: string | null;
-  /** The agent whose chat is open on the right. */
-  chosen: string | null;
-  /** Widths on the right covered by the list and by the chat (0 when closed). */
+  /** The chats open over the map, where they are (in the order they were opened). */
+  holos: HoloRect[];
+  /** The width on the right covered by the list. */
   sideW: number;
-  chatW: number;
   /** The user's own zoom and move of the map. */
   zoom: number;
   pan: Point;
@@ -1064,30 +1089,24 @@ function useMap(canvas: RefObject<HTMLCanvasElement | null>, state: RefObject<Ma
       key = nextKey;
       measured = map.model;
       const hot = map.mapHover ?? map.panelHover ?? map.panelFocus;
-      const viewKey = `${map.chosen}|${map.zoom}|${map.pan.x}|${map.pan.y}|${map.chatW}`;
+      const viewKey = `${map.holos.map((h) => `${h.id}:${h.x},${h.y},${h.w},${h.h}`).join(';')}|${map.zoom}|${map.pan.x}|${map.pan.y}`;
       if (map.reduced && wasReduced && !changed && !resized && hot === lastHot && viewKey === lastView) return;
       lastHot = hot;
       lastView = viewKey;
       wasReduced = map.reduced;
       const boot = !map.intro || map.reduced ? 1 : Math.min(1, (anim.time - anim.bootAt) / 2);
-      // The view glides: to the chosen agent, in the middle of what the chat leaves free, or back to the whole map.
-      const chosen = map.chosen ? map.drawn.get(map.chosen) : undefined;
+      // The view glides to the user's own zoom and move; the chats float over it, each with its light to its agent.
       const cy = height / 2;
-      let target: Camera;
-      if (chosen) {
-        const s = Math.min(2.4, Math.max(0.6, 1.35 * map.zoom));
-        target = { s, x: (width - map.chatW) / 2 - chosen.x * s + map.pan.x, y: cy - chosen.y * s + map.pan.y };
-      } else {
-        const s = map.zoom * (map.reduced ? 1 : 0.86 + 0.14 * ease(boot));
-        const cx = mapW / 2;
-        target = { s, x: cx - cx * s + map.pan.x, y: cy - cy * s + map.pan.y };
-      }
+      const zoom = map.zoom * (map.reduced ? 1 : 0.86 + 0.14 * ease(boot));
+      const cx = mapW / 2;
+      const target: Camera = { s: zoom, x: cx - cx * zoom + map.pan.x, y: cy - cy * zoom + map.pan.y };
       const k = map.reduced || !dt ? 1 : Math.min(1, dt * 4.2);
       const cam = anim.cam;
       cam.s += (target.s - cam.s) * k;
       cam.x += (target.x - cam.x) * k;
       cam.y += (target.y - cam.y) * k;
-      map.drawn = draw(ctx, scene, map.model, anim, { width, height, dpr, chosen: chosen ? map.chosen : null, chatX: width - map.chatW, last: map.drawn }, boot, dt, hot, map.reduced);
+      const marked = map.holos.map((h) => h.id).filter((id) => map.model.byId.has(id));
+      map.drawn = draw(ctx, scene, map.model, anim, { width, height, dpr, marked, links: map.holos, last: map.drawn }, boot, dt, hot, map.reduced);
     };
 
     const visibility = () => {
@@ -1168,16 +1187,19 @@ const WhoDoesWhat = memo(function WhoDoesWhat({ model, now, hot, map, select }: 
   const row = (s: HubSession) => {
     const detail = needsYou(s) ? s.waitingReason || what(s) : what(s);
     const where = model.locations.get(s.id);
+    // What it last said, so you see where it is without opening it.
+    const said = firstLine(s.lastAssistant, 150);
     return (
       <button key={s.id} type="button" className={`overview-row ${s.status}${hot === s.id ? ' hot' : ''}`} {...button(s)} title={`${detail} · ${where}`}>
         <span className="overview-name">{displayName(s)}</span>
         <span className="overview-duration">{duration(s.statusSince, now)}</span>
         <span className="overview-activity">{detail} <em>· {where}</em></span>
+        {said && <span className="overview-said">{said}</span>}
       </button>
     );
   };
   return (
-    <aside className="overview-panel" aria-labelledby="overview-panel-title">
+    <>
       <h2 id="overview-panel-title">Who does what</h2>
       <div className="overview-summary">{model.items.length} open · {model.work.length} at work · {model.waiting.length} need you · {model.ready.length} ready</div>
       {!!model.waiting.length && <><h3 className="waiting"><i />Needs you</h3>{model.waiting.map(row)}</>}
@@ -1189,7 +1211,7 @@ const WhoDoesWhat = memo(function WhoDoesWhat({ model, now, hot, map, select }: 
           <button key={s.id} type="button" className={`overview-chip${hot === s.id ? ' hot' : ''}`} {...button(s)} title={model.locations.get(s.id)}>{displayName(s)}</button>
         ))}
       </div>
-    </aside>
+    </>
   );
 }, (before, after) => {
   if (before.now !== after.now || before.hot !== after.hot || before.model.items.length !== after.model.items.length) return false;
@@ -1199,50 +1221,70 @@ const WhoDoesWhat = memo(function WhoDoesWhat({ model, now, hot, map, select }: 
     return items.length === next.length && items.every((s, i) => {
       const t = next[i];
       return s.id === t.id && s.status === t.status && s.statusSince === t.statusSince && displayName(s) === displayName(t)
-        && s.activity === t.activity && s.waitingReason === t.waitingReason && before.model.locations.get(s.id) === after.model.locations.get(t.id);
+        && s.activity === t.activity && s.waitingReason === t.waitingReason && s.lastAssistant === t.lastAssistant && before.model.locations.get(s.id) === after.model.locations.get(t.id);
     });
   });
 });
 
-interface ChatProps {
+const noSize = () => {};
+const HOLO_MIN = { w: 380, h: 280 };
+/** Chats open over the map at once; opening one more closes the one used least recently. */
+const MAX_HOLOS = 4;
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(Math.max(lo, hi), v));
+const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+function until(ms: number) {
+  const mins = Math.max(1, Math.round(ms / 60_000));
+  return mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h${mins % 60 ? ` ${mins % 60} min` : ''}`;
+}
+
+interface Holo extends HoloRect {
+  /** Stacking: the one used last is in front. */
+  z: number;
+  /** Where it opened from (its agent on the map), for the way it opens. */
+  ox: number;
+  oy: number;
+  /** Folded to its title bar. */
+  folded: boolean;
+}
+
+interface HoloProps {
+  holo: Holo;
   s: HubSession;
   where: string;
   now: number;
-  width: RefObject<MapState>;
+  front: boolean;
+  /** The size of the overview, to keep the chat inside it. */
+  area: () => { w: number; h: number };
+  onFront: () => void;
+  onChange: (patch: Partial<Holo>) => void;
   onStep: (by: number) => void;
   onOpen: () => void;
+  /** It is in a window of its own (Open shows that window). */
+  inWindow: boolean;
+  /** Moves it to a window of its own. */
+  onWindow?: () => void;
   onClose: () => void;
   onSent: () => void;
 }
 
-const noSize = () => {};
+const Icon = ({ d, size = 14 }: { d: string; size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 14 14" aria-hidden="true">
+    <path d={d} stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
 
-/** The chosen agent's chat beside the map: its terminal, live, and a box to send it a message. */
-function ChatPanel({ s, where, now, width, onStep, onOpen, onClose, onSent }: ChatProps) {
+/**
+ * An agent's chat, opened over the map like a hologram: it unfolds from the agent, a light runs between them, and it
+ * can be moved, resized and folded. Its terminal is live; you can type in it or send a message below.
+ */
+function HoloWindow({ holo, s, where, now, front, area, onFront, onChange, onStep, onOpen, inWindow, onWindow, onClose, onSent }: HoloProps) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
-  const box = useRef<HTMLElement>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     setText('');
     setNote('');
-    input.current?.focus();
-    // The terminal here gave the instance its own size: when it goes, the one in the main view takes its size back.
-    return () => void requestAnimationFrame(refitTerminals);
   }, [s.id]);
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    const map = width.current;
-    const ro = new ResizeObserver(() => { map.chatW = el.offsetWidth; });
-    ro.observe(el);
-    map.chatW = el.offsetWidth;
-    return () => {
-      ro.disconnect();
-      map.chatW = 0;
-    };
-  }, [width]);
   const held = !!s.queuePaused && !!s.queue?.length;
   const lined = s.queue?.length ?? 0;
   const send = async () => {
@@ -1261,74 +1303,303 @@ function ChatPanel({ s, where, now, width, onStep, onOpen, onClose, onSent }: Ch
     }
   };
   const state = needsYou(s) ? s.waitingReason || what(s) : what(s);
+
+  // Moved by its title bar and resized by its corner, always kept where it can be reached.
+  const drag = (e: ReactPointerEvent<HTMLElement>, kind: 'move' | 'size') => {
+    if (e.button !== 0) return;
+    if (kind === 'move' && (e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
+    onFront();
+    const el = e.currentTarget;
+    const p0 = { x: e.clientX, y: e.clientY };
+    const h0 = { ...holo };
+    el.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      const { w, h } = area();
+      const dx = ev.clientX - p0.x;
+      const dy = ev.clientY - p0.y;
+      if (kind === 'move') onChange({ x: Math.round(clamp(h0.x + dx, 120 - h0.w, w - 120)), y: Math.round(clamp(h0.y + dy, 4, h - 44)) });
+      else onChange({ w: Math.round(clamp(h0.w + dx, HOLO_MIN.w, w - h0.x - 4)), h: Math.round(clamp(h0.h + dy, HOLO_MIN.h, h - h0.y - 4)) });
+    };
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  };
+
   return (
     <section
-      className={`ov-chat ${s.status}`}
-      ref={box}
+      className={`holo ${s.status}${front ? ' front' : ''}${holo.folded ? ' folded' : ''}`}
+      style={{ left: holo.x, top: holo.y, width: holo.w, height: holo.folded ? undefined : holo.h, zIndex: 10 + holo.z, '--ox': `${holo.ox - holo.x}px`, '--oy': `${holo.oy - holo.y}px` } as CSSProperties}
       aria-label={`Chat with ${displayName(s)}`}
+      onPointerDownCapture={onFront}
       onKeyDown={(e) => {
         if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
         e.preventDefault();
         onStep(e.key === 'ArrowUp' ? -1 : 1);
       }}
     >
-      <header className="ov-chat-head">
-        <AgentBadge agent={s.agent} />
-        <div className="ov-chat-title">
-          <h3>{displayName(s)}</h3>
-          <span>{where}</span>
-        </div>
-        <button type="button" className="ov-chat-icon" onClick={() => onStep(-1)} title="Previous agent (Alt+Up)" aria-label="Previous agent">
-          <svg width="14" height="14" viewBox="0 0 14 14"><path d="M3.5 8.5 7 5l3.5 3.5" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" /></svg>
-        </button>
-        <button type="button" className="ov-chat-icon" onClick={() => onStep(1)} title="Next agent (Alt+Down)" aria-label="Next agent">
-          <svg width="14" height="14" viewBox="0 0 14 14"><path d="M3.5 5.5 7 9l3.5-3.5" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" /></svg>
-        </button>
-        <button type="button" className="ov-chat-open" onClick={onOpen}>Open in main view</button>
-        <button type="button" className="ov-chat-icon" onClick={onClose} title="Close the chat (Esc)" aria-label="Close the chat">
-          <svg width="14" height="14" viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
-        </button>
-      </header>
-      <div className="ov-chat-state">
-        <i />
-        <span className="ov-chat-what">{state}</span>
-        <span className="ov-chat-since">{duration(s.statusSince, now)}</span>
-      </div>
-      <div className="ov-term">
-        <TerminalPane key={s.id} id={s.id} visible focused={false} fontSize={12} gpu={false} onSize={noSize} />
-      </div>
-      {needsYou(s) && s.status === 'waiting' && <div className="ov-chat-ask">It asks you something: answer in its terminal above.</div>}
-      {held && (
-        <div className="ov-chat-ask">
-          Its messages are held{s.queueNote ? `: ${s.queueNote}` : '.'}
-          <button type="button" onClick={() => void hub.queuePause(s.id, false).catch((e) => setNote(errorText(e)))}>Send them</button>
-        </div>
-      )}
-      <form
-        className="ov-send"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void send();
+      <i className="holo-corner tl" aria-hidden="true" />
+      <i className="holo-corner tr" aria-hidden="true" />
+      <i className="holo-corner bl" aria-hidden="true" />
+      <i className="holo-corner br" aria-hidden="true" />
+      <div className="holo-sweep" aria-hidden="true" />
+      <header
+        className="holo-head"
+        onPointerDown={(e) => drag(e, 'move')}
+        onDoubleClick={(e) => {
+          if (!(e.target as HTMLElement).closest('button')) onChange({ folded: !holo.folded });
         }}
       >
-        <textarea
-          ref={input}
-          rows={2}
-          value={text}
-          placeholder={`Message ${displayName(s)}`}
-          aria-label={`Message to ${displayName(s)}`}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+        <span className="holo-sigil">
+          <AgentBadge agent={s.agent} compact />
+        </span>
+        <div className="holo-title">
+          <h3>{displayName(s)}</h3>
+          <span>
+            <i className="holo-dot" />
+            {holo.folded ? state : where}
+          </span>
+        </div>
+        <div className="holo-tools">
+          <button type="button" onClick={() => onStep(-1)} title="Previous agent (Alt+Up)" aria-label="Previous agent">
+            <Icon d="M3.5 8.5 7 5l3.5 3.5" />
+          </button>
+          <button type="button" onClick={() => onStep(1)} title="Next agent (Alt+Down)" aria-label="Next agent">
+            <Icon d="M3.5 5.5 7 9l3.5-3.5" />
+          </button>
+          <button type="button" onClick={() => onChange({ folded: !holo.folded })} title={holo.folded ? 'Unfold' : 'Fold to its title'} aria-label={holo.folded ? 'Unfold' : 'Fold'}>
+            <Icon d={holo.folded ? 'M3 4.5h8v6H3z' : 'M3.5 9.5h7'} />
+          </button>
+          <button type="button" onClick={onOpen} title={inWindow ? 'Show the window it is in' : 'Open it in the main window'} aria-label="Open">
+            <Icon d="M2.5 3.5h9v7h-9zM2.5 5.5h9" />
+          </button>
+          {onWindow && (
+            <button type="button" onClick={onWindow} title="Move it to a window of its own (for another screen)" aria-label="Move to a new window">
+              <Icon d="M2.5 5.5v6h6M5.5 2.5h6v6h-6z" />
+            </button>
+          )}
+          <button type="button" className="holo-x" onClick={onClose} title="Close this chat here (the agent keeps working)" aria-label="Close the chat">
+            <Icon d="M3.5 3.5l7 7M10.5 3.5l-7 7" />
+          </button>
+        </div>
+      </header>
+      {!holo.folded && (
+        <>
+          <div className="holo-state">
+            <i />
+            <span className="holo-what">{state}</span>
+            <span className="holo-since">{duration(s.statusSince, now)}</span>
+          </div>
+          <div className="ov-term holo-term">
+            <TerminalPane key={s.id} id={s.id} visible focused={false} fontSize={12} gpu={false} onSize={noSize} />
+          </div>
+          {s.status === 'waiting' && <div className="ov-chat-ask">It asks you something: answer in its terminal above.</div>}
+          {held && (
+            <div className="ov-chat-ask">
+              Its messages are held{s.queueNote ? `: ${s.queueNote}` : '.'}
+              <button type="button" onClick={() => void hub.queuePause(s.id, false).catch((e) => setNote(errorText(e)))}>
+                Send them
+              </button>
+            </div>
+          )}
+          <form
+            className="ov-send"
+            onSubmit={(e) => {
               e.preventDefault();
               void send();
-            }
-          }}
-        />
-        <button type="submit" disabled={!text.trim() || busy}>Send</button>
-      </form>
-      <div className="ov-chat-note">{note || (lined ? `${lined} ${lined === 1 ? 'message' : 'messages'} lined up for it.` : 'Enter sends, Shift+Enter starts a new line. You can also type in its terminal.')}</div>
+            }}
+          >
+            <textarea
+              rows={2}
+              value={text}
+              placeholder={`Message ${displayName(s)}`}
+              aria-label={`Message to ${displayName(s)}`}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+            />
+            <button type="submit" disabled={!text.trim() || busy}>
+              Send
+            </button>
+          </form>
+          <div className="ov-chat-note">{note || (lined ? `${lined} ${lined === 1 ? 'message' : 'messages'} lined up for it.` : 'Enter sends. You can also type in its terminal.')}</div>
+          <div className="holo-grip" onPointerDown={(e) => drag(e, 'size')} aria-hidden="true" />
+        </>
+      )}
     </section>
+  );
+}
+
+/** What else needs an eye: servers agents ask for, approved times (maintenance), the next scheduled tasks, monitoring. */
+function Hud({ now, sessions, onSelect }: { now: number; sessions: HubSession[]; onSelect: (id: string) => void }) {
+  const checks = useCrossChecks().filter((c) => c.status === 'checking' || c.status === 'failed');
+  const [access, setAccess] = useState<AccessState | null>(null);
+  const [schedules, setSchedules] = useState<Schedule[]>([]);
+  const [imon, setImon] = useState<IMonitoringState | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    void hub.accessNow().then(setAccess).catch(() => {});
+    void hub.schedules().then(setSchedules).catch(() => {});
+    void hub.imonitoring().then(setImon).catch(() => {});
+    const offs = [
+      hub.onAccess((st) => setAccess((prev) => (st.entries === undefined ? { ...st, entries: prev?.entries ?? null } : st))),
+      hub.onSchedules(setSchedules),
+      hub.onIMonitoring(setImon),
+    ];
+    return () => offs.forEach((off) => off());
+  }, []);
+  const decide = (id: string, choice: AccessChoice) => {
+    setBusy(id);
+    setError('');
+    void hub
+      .accessDecide(id, choice)
+      .then(setAccess)
+      .catch((e) => setError(errorText(e)))
+      .finally(() => setBusy(null));
+  };
+  const serverName = (g: AccessTimeGrant, id: string) =>
+    access?.entries?.find((e) => e.id === id)?.name ?? g.snapshots?.find((x) => x.serverId === id)?.serverName ?? 'A server';
+  const pending = access?.pending ?? [];
+  const times = (access?.timeGrants ?? []).filter((g) => g.end > now).sort((a, b) => a.start - b.start);
+  const next = schedules
+    .filter((x) => x.enabled && x.nextRun && x.nextRun > now && x.nextRun - now < 24 * 3600_000)
+    .sort((a, b) => (a.nextRun ?? 0) - (b.nextRun ?? 0))
+    .slice(0, 4);
+  const watching = (imon?.connections ?? []).filter((c) => c.watch?.on || c.error);
+  if (!pending.length && !times.length && !next.length && !watching.length && !checks.length) return null;
+  return (
+    <div className="hud">
+      {pending.length > 0 && (
+        <section className="hud-card ask" aria-label="Servers agents ask for">
+          <h3>
+            <i />
+            {pending.length === 1 ? 'An agent asks for a server' : `${pending.length} requests for servers`}
+          </h3>
+          {pending.map((r) => (
+            <div className="hud-req" key={r.id}>
+              <div className="hud-who">
+                <b>{r.instance}</b> on <b>{r.entryName}</b>
+                <span>{r.kind === 'ps' ? 'PowerShell' : r.kind === 'api' ? 'web API' : 'SSH'}</span>
+              </div>
+              <code className="hud-cmd">{r.detail}</code>
+              {r.notReadOnly && <div className="hud-note">Not only reading: {r.notReadOnly}</div>}
+              {r.unlisted && <div className="hud-note">This server is not on the agent's list.</div>}
+              <div className="hud-actions">
+                <button type="button" disabled={busy === r.id} onClick={() => decide(r.id, 'once')}>
+                  Allow once
+                </button>
+                <button type="button" disabled={busy === r.id} onClick={() => decide(r.id, '30m')}>
+                  Allow 30 min
+                </button>
+                <button type="button" className="deny" disabled={busy === r.id} onClick={() => decide(r.id, 'deny')}>
+                  Deny
+                </button>
+              </div>
+            </div>
+          ))}
+          {error && <div className="hud-note bad">{error}</div>}
+        </section>
+      )}
+      {checks.length > 0 && (
+        <section className={`hud-card${checks.some((c) => c.status === 'failed') ? ' xc-bad' : ''}`} aria-label="Cross-check">
+          <h3>
+            <i className="xc" />
+            Cross-check
+          </h3>
+          {checks.map((c) => {
+            const a = sessions.find((x) => x.id === c.author);
+            return (
+              <div className="hud-line col" key={c.author}>
+                <button type="button" className="hud-link truncate" onClick={() => onSelect(c.reviewer ?? c.author)}>
+                  {a ? displayName(a) : 'A chat'}
+                </button>
+                <span className={c.status === 'failed' ? 'bad' : 'dim'}>
+                  {c.status === 'failed' ? `Problems found before ${c.what}; being fixed` : `${c.reviewerAgent === 'codex' ? 'Codex' : 'Claude'} checks it before ${c.what}`}
+                </span>
+                <span className="hud-actions">
+                  <button type="button" onClick={() => void hub.crossCheckAnyway(c.author)}>
+                    Push anyway
+                  </button>
+                </span>
+              </div>
+            );
+          })}
+        </section>
+      )}
+      {times.length > 0 && (
+        <section className="hud-card" aria-label="Approved times">
+          <h3>
+            <i className="time" />
+            Approved times
+          </h3>
+          {times.map((g) => {
+            const on = now >= g.start;
+            const share = on ? Math.min(1, (now - g.start) / Math.max(1, g.end - g.start)) : 0;
+            const made = g.taken?.length ?? 0;
+            const snaps = g.snapOff ? 'Snapshots off' : g.snapshots?.length ? `Snapshots: ${made} of ${g.snapshots.length} made` : 'No snapshot';
+            return (
+              <div className={`hud-time${on ? ' on' : ''}`} key={g.id}>
+                <svg className="hud-ring" width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
+                  <circle cx="17" cy="17" r="14" className="track" />
+                  <circle cx="17" cy="17" r="14" className="fill" style={{ strokeDasharray: `${(share * 88).toFixed(1)} 88` }} />
+                </svg>
+                <div className="hud-time-text">
+                  <b>{g.scheduleName || 'Changes allowed'}</b>
+                  <span>{g.entryIds.map((id) => serverName(g, id)).join(', ')}</span>
+                  <span>
+                    {clock(g.start)} to {clock(g.end)} · {on ? `${until(g.end - now)} left` : `starts in ${until(g.start - now)}`}
+                  </span>
+                  <span className="dim">{snaps}</span>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      )}
+      {next.length > 0 && (
+        <section className="hud-card" aria-label="Scheduled next">
+          <h3>
+            <i className="next" />
+            Scheduled next
+          </h3>
+          {next.map((x) => (
+            <div className="hud-line" key={x.id}>
+              <span className="truncate">{x.name}</span>
+              <span className="dim">
+                {clock(x.nextRun!)} · in {until(x.nextRun! - now)}
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
+      {watching.length > 0 && (
+        <section className="hud-card" aria-label="Monitoring">
+          <h3>
+            <i className="watch" />
+            Monitoring
+          </h3>
+          {watching.map((c) => (
+            <div className="hud-line col" key={c.id}>
+              <span className="truncate">{c.name}</span>
+              <span className={c.error ? 'bad' : 'dim'}>
+                {c.error || c.watchNote || 'Watching for new problems'}
+                {c.watchedAt ? ` · checked ${now - c.watchedAt < 60_000 ? 'just now' : `${duration(c.watchedAt, now)} ago`}` : ''}
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
+    </div>
   );
 }
 
@@ -1337,54 +1608,113 @@ interface OverviewProps {
   teams: Team[];
   intro: boolean;
   onSelect: (id: string) => void;
-  onClose: () => void;
+  onClose?: () => void;
+  /** In a window of its own (e.g. on another screen) instead of over the main window. */
+  wall?: boolean;
+  /** Opens the overview in a window of its own. */
+  onPopOut?: () => void;
 }
 
-export function OverviewModal({ sessions, teams, intro, onSelect, onClose }: OverviewProps) {
+export function OverviewModal({ sessions, teams, intro, onSelect, onClose, wall = false, onPopOut }: OverviewProps) {
   const model = useMemo(() => organize(sessions, teams), [sessions, teams]);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const surface = useRef<HTMLDivElement>(null);
   const tooltip = useRef<HTMLDivElement>(null);
   const pointer = useRef<Point>({ x: 0, y: 0 });
-  const selectRef = useRef(onSelect);
-  const [chosen, setChosen] = useState<string | null>(null);
-  const chosenRef = useRef(chosen);
-  chosenRef.current = chosen;
-  // Clicking an agent opens its chat here; "Open in main view" goes to it.
-  const select = useCallback((id: string) => {
-    const map = mapRef.current;
-    if (map) {
-      map.zoom = 1;
-      map.pan = { x: 0, y: 0 };
-      map.chosen = id;
-    }
-    setChosen(id);
+  const [holos, setHolos] = useState<Holo[]>([]);
+  const holosRef = useRef(holos);
+  holosRef.current = holos;
+  const [detached, setDetached] = useState<Record<string, number>>({});
+  useEffect(() => {
+    void hub
+      .detached()
+      .then(setDetached)
+      .catch(() => {});
+    return hub.onDetached(setDetached);
   }, []);
-  const mapRef = useRef<MapState | null>(null);
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const knownWorkers = useRef(new Set(sessions.filter((s) => s.team?.role === 'worker').map((s) => s.id)));
   const map = useRef<MapState>({
     model, intro, reduced: false, drawn: new Map(), mapHover: null, panelHover: null, panelFocus: null,
-    chosen: null, sideW: 0, chatW: 0, zoom: 1, pan: { x: 0, y: 0 },
+    holos: [], sideW: 0, zoom: 1, pan: { x: 0, y: 0 },
     anim: {
       time: 0, bootAt: intro ? 0 : -2, spin: 0, ticks: 0, inner: 0, sound: new Map(), flashes: new Map(), particles: [],
-      waves: [], stars: makeStars(), grow: new Map(), cam: { s: 1, x: 0, y: 0 }, sentAt: -10,
+      waves: [], stars: makeStars(), grow: new Map(), cam: { s: 1, x: 0, y: 0 }, sent: new Map(),
     },
   });
-  mapRef.current = map.current;
-  const closeChat = useCallback(() => {
-    map.current.chosen = null;
-    map.current.zoom = 1;
-    map.current.pan = { x: 0, y: 0 };
-    setChosen(null);
+  // The map draws a light from each agent to its chat.
+  useLayoutEffect(() => {
+    map.current.holos = holos.map((h) => ({ id: h.id, x: h.x, y: h.y, w: h.w, h: h.folded ? 46 : h.h }));
+  }, [holos]);
+  const area = useCallback(() => {
+    const r = surface.current?.getBoundingClientRect();
+    return { w: (r?.width ?? 1200) - map.current.sideW, h: r?.height ?? 800 };
+  }, []);
+
+  /** Opens an agent's chat over the map, unfolding from the agent, near it but not over it; or brings it to the front. */
+  const open = useCallback(
+    (id: string) => {
+      setHolos((list) => {
+        const top = Math.max(0, ...list.map((h) => h.z)) + 1;
+        if (list.some((h) => h.id === id)) return list.map((h) => (h.id === id ? { ...h, z: top, folded: false } : h));
+        const { w: W, h: H } = area();
+        const w = Math.round(clamp(W * 0.4, HOLO_MIN.w, 680));
+        const h = Math.round(clamp(H * 0.6, HOLO_MIN.h, 580));
+        const cam = map.current.anim.cam;
+        const node = map.current.drawn.get(id);
+        const o = node ? toScreen(cam, node) : { x: W / 2, y: H / 2 };
+        // The other agents on the map: a chat goes where it hides as few of them as it can.
+        const others = [...map.current.drawn.values()].filter((n) => n.id !== id).map((n) => toScreen(cam, n));
+        const hides = (p: Point) => others.filter((q) => q.x > p.x - 30 && q.x < p.x + w + 30 && q.y > p.y - 30 && q.y < p.y + h + 30).length;
+        const y0 = 58;
+        const slots: Point[] = [
+          { x: W - w - 18, y: y0 },
+          { x: 18, y: y0 },
+          { x: W - w - 18, y: Math.max(y0, H - h - 18) },
+          { x: 18, y: Math.max(y0, H - h - 18) },
+          { x: Math.round((W - w) / 2), y: y0 },
+        ];
+        const covers = (p: Point) => o.x > p.x - 24 && o.x < p.x + w + 24 && o.y > p.y - 24 && o.y < p.y + h + 24;
+        const free = slots.filter((p) => !list.some((other) => intersects({ ...p, w, h }, other)));
+        const centre = (p: Point) => ({ x: p.x + w / 2, y: p.y + h / 2 });
+        const fallback = slots[list.length % 4];
+        const pick = (free.length ? free : slots)
+          .filter((p) => !covers(p))
+          .sort((a, b) => hides(a) - hides(b) || distance(centre(a), o) - distance(centre(b), o))[0] ?? {
+          x: fallback.x + 24 * (list.length % 3),
+          y: fallback.y + 24 * (list.length % 3),
+        };
+        let next = [...list, { id, x: Math.round(pick.x), y: Math.round(pick.y), w, h, z: top, ox: o.x, oy: o.y, folded: false }];
+        if (next.length > MAX_HOLOS) {
+          const least = next.reduce((a, b) => (b.z < a.z ? b : a));
+          next = next.filter((x) => x !== least);
+        }
+        if (!map.current.reduced) map.current.anim.waves.push({ id, color: HOLO, size: 46, at: map.current.anim.time });
+        return next;
+      });
+    },
+    [area],
+  );
+  const close = useCallback((id: string) => {
+    setHolos((list) => list.filter((h) => h.id !== id));
     canvas.current?.focus();
   }, []);
+  const change = useCallback((id: string, patch: Partial<Holo>) => setHolos((list) => list.map((h) => (h.id === id ? { ...h, ...patch } : h))), []);
+  const toFront = useCallback((id: string) => {
+    setHolos((list) => {
+      const top = Math.max(0, ...list.map((h) => h.z));
+      const me = list.find((h) => h.id === id);
+      if (!me || me.z === top) return list;
+      return list.map((h) => (h.id === id ? { ...h, z: top + 1 } : h));
+    });
+  }, []);
+
   const [now, setNow] = useState(Date.now);
   const [hot, setHot] = useState<string | null>(null);
   const [events, setEvents] = useState<ReturnType<typeof recordChanges>>([]);
   const hovered = hot ? model.byId.get(hot) : undefined;
 
   useLayoutEffect(() => {
-    selectRef.current = onSelect;
     const state = map.current;
     state.intro = intro;
     if (state.model === model) return;
@@ -1403,19 +1733,19 @@ export function OverviewModal({ sessions, teams, intro, onSelect, onClose }: Ove
       setHot(null);
     }
     if (state.panelFocus && !model.byId.has(state.panelFocus)) state.panelFocus = null;
-    if (state.chosen && !model.byId.has(state.chosen)) {
-      state.chosen = null;
-      setChosen(null);
-    }
     if (state.panelHover && !model.byId.has(state.panelHover)) state.panelHover = null;
-  }, [sessions, model, intro, onSelect]);
+    // A chat whose agent closed goes with it.
+    if (holosRef.current.some((h) => !model.byId.has(h.id))) setHolos((list) => list.filter((h) => model.byId.has(h.id)));
+  }, [sessions, model, intro]);
 
   useMap(canvas, map);
   // The list on the right keeps its part of the window; the map is laid out beside it.
   useLayoutEffect(() => {
-    const panel = canvas.current?.closest('.overview-modal')?.querySelector<HTMLElement>('.overview-panel');
+    const panel = surface.current?.querySelector<HTMLElement>('.overview-panel');
     if (!panel) return;
-    const ro = new ResizeObserver(() => { map.current.sideW = panel.offsetWidth; });
+    const ro = new ResizeObserver(() => {
+      map.current.sideW = panel.offsetWidth;
+    });
     ro.observe(panel);
     map.current.sideW = panel.offsetWidth;
     return () => ro.disconnect();
@@ -1439,11 +1769,11 @@ export function OverviewModal({ sessions, teams, intro, onSelect, onClose }: Ove
 
   const placeTooltip = useCallback(() => {
     const el = tooltip.current;
-    const surface = canvas.current;
-    if (!el || !surface) return;
+    const surfaceEl = canvas.current;
+    if (!el || !surfaceEl) return;
     const { x, y } = pointer.current;
-    el.style.left = `${Math.max(8, Math.min(x + 18, surface.clientWidth - el.offsetWidth - 8))}px`;
-    el.style.top = `${Math.max(8, Math.min(y + 12, surface.clientHeight - el.offsetHeight - 8))}px`;
+    el.style.left = `${Math.max(8, Math.min(x + 18, surfaceEl.clientWidth - el.offsetWidth - 8))}px`;
+    el.style.top = `${Math.max(8, Math.min(y + 12, surfaceEl.clientHeight - el.offsetHeight - 8))}px`;
   }, []);
   useLayoutEffect(placeTooltip, [placeTooltip, hovered, now]);
 
@@ -1472,44 +1802,64 @@ export function OverviewModal({ sessions, teams, intro, onSelect, onClose }: Ove
   };
 
   const order = [...model.waiting, ...model.work, ...model.ready, ...model.items.filter((s) => !needsYou(s) && s.status !== 'working' && s.status !== 'idle')];
-  const step = (by: number) => {
+  /** The chat shows the next (or previous) agent that has no chat open here yet. */
+  const step = (id: string, by: number) => {
     if (!order.length) return;
-    const i = order.findIndex((s) => s.id === chosen);
-    select(order[(i + by + order.length) % order.length].id);
+    const start = order.findIndex((s) => s.id === id);
+    for (let k = 1; k < order.length; k++) {
+      const next = order[(((start + by * k) % order.length) + order.length) % order.length];
+      if (next.id === id || holos.some((h) => h.id === next.id)) continue;
+      setHolos((list) => list.map((h) => (h.id === id ? { ...h, id: next.id } : h)));
+      return;
+    }
   };
-  const chat = chosen ? model.byId.get(chosen) : undefined;
+  /** Esc in an agent's terminal is the agent's (it stops what it does); otherwise it closes the chat in front first. */
   const onEscape = (e: globalThis.KeyboardEvent) => {
-    // Esc in an agent's terminal is the agent's (it stops what it does); otherwise it closes the chat first.
     if ((e.target as HTMLElement | null)?.closest?.('.ov-term')) return true;
-    if (chosenRef.current) {
-      closeChat();
+    const list = holosRef.current;
+    if (list.length) {
+      close(list.reduce((a, b) => (b.z > a.z ? b : a)).id);
       return true;
     }
     return false;
   };
+  const escRef = useRef(onEscape);
+  escRef.current = onEscape;
+  // In a window of its own there is nothing to close but the chats.
+  useEffect(() => {
+    if (!wall) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') escRef.current(e);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [wall]);
   // Zoomed round the pointer: the point under it stays where it is.
   const onWheel = (e: WheelEvent<HTMLCanvasElement>) => {
     const m = map.current;
     const { left, top } = e.currentTarget.getBoundingClientRect();
     const p = { x: e.clientX - left, y: e.clientY - top };
     const next = Math.min(3, Math.max(0.45, m.zoom * Math.exp(-e.deltaY * 0.0013)));
-    if (!m.chosen) {
-      const cam = m.anim.cam;
-      const w = toWorld(cam, p);
-      const cx = Math.max(200, e.currentTarget.clientWidth - m.sideW) / 2;
-      const cy = e.currentTarget.clientHeight / 2;
-      const s = next;
-      m.pan = { x: p.x - w.x * s - (cx - cx * s), y: p.y - w.y * s - (cy - cy * s) };
-    }
+    const cam = m.anim.cam;
+    const w = toWorld(cam, p);
+    const cx = Math.max(200, e.currentTarget.clientWidth - m.sideW) / 2;
+    const cy = e.currentTarget.clientHeight / 2;
+    m.pan = { x: p.x - w.x * next - (cx - cx * next), y: p.y - w.y * next - (cy - cy * next) };
     m.zoom = next;
   };
+  const front = holos.length ? holos.reduce((a, b) => (b.z > a.z ? b : a)).id : null;
 
-  return (
-    <Modal title="Overview" className={`overview-modal${chat ? ' chatting' : ''}`} onClose={onClose} onEscape={onEscape}>
+  const body = (
+    <div className="overview-surface" ref={surface}>
       <div className="overview-map">
         <canvas
-          ref={canvas} tabIndex={-1} aria-label="Map of open instances" className={`${hovered ? 'hot' : ''}${drag.current?.moved ? ' moving' : ''}`}
-          onMouseDown={(e) => { if (e.button === 0) drag.current = { x: e.clientX, y: e.clientY, moved: false }; }}
+          ref={canvas}
+          tabIndex={-1}
+          aria-label="Map of open instances"
+          className={`${hovered ? 'hot' : ''}${drag.current?.moved ? ' moving' : ''}`}
+          onMouseDown={(e) => {
+            if (e.button === 0) drag.current = { x: e.clientX, y: e.clientY, moved: false };
+          }}
           onMouseMove={(e) => {
             const d = drag.current;
             if (d && e.buttons & 1) {
@@ -1529,14 +1879,16 @@ export function OverviewModal({ sessions, teams, intro, onSelect, onClose }: Ove
             placeTooltip();
           }}
           onMouseUp={(e) => e.currentTarget.classList.remove('moving')}
-          onMouseLeave={() => { updateHover(null); drag.current = null; }}
+          onMouseLeave={() => {
+            updateHover(null);
+            drag.current = null;
+          }}
           onClick={(e) => {
             const moved = drag.current?.moved;
             drag.current = null;
             if (moved) return;
             const id = findNode(e);
-            if (id) select(id);
-            else if (chosen) closeChat();
+            if (id) open(id);
           }}
           onDoubleClick={(e) => {
             if (findNode(e)) return;
@@ -1545,39 +1897,98 @@ export function OverviewModal({ sessions, teams, intro, onSelect, onClose }: Ove
           }}
           onWheel={onWheel}
         />
-        <div className="overview-clock" aria-hidden="true">{new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</div>
+        <div className="overview-clock" aria-hidden="true">
+          {new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+        </div>
         {!model.items.length && <p className="overview-empty">Nothing is open. Start an instance to see it here.</p>}
         {!!events.length && (
           <div className="overview-events" aria-label="Recent events">
-            {events.map((event, i) => <div key={`${event.time}-${i}`} style={{ opacity: 1 - i * 0.17 }}><b>{event.name}</b> {event.action}</div>)}
+            {events.map((event, i) => (
+              <div key={`${event.time}-${i}`} style={{ opacity: 1 - i * 0.17 }}>
+                <b>{event.name}</b> {event.action}
+              </div>
+            ))}
           </div>
         )}
-        <div className="overview-hint">Click an agent to talk to it · Scroll to zoom, drag to move, double-click to see all · Esc closes</div>
+        {!holos.length && (
+          <div className="overview-hint">
+            Click an agent to open its chat here · Scroll to zoom, drag to move, double-click to see all · {wall ? 'Esc closes the chat in front' : 'Esc closes'}
+          </div>
+        )}
         {hovered && (
           <div className="overview-tip" ref={tooltip} role="tooltip">
-            <b>{displayName(hovered)}</b> · {hovered.agent === 'codex' ? 'Codex' : 'Claude'}<br />
-            {model.locations.get(hovered.id)}<br />
-            {needsYou(hovered) ? hovered.waitingReason || what(hovered) : what(hovered)} · {duration(hovered.statusSince, now)}<br />
-            Click to open its chat
+            <b>{displayName(hovered)}</b> · {hovered.agent === 'codex' ? 'Codex' : 'Claude'}
+            <br />
+            {model.locations.get(hovered.id)}
+            <br />
+            {needsYou(hovered) ? hovered.waitingReason || what(hovered) : what(hovered)} · {duration(hovered.statusSince, now)}
+            {hovered.lastAssistant && <span className="overview-tip-said">{firstLine(hovered.lastAssistant, 260)}</span>}
+            <span className="overview-tip-act">{holos.some((h) => h.id === hovered.id) ? 'Click to bring its chat to the front' : 'Click to open its chat'}</span>
           </div>
         )}
       </div>
-      <WhoDoesWhat model={model} now={now} hot={hot} map={map} select={select} />
-      {chat && (
-        <ChatPanel
-          s={chat}
-          where={model.locations.get(chat.id) ?? ''}
-          now={now}
-          width={map}
-          onStep={step}
-          onOpen={() => onSelect(chat.id)}
-          onClose={closeChat}
-          onSent={() => {
-            map.current.anim.sentAt = map.current.anim.time;
-            if (!map.current.reduced) map.current.anim.waves.push({ id: chat.id, color: HOLO, size: 40, at: map.current.anim.time + 0.75 });
-          }}
-        />
-      )}
+      <aside className="overview-panel" aria-labelledby="overview-panel-title">
+        {onPopOut && (
+          <button type="button" className="ov-popout" onClick={onPopOut} title="The overview in a window of its own, on another screen when there is one">
+            <Icon d="M2.5 5.5v6h6M5.5 2.5h6v6h-6z" size={13} />
+            Open on another screen
+          </button>
+        )}
+        <Hud now={now} sessions={sessions} onSelect={(id) => open(id)} />
+        <WhoDoesWhat model={model} now={now} hot={hot} map={map} select={open} />
+      </aside>
+      {holos.map((h) => {
+        const s = model.byId.get(h.id);
+        if (!s) return null;
+        const inWindow = detached[h.id] !== undefined;
+        return (
+          <HoloWindow
+            key={h.id}
+            holo={h}
+            s={s}
+            where={model.locations.get(h.id) ?? ''}
+            now={now}
+            front={front === h.id}
+            area={area}
+            inWindow={inWindow}
+            onFront={() => toFront(h.id)}
+            onChange={(p) => change(h.id, p)}
+            onStep={(by) => step(h.id, by)}
+            onOpen={() => (inWindow ? void hub.windowShowChat(h.id) : onSelect(h.id))}
+            onWindow={
+              s.managed && s.ranThisRun && !inWindow
+                ? () => {
+                    close(h.id);
+                    void hub.windowOpen('chats', [h.id]);
+                  }
+                : undefined
+            }
+            onClose={() => close(h.id)}
+            onSent={() => {
+              const anim = map.current.anim;
+              anim.sent.set(h.id, anim.time);
+              if (!map.current.reduced) anim.waves.push({ id: h.id, color: HOLO, size: 40, at: anim.time + 0.75 });
+            }}
+          />
+        );
+      })}
+    </div>
+  );
+
+  if (wall) {
+    return (
+      <div className={`modal overview-modal overview-wall${isMac ? ' mac' : ''}`} role="main" aria-label="Overview">
+        <div className="ov-wall-drag" aria-hidden="true" />
+        <div className="modal-head">
+          <h2>Overview</h2>
+        </div>
+        {body}
+      </div>
+    );
+  }
+  return (
+    <Modal title="Overview" className="overview-modal" onClose={onClose ?? noSize} onEscape={onEscape}>
+      {body}
     </Modal>
   );
 }

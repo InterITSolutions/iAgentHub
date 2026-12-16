@@ -402,8 +402,9 @@ export function SchedulesPanel({ prefs }: { prefs: Prefs }) {
   return (
     <div className="setup">
       <p className="set-intro">
-        Start an instance with a task at a set time, for example every weekday at 08:00: “Review yesterday’s commits and list problems”. It runs while iAgentHub is open; a time missed by
-        more than an hour waits for the next one.
+        Start an instance with a task at a set time, for example every weekday at 08:00: “Review yesterday’s commits and list problems”. A chat can also plan one when you ask it to
+        (you approve it first); it can then go on in that same chat at that time. Tasks are kept across restarts and updates. A time missed while iAgentHub was not running still
+        starts up to an hour late (or as long as the task says); later, you are told and can start it.
       </p>
       {list.length === 0 && !edit && <p className="set-desc">No scheduled tasks yet.</p>}
       <div className="prompt-list">
@@ -419,6 +420,12 @@ export function SchedulesPanel({ prefs }: { prefs: Prefs }) {
                   {s.worktree ? ' · own working copy' : ''}
                   {runsOn(s) ? ` · runs on ${runsOn(s)}` : ''}
                 </div>
+                {s.createdBy && (
+                  <div className="set-desc">
+                    Planned by the chat “{s.createdBy.name || 'a chat'}”{s.resume ? ', which goes on with it then' : ''}
+                    {s.graceMinutes && s.graceMinutes !== 60 ? ` · may start up to ${s.graceMinutes >= 120 ? `${Math.round(s.graceMinutes / 60)} hours` : `${s.graceMinutes} minutes`} late` : ''}
+                  </div>
+                )}
                 <div className="set-desc">
                   {s.enabled && s.nextRun ? `Next: ${dateLabel(s.nextRun)}` : s.enabled ? 'No next time' : 'Paused'}
                   {s.lastRun && s.lastResult ? ` · Last: ${dateLabel(s.lastRun)}, ${s.lastResult}` : ''}
@@ -754,6 +761,39 @@ export function UpdateBanner({ onDetails }: { onDetails: () => void }) {
       <button className="icon-btn subtle" onClick={() => setHidden(u.latest ?? '')} aria-label="Not now" title="Not now">
         <svg width="12" height="12" viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
       </button>
+    </div>
+  );
+}
+
+/** Above the terminal: scheduled tasks missed while iAgentHub was not running, to start now or let wait. */
+export function MissedTasksBar({ onError }: { onError: (m: string) => void }) {
+  const [list, setList] = useState<Schedule[]>([]);
+  useEffect(() => {
+    void hub
+      .schedules()
+      .then(setList)
+      .catch(() => {});
+    return hub.onSchedules(setList);
+  }, []);
+  const missed = list.filter((s) => s.missedAt);
+  if (!missed.length) return null;
+  const act = (fn: () => Promise<Schedule[]>) => void fn().then(setList, (e) => onError(errorText(e)));
+  return (
+    <div className="missed-bar" role="status">
+      {missed.slice(0, 4).map((s) => (
+        <div className="missed-row" key={s.id}>
+          <span>
+            <b>Missed:</b> {s.name}, due {dateLabel(s.missedAt!)}. iAgentHub was not running then.
+          </span>
+          <button className="btn small primary" onClick={() => act(() => hub.runSchedule(s.id))}>
+            Run now
+          </button>
+          <button className="btn small ghost" onClick={() => act(() => hub.dismissMissed(s.id))} title={s.when.kind === 'once' ? 'It does not run' : 'It waits for its next time'}>
+            {s.when.kind === 'once' ? 'Skip it' : 'Wait for next time'}
+          </button>
+        </div>
+      ))}
+      {missed.length > 4 && <div className="missed-row muted small">and {missed.length - 4} more in Settings → Scheduled tasks</div>}
     </div>
   );
 }

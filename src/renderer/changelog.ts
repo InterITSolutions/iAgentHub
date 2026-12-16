@@ -1,6 +1,25 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.38',
+    date: '16 Dec 2026',
+    items: [
+      "Tasks at a set time from a chat: ask a chat for something at a set time (a post on Thursday at 15:03, a check every morning) and it plans it with iAgentHub. You approve it in a window that shows when, where and the whole task; only then is it kept. It runs at its time also after iAgentHub was updated or closed, or the computer started again. A chat sees and removes only the tasks it planned. Claude's own scheduling, which ended with its terminal, is turned to iAgentHub for anything at a set time; short repeats while it works stay with Claude",
+      "A planned task can go on in the same chat: at its time that chat continues (started again when it was closed) and gets the task as a message, with everything said in it before. When that chat is gone, a new chat in the same folder starts with the task and is told it has no earlier conversation",
+      "Missed tasks: a task may say how late it still starts when iAgentHub was not running at its time (15 minutes to a day; an hour when it says nothing). Later than that, you get a notice and a bar above the chat with Run now and Skip it (or Wait for next time), instead of it only being marked missed",
+      "Settings → General: Start when you sign in to Windows (Open at login on a Mac), off by default, so scheduled tasks run after the computer started again. Someone still has to sign in after a restart",
+      "Settings → Scheduled tasks shows which chat planned a task, whether it goes on in that chat and how late it may start",
+      "Cross-check (Settings → Claude and Codex): before an agent pushes to Git, makes a release or deploys, the other agent checks its latest changes, also in a chat that is not shared: Codex checks Claude's and Claude checks Codex's (Claude checks Claude when Codex is not installed). The check opens as a chat named Cross-check under the one it checks, only reads (a Codex check runs in Codex's read-only sandbox), and ends with a verdict. Problems go back to the agent that wrote the code, which fixes them and tries again; the next check looks only at what is new since the last one that passed. Claude is stopped by iAgentHub until the check passes. Codex has no hook that could stop it: it is told to ask iAgentHub first, and when it pushes without asking, the check runs right after and you get a notice. A bar above the chat shows the check, with Show the check and Push anyway, and so does the overview. After three checks in a row that do not pass, the agent stops and tells you what is open",
+      "Another window: move a chat (or a side-by-side view) to a window of its own with New window at the top of the chat, to put it on a second screen. A new window opens on the other screen when there is one. Each chat is in one window at a time: the main window then says where it is, with Show that window and Bring it back here. A chats window shows up to 8 side by side (Grid, Columns, Rows), can take more chats with Add a chat, and sends them back with the x on each or All back to main window",
+      "The overview in a window of its own: Open on another screen at the top of the overview's list (or Overview in a chats window). It stays open beside your work and shows the agents live",
+      "iAgentHub opens its other windows again where they were, with the same chats, when it starts",
+      "Overview: clicking an agent opens its chat over the map. It unfolds from the agent like a hologram, a light runs between them, and up to 4 can be open at once. Move one by its title, resize it by its corner, fold it to its title (double-click the title), step to the previous or next agent, or move it to a window of its own. Esc closes the one in front",
+      "Overview: above the list it now shows what needs an eye: a server an agent asks for (Allow once, Allow 30 min or Deny right there), approved times with how much is left and the snapshots made, the scheduled tasks of the next 24 hours, and iMonitoring when it watches for problems",
+      "Overview: each chat in the list and the map's tip show the start of what the agent last said",
+      "When the same chat is on screen twice (the main window and the overview on another screen), the one you use gives it its size and the other follows, made smaller when needed, until you use it. Before, the two took the size from each other",
+    ],
+  },
+  {
     version: '1.6.37',
     date: '15 Dec 2026',
     items: [

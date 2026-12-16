@@ -118,6 +118,7 @@ const api: HubApi = {
   deleteSchedule: (id) => ipcRenderer.invoke('hub:deleteSchedule', id),
   runSchedule: (id) => ipcRenderer.invoke('hub:runSchedule', id),
   onSchedules: (cb) => listen('hub:schedules', cb),
+  dismissMissed: (id) => ipcRenderer.invoke('hub:dismissMissed', id),
   devices: () => ipcRenderer.invoke('hub:devices'),
   devicesPair: () => ipcRenderer.invoke('hub:devicesPair'),
   devicesStopPair: () => ipcRenderer.invoke('hub:devicesStopPair'),
@@ -197,6 +198,20 @@ const api: HubApi = {
   onReset: (cb) => listen('hub:reset', cb),
   onSelect: (cb) => listen('hub:select', cb),
   onMenu: (cb) => listen('hub:menu', cb),
+  onSize: (cb) => listen('hub:size', cb),
+  windowOpen: (kind, ids) => ipcRenderer.invoke('hub:windowOpen', kind, ids),
+  windowInfo: () => ipcRenderer.invoke('hub:windowInfo'),
+  windowSetChats: (ids) => ipcRenderer.invoke('hub:windowSetChats', ids),
+  windowBringBack: (id) => ipcRenderer.invoke('hub:windowBringBack', id),
+  windowShowChat: (id) => ipcRenderer.invoke('hub:windowShowChat', id),
+  detached: () => ipcRenderer.invoke('hub:detached'),
+  onDetached: (cb) => listen('hub:detached', cb),
+  refitAll: (id) => ipcRenderer.send('hub:refitAll', id),
+  onRefit: (cb) => listen('hub:refit', cb),
+  accessNow: () => ipcRenderer.invoke('hub:accessNow'),
+  crossChecks: () => ipcRenderer.invoke('hub:crossChecks'),
+  onCrossChecks: (cb) => listen('hub:crossChecks', cb),
+  crossCheckAnyway: (author) => ipcRenderer.invoke('hub:crossCheckAnyway', author),
 };
 
 contextBridge.exposeInMainWorld('hub', api);

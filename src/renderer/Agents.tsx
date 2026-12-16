@@ -206,6 +206,26 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
         <li>A separate working copy is made with Git for Codex, the same way Claude Code makes one.</li>
         <li>Email: with Claude Code, iAgentHub adds your signature itself and asks you before anything is sent. Codex is told to add it and to show you every email first, but iAgentHub can not stop what Codex sends.</li>
       </ul>
+
+      <h3 className="setup-h">Cross-check</h3>
+      <div className="set-row">
+        <div className="set-text">
+          <div className="set-title">Check each other before anything goes out</div>
+          <div className="set-desc">
+            Before an agent pushes to Git, makes a release or deploys, the other agent checks its latest changes: Codex checks Claude's and Claude checks Codex's
+            (Claude checks Claude when Codex is not installed). The check opens as a chat named Cross-check under the one it checks, only reads, and what it finds
+            goes back to the agent that wrote the code, which fixes it and tries again. You can let one go with Push anyway.
+          </div>
+        </div>
+        <div className="set-ctl">
+          <Toggle checked={!!prefs.crossCheck} onChange={(v) => onPrefs({ crossCheck: v })} label="Cross-check" />
+        </div>
+      </div>
+      <ul className="set-list">
+        <li>Claude is stopped by iAgentHub until the check passes. Codex has no such hook: it is told to ask iAgentHub first, and if it pushes without asking, the check runs right after and you get a notice.</li>
+        <li>Chats that are already open learn about it the next time they start; until then Claude is still stopped, and Codex is checked after it pushes.</li>
+        <li>A check looks at what is new since the last check that passed (or since what is already pushed). After three checks in a row that do not pass, the agent stops and tells you what is open.</li>
+      </ul>
       {error && <div className="git-error">{error}</div>}
       {log.length > 0 && (
         <pre className="setup-log" ref={logRef}>
