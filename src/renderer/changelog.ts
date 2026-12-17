@@ -1,6 +1,13 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.43',
+    date: '17 Dec 2026',
+    items: [
+      "Shared chat: the buttons above the message box are just Claude, Codex and Gemini, without a +. Clicking an agent that is not in the chat yet brings it in and chooses it",
+    ],
+  },
+  {
     version: '1.6.42',
     date: '17 Dec 2026',
     items: [

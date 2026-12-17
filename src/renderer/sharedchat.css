@@ -11,9 +11,8 @@
 .shared-chat-to button { height: 28px; padding: 0 10px; color: var(--text-2); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
 .shared-chat-to button:hover { color: var(--text); border-color: var(--text-3); }
 .shared-chat-to button.on { color: var(--text); background: var(--ink-3); border-color: var(--focus); font-weight: 600; }
-.shared-chat-to button.add { background: transparent; border-style: dashed; }
-.shared-chat-to button.add:hover { border-style: solid; border-color: var(--focus); }
+.shared-chat-to button.joining { opacity: .6; cursor: progress; }
 .shared-chat-to button.all { background: transparent; border-color: transparent; color: var(--text-3); }
 .shared-chat-to button.all:hover { color: var(--text); text-decoration: underline; }
-.shared-chat-to button:disabled { opacity: .6; cursor: default; }
+.shared-chat-to button:disabled:not(.joining) { opacity: .6; cursor: default; }
 .shared-chat-to button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }

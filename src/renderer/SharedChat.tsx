@@ -100,15 +100,16 @@ export function SharedChatBar({
               <button
                 key={a}
                 type="button"
-                className="add"
+                aria-pressed={false}
+                className={joining === a ? 'joining' : ''}
                 disabled={joining === a}
                 onClick={() => {
                   setJoining(a);
                   void onJoin(a).then((ok) => !ok && setJoining(null));
                 }}
-                title={`Bring ${AGENT_LABEL[a]} into this shared chat. It is told what was said so far.`}
+                title={`${AGENT_LABEL[a]} is not in this shared chat yet. Click and it joins, hears what was said so far and gets your message.`}
               >
-                {joining === a ? `Adding ${AGENT_LABEL[a]}…` : `+ ${AGENT_LABEL[a]}`}
+                {AGENT_LABEL[a]}
               </button>
             ) : null,
           )}

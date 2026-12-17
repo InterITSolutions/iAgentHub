@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.43 (17 Dec 2026)
+
+- Shared chat: the buttons above the message box are just Claude, Codex and Gemini, without a +. Clicking an agent that is not in the chat yet brings it in and chooses it
+
 ## 1.6.42 (17 Dec 2026)
 
 - Shared chat: Claude, Codex and Gemini each have a button above the message box. Turn on one, any two or all of them, and the message goes to those you chose. An agent that is not in the chat yet shows as + Gemini (or + Codex, + Claude); a click brings it in and it is chosen at once. "Both" is gone; with three agents, All chooses every one
