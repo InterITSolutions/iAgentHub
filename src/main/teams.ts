@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentKind, CreateOptions, HubSession, Team, TeamModel, TeamWorker, UsageState } from '../shared/types';
 import { git } from './git';
+import { AGENT_LABEL, asAgent } from '../shared/agents';
 import { HOOK_PORT } from './hooks';
 
 /** Workers one plan may start. */
@@ -25,7 +26,7 @@ export function codexModels(file: string): { slug: string; name: string; note: s
 }
 
 /** The agents and models a team may use. New ones (other providers) are added here. */
-export function teamModels(codexInstalled: boolean, codexList: { slug: string; name: string; note: string }[] = []): TeamModel[] {
+export function teamModels(codexInstalled: boolean, codexList: { slug: string; name: string; note: string }[] = [], geminiInstalled = false): TeamModel[] {
   const list: TeamModel[] = [
     { agent: 'claude', model: 'claude-opus-5-5', label: 'Claude Opus 5.5', note: 'The strongest: planning, hard changes, reviews. Uses the plan limits the fastest.' },
     { agent: 'claude', model: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', note: 'Fast and strong: most coding work.' },
@@ -35,11 +36,13 @@ export function teamModels(codexInstalled: boolean, codexList: { slug: string; n
     list.push({ agent: 'codex', model: '', label: 'Codex (its default model)', note: "OpenAI's agent, with plan limits of its own: a second, independent view, good for parts that stand alone." });
     for (const m of codexList) list.push({ agent: 'codex', model: m.slug, label: `Codex ${m.name}`, note: m.note });
   }
+  if (geminiInstalled)
+    list.push({ agent: 'gemini', model: '', label: 'Gemini (its default model)', note: "Google's Gemini in the Antigravity CLI, with plan limits of its own: another independent view, strong with large code bases and long documents." });
   return list;
 }
 
 export const modelLabel = (models: TeamModel[], agent: AgentKind, model: string) =>
-  models.find((m) => m.agent === agent && m.model === model)?.label ?? (model ? `${agent === 'codex' ? 'Codex' : 'Claude'} ${model}` : agent === 'codex' ? 'Codex' : 'Claude');
+  models.find((m) => m.agent === agent && m.model === model)?.label ?? (model ? `${AGENT_LABEL[agent]} ${model}` : AGENT_LABEL[agent]);
 
 /** What a team's manager is told, besides iAgentHub's own instructions. */
 export function managerPrompt(): string {
@@ -102,6 +105,8 @@ export type TeamDeps = {
   codexInstalled: () => boolean;
   /** Codex's model list file. */
   codexModelsFile: string;
+  /** The Antigravity CLI (Gemini) is installed. */
+  geminiInstalled?: () => boolean;
   /** Plan limits used so far. */
   usage: () => UsageState;
   /** Stops what an instance is doing right now; false when the agent is not running in it. */
@@ -120,6 +125,7 @@ function limits(u: UsageState) {
   return {
     claude: { fiveHours: pct(u.fiveHour), week: pct(u.week) },
     codex: u.codex ? { fiveHours: pct(u.codex.fiveHour), week: pct(u.codex.week) } : undefined,
+    gemini: u.gemini ? { fiveHours: pct(u.gemini.fiveHour), week: pct(u.gemini.week) } : undefined,
   };
 }
 
@@ -186,7 +192,7 @@ export class TeamManager extends EventEmitter {
   }
 
   models(): TeamModel[] {
-    return teamModels(this.d.codexInstalled(), codexModels(this.d.codexModelsFile));
+    return teamModels(this.d.codexInstalled(), codexModels(this.d.codexModelsFile), this.d.geminiInstalled?.() ?? false);
   }
 
   private save() {
@@ -215,7 +221,7 @@ export class TeamManager extends EventEmitter {
   async create(o: { cwd: string; name: string; agent?: AgentKind; model: string; prompt: string; cols: number; rows: number }): Promise<string> {
     const name = String(o.name ?? '').trim();
     if (!NAME_RE.test(name)) throw new Error('Give the team a short name (letters, numbers, spaces, . _ -).');
-    const agent: AgentKind = o.agent === 'codex' ? 'codex' : 'claude';
+    const agent: AgentKind = asAgent(o.agent);
     const model = String(o.model ?? '');
     if (!this.models().some((m) => m.agent === agent && m.model === model)) throw new Error('Choose the manager from the list.');
     let root = '';
@@ -262,7 +268,7 @@ export class TeamManager extends EventEmitter {
       if (!NAME_RE.test(name)) throw new Error(`Worker ${i + 1}: "name" must be 1 to 40 letters, numbers, spaces, . _ -.`);
       if (names.has(name.toLowerCase())) throw new Error(`Worker ${i + 1}: the name "${name}" is taken in this team.`);
       names.add(name.toLowerCase());
-      const agent: AgentKind = w.agent === 'codex' ? 'codex' : w.agent === 'claude' || w.agent === undefined ? 'claude' : ('' as AgentKind);
+      const agent: AgentKind = w.agent === undefined ? 'claude' : asAgent(w.agent, '' as AgentKind);
       const model = String(w.model ?? '');
       if (!agent || !models.some((m) => m.agent === agent && m.model === model))
         throw new Error(`Worker "${name}": agent "${String(w.agent)}" with model "${model}" is not on the list. See /team/models.`);

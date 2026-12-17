@@ -4,11 +4,12 @@ import path from 'node:path';
 import type { AgentKind, CreateOptions, CrossCheck, HubSession } from '../shared/types';
 import { git } from './git';
 import { HOOK_PORT } from './hooks';
+import { AGENT_LABEL, asAgent } from '../shared/agents';
 import { readOnlyReason } from './readonly';
 
 /**
  * Cross-check (Settings → Agents): before an agent's work goes out (a push, a release, a deploy), the other agent checks
- * its latest changes. Claude is stopped by its PreToolUse hook until the check passes; Codex has no such hook, so it is
+ * its latest changes. Claude and Gemini are stopped by their PreToolUse hook until the check passes; Codex has no such hook, so it is
  * told to ask first (/review/request), and when it does not, the check runs right after it pushed.
  */
 
@@ -26,20 +27,47 @@ export function goesOut(command: string): string {
 }
 
 /**
- * Git commands the checking chat may run without asking: one plain git command that only reads, with no options before
- * the subcommand (no -c, -C) and no option that writes a file or runs another program.
+ * Git commands the checking chat may run without asking: one plain git command that only reads. No quotes, escapes or
+ * shell characters at all (so what is checked is what git gets; ~ only inside a word, as in HEAD~1), nothing before the
+ * subcommand (no -c, -C), and every option on a short list of options that only change what is shown. Anything else (an
+ * option that writes a file or runs a program, an abbreviated one, short options run together) asks the user.
  */
-const READ_GIT = /^git(\.exe)? (--no-pager )?(log|diff|show|status|blame|rev-parse|rev-list|merge-base|ls-files|shortlog|describe|grep)( [^;&|<>$`()\r\n{}]*)?$/i;
-const GIT_WRITES = /(^| )(--output|-o\b|--ext-diff|--textconv|--open-files-in-pager|-O)/;
-/** Claude Code's hook must be answered in 3 seconds, or the command runs: a slower check stops the command instead. */
-const HOOK_BUDGET_MS = 2200;
+const READ_GIT = /^git(\.exe)? (--no-pager )?(log|diff|show|status|blame|rev-parse|rev-list|merge-base|ls-files|shortlog|describe|grep)( [^\s;&|<>$`()\\'"{}*?[\]~!#=][^\s;&|<>$`()\\'"{}*?[\]!#]*)*$/i;
+const GIT_READ_OPTIONS = new Set([
+  '--oneline', '--stat', '--shortstat', '--numstat', '--name-only', '--name-status', '--summary', '--patch', '-p', '-s',
+  '--graph', '--decorate', '--all', '--cached', '--staged', '--no-color', '--color=never', '--abbrev-commit', '--no-merges',
+  '--merges', '--first-parent', '--reverse', '--short', '--porcelain', '--branch', '-b', '--ignore-space-change', '-w',
+  '--word-diff', '--no-renames', '--count', '--left-right', '--cherry-pick', '--is-inside-work-tree', '--show-toplevel',
+  '--abbrev-ref', '--symbolic-full-name', '--verify', '--tags', '--long', '--always', '--untracked-files=no', '-u', '-z',
+  '--others', '--exclude-standard', '--modified', '--deleted', '-n', '-i', '-l', '-c', '--line-number', '--ignore-case',
+  '--files-with-matches', '--count', '-e', '--', '--follow', '--full-history', '--no-patch', '--raw', '--check',
+]);
+/** Options with a value after =, where the value only changes what is shown. */
+const GIT_READ_VALUE = /^--(format|pretty|since|until|after|before|author|committer|grep|max-count|skip|date|abbrev|unified|stat|diff-filter|find-renames)=[\w.:%,+@-]*$/;
 
 /** Whether a shell command of the checking chat only reads: on the read-only list, or a plain git read. */
 function reviewerReads(command: string): boolean {
   const c = command.trim();
   if (!readOnlyReason(c)) return true;
-  return READ_GIT.test(c) && !GIT_WRITES.test(c);
+  if (!READ_GIT.test(c)) return false;
+  const all = c.split(' ');
+  // The words after the subcommand.
+  const words = all.slice(all[1] === '--no-pager' ? 3 : 2);
+  let paths = false;
+  for (const w of words) {
+    if (paths || !w.startsWith('-')) continue;
+    if (w === '--') {
+      paths = true;
+      continue;
+    }
+    if (GIT_READ_OPTIONS.has(w) || GIT_READ_VALUE.test(w) || /^-(n|U)?\d+$/.test(w)) continue;
+    return false;
+  }
+  return true;
 }
+
+/** Claude Code's hook must be answered in 3 seconds, or the command runs: a slower check stops the command instead. */
+const HOOK_BUDGET_MS = 2200;
 
 /** Git commands that change the repository; the checking chat only reads. */
 const CHANGES_GIT = /\bgit(\.exe)?( -[cC] \S+| --?[\w-]+(=\S+)?)* (commit|add|reset|checkout|switch|stash|rebase|merge|cherry-pick|restore|clean|rm|mv|tag|revert|am|apply|push)\b/i;
@@ -48,7 +76,7 @@ const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 /** Checks in a row that did not pass before the writing agent is told to stop and ask the user. */
 const MAX_FAILS = 3;
 
-const agentName = (a: AgentKind) => (a === 'codex' ? 'Codex' : 'Claude');
+const agentName = (a: AgentKind) => AGENT_LABEL[a] ?? 'Claude';
 const sha = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16);
 
 type GitNow = { head: string; base: string; commits: number; dirty: boolean; key: string };
@@ -60,6 +88,8 @@ export type CrossCheckDeps = {
   /** Lines a message up for a chat; it gets it when it is ready. */
   queue: (id: string, text: string, from: string) => void;
   codexInstalled: () => boolean;
+  /** The Antigravity CLI (Gemini) is installed. */
+  geminiInstalled?: () => boolean;
   name: (s: HubSession) => string;
   notify: (title: string, body: string, id: string) => void;
 };
@@ -88,10 +118,11 @@ export class CrossChecks extends EventEmitter {
     return this.d.sessions.list().find((s) => s.id === id && s.managed);
   }
 
-  /** What Claude or Codex is told when they start while Cross-check is on. */
+  /** What an agent is told when it starts while Cross-check is on. */
   prompt(agent: AgentKind): string {
     if (!this.d.enabled()) return '';
-    if (agent === 'claude')
+    // Claude and Gemini have hooks: iAgentHub stops the command itself.
+    if (agent === 'claude' || agent === 'gemini')
       return (
         ' iAgentHub Cross-check is on: before a push, a release or a deploy goes out, a second agent checks your latest changes. ' +
         'When iAgentHub stops such a command for that, end your turn and wait: the result comes to you as a message that starts with "Cross-check". ' +
@@ -226,8 +257,9 @@ export class CrossChecks extends EventEmitter {
 
   /** Starts a check (or lines it up for the chat that checked before). Returns which agent checks. */
   private start(me: HubSession, folder: string, now: GitNow, what: string, command: string): AgentKind {
-    const mine: AgentKind = me.agent ?? 'claude';
-    const agent: AgentKind = mine === 'claude' && this.d.codexInstalled() ? 'codex' : 'claude';
+    const mine: AgentKind = asAgent(me.agent);
+    // Another agent checks: Claude's work Codex (or Gemini when Codex is not there), the others' work Claude.
+    const agent: AgentKind = mine !== 'claude' ? 'claude' : this.d.codexInstalled() ? 'codex' : this.d.geminiInstalled?.() ? 'gemini' : 'claude';
     const prev = this.runs.get(me.id);
     const old = prev?.reviewer ? this.session(prev.reviewer) : undefined;
     const run: Run = {

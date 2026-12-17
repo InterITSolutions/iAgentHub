@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { AgentKind, GitState, HubSession, ProjectInfo, TeamModel } from '../shared/types';
-import { AgentBadge, AgentPicker, AGENT_LABEL, useCodexState } from './Agents';
+import { AgentBadge, AgentPicker, AGENT_LABEL, useCodexState, useGeminiState } from './Agents';
+import { asAgent } from '../shared/agents';
 import { errorText, hub, isMac } from './api';
 import { Modal } from './Modals';
 import { displayName, folderName, statusLine } from './util';
@@ -231,7 +232,7 @@ export function TeamModal({
   /** A manager agent that plans the team with the user and then leads it. */
   onStartManaged: (o: { cwd: string; name: string; agent: AgentKind; model: string; prompt: string }) => Promise<void>;
 }) {
-  /** Different tasks, or one task done by Claude and by Codex to compare, or a team led by a manager. */
+  /** Different tasks, or one task done by several agents to compare, or a team led by a manager. */
   const [mode, setMode] = useState<'tasks' | 'compare' | 'manager'>('tasks');
   const [models, setModels] = useState<TeamModel[]>([]);
   /** agent|model of the manager. */
@@ -245,6 +246,7 @@ export function TeamModal({
   const [git, setGit] = useState<GitState | null>(null);
   const [worktree, setWorktree] = useState(true);
   const [codex] = useCodexState();
+  const [gemini] = useGeminiState();
   const [members, setMembers] = useState<Member[]>([
     { key: memberKey++, agent: 'claude', task: '' },
     { key: memberKey++, agent: 'claude', task: '' },
@@ -284,6 +286,7 @@ export function TeamModal({
       : []
     : members.filter((m) => m.task.trim()).map((m) => ({ agent: m.agent, task: m.task.trim() }));
   const codexMissing = ready.some((m) => m.agent === 'codex') && codex && !codex.installed;
+  const geminiMissing = ready.some((m) => m.agent === 'gemini') && gemini && !gemini.installed;
 
   const start = async () => {
     if (managed) {
@@ -294,7 +297,7 @@ export function TeamModal({
       setError('');
       try {
         const [a, ...m] = managerModel.split('|');
-        await onStartManaged({ cwd: cwd.trim(), name: name.trim(), agent: a === 'codex' ? 'codex' : 'claude', model: m.join('|'), prompt: goal.trim() });
+        await onStartManaged({ cwd: cwd.trim(), name: name.trim(), agent: asAgent(a), model: m.join('|'), prompt: goal.trim() });
       } catch (e) {
         setError(errorText(e));
         setBusy(false);
@@ -302,8 +305,12 @@ export function TeamModal({
       return;
     }
     if (busy || !cwd.trim() || !ready.length) return;
+    if (geminiMissing) {
+      setError('Gemini (the Antigravity CLI) is not installed yet. Install it in Settings → Claude, Codex and Gemini, or pick another agent for those tasks.');
+      return;
+    }
     if (codexMissing) {
-      setError('Codex is not installed yet. Install it in Settings → Claude and Codex, or pick Claude for those tasks.');
+      setError('Codex is not installed yet. Install it in Settings → Claude, Codex and Gemini, or pick Claude for those tasks.');
       return;
     }
     if (compare && (!git?.isRepo || !git.commits.length)) {
@@ -345,7 +352,7 @@ export function TeamModal({
             {managed
               ? 'You talk the work through with a manager agent. It proposes the team: who does what, with which agent and model. You change the plan or accept it, and the whole team starts. Each one works on its own branch and reports to the manager, which brings the work together; you merge it at the end.'
               : compare
-              ? 'The same task goes to Claude and Codex, each in its own copy of the project. They work side by side; you look at both results and merge the better one.'
+              ? 'The same task goes to each agent you pick (Claude, Codex, Gemini), each in its own copy of the project. They work side by side; you look at both results and merge the better one.'
               : 'Several instances work on the same project at once, each on its own task. They open side by side, so you can follow all of them and send them one message together.'}
           </p>
         </div>
@@ -403,7 +410,7 @@ export function TeamModal({
                 </span>
               ))}
               {rivals.length < 4 && (
-                <button type="button" className="btn small ghost" onClick={() => setRivals((r) => [...r, r[r.length - 1] === 'claude' ? 'codex' : 'claude'])}>
+                <button type="button" className="btn small ghost" onClick={() => setRivals((r) => [...r, r[r.length - 1] === 'claude' ? 'codex' : r[r.length - 1] === 'codex' ? 'gemini' : 'claude'])}>
                   Add one more
                 </button>
               )}

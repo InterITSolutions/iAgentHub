@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { HOOK_PORT } from './hooks';
+import { fromGeminiHook, geminiDecision } from './gemini';
 
 export type HookPayload = Record<string, unknown> & {
   session_id?: string;
@@ -130,7 +131,9 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
             const file = body.trim().replace(/^["']|["']$/g, '');
             if (file) h.onOpen?.(file, hubId);
           } else {
-            const p = JSON.parse(body) as HookPayload;
+            // Gemini (agy) hooks come in a form of their own and want their answer in it.
+            const gemini = route === '/hook/gemini';
+            const p = gemini ? fromGeminiHook(JSON.parse(body) as Record<string, unknown>) : (JSON.parse(body) as HookPayload);
             if (p.hook_event_name === 'PreToolUse' && h.guard) {
               // The guard may need a moment (Cross-check looks at the folder's Git state).
               void Promise.resolve(h.guard(p, hubId))
@@ -144,6 +147,7 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
                   } catch (e) {
                     console.error('[hook] bad payload', e);
                   }
+                  if (gemini) return done(geminiDecision(g));
                   done(g ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: g.decision, permissionDecisionReason: g.reason, ...(g.updatedInput ? { updatedInput: g.updatedInput } : {}) } }) : '{}');
                 });
               return;

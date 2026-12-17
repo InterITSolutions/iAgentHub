@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { AgentKind, HubSession, Schedule } from '../shared/types';
 import { HOOK_PORT } from './hooks';
 import { clampGrace, nextDue } from './schedules';
+import { asAgent } from '../shared/agents';
 
 /**
  * Scheduled tasks a chat asks for (/schedules/...), approved by the user: they run at their time also after iAgentHub,
@@ -75,9 +76,9 @@ export function parsePlan(me: HubSession, body: string, now = new Date()): { ok:
   if (!task) return { ok: false, text: '"task" is empty: write what is to be done, so that it stands on its own.' };
   if (task.length > MAX_TASK) return { ok: false, text: `"task" is longer than ${MAX_TASK} characters. Put the long part in a file and name the file in the task.` };
   const name = String(raw.name ?? '').trim().slice(0, 80) || task.split('\n')[0].slice(0, 60);
-  const mine: AgentKind = me.agent ?? 'claude';
+  const mine: AgentKind = asAgent(me.agent);
   const resume = raw.resume === true;
-  const agent: AgentKind = resume ? mine : raw.agent === 'codex' ? 'codex' : raw.agent === 'claude' ? 'claude' : mine;
+  const agent: AgentKind = resume ? mine : asAgent(raw.agent, mine);
   let cwd = me.worktreePath || me.cwd;
   if (raw.cwd !== undefined && String(raw.cwd).trim()) {
     if (resume) return { ok: false, text: '"cwd" can not be set with "resume": the task goes on in this chat, in its folder.' };

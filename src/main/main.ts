@@ -30,6 +30,8 @@ import { UndoStore } from './undo';
 import { UsageTracker } from './usage';
 import { codexLogin, codexState, github, githubLogin, githubLogout, githubPublish, githubUseIdentity, installTool, refreshPath, remoteInfo, secretScan, setVisibility, tools } from './setup';
 import { CODEX_HOME, codexRolloutFiles, findCodexRollout, latestCodexLimits } from './codex';
+import { geminiBrainDir, geminiCommand, geminiConversationDir, geminiHooksState, geminiLogin, geminiState, geminiUsage, installGeminiHooks, uninstallGeminiHooks } from './gemini';
+import { HOOK_PORT } from './hooks';
 import { ConvList } from './convlist';
 import { browserState, installChrome, installNode, openExtensionPage, removePlaywright, setupPlaywright } from './browser';
 import { buildDaily, dailyText } from './daily';
@@ -44,7 +46,8 @@ import { ScheduleManager } from './schedules';
 import { branchInfo, mergeBranch, removeCopy } from './team';
 import { managerPrompt, TeamManager } from './teams';
 import { OpenChats, fromChatPrompt, openChatsPrompt } from './openchats';
-import { ChatManager, recentTurns, turnsText } from './chats';
+import { ChatManager, conversationFile, recentTurns, turnsText } from './chats';
+import { AGENT_LABEL, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
 import type { AccessMaintSnapshot, AgentKind, IMonitoringWatch, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
 import { defaultDataDir, defaultProjectsRoot } from './paths';
@@ -90,6 +93,20 @@ let crossChecks: CrossChecks | undefined;
 let convList: ConvList;
 /** Last known: Codex is installed, so a team may use it. */
 let codexInstalled = false;
+/** Last known: the Antigravity CLI (Gemini) is installed. */
+let geminiInstalled = false;
+
+/** iAgentHub's entry in agy's hooks.json, when agy is installed and the user did not turn hooks off. */
+function keepGeminiHooks() {
+  if (prefs.data.hooksDisabled || !geminiCommand()) return;
+  const st = geminiHooksState(HOOK_PORT);
+  if (st.installed || st.error) return;
+  try {
+    installGeminiHooks(HOOK_PORT);
+  } catch (e) {
+    console.error('[gemini] hooks install failed', e);
+  }
+}
 let locationFile = '';
 let selectedId: string | null = null;
 let hookServerError: string | undefined;
@@ -369,13 +386,13 @@ function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Pr
   for (const k of ['notifications', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
   if ('projectsRoot' in c && c.projectsRoot !== undefined && typeof c.projectsRoot !== 'string') delete c.projectsRoot;
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
-  if ('defaultAgent' in c) c.defaultAgent = c.defaultAgent === 'codex' ? 'codex' : 'claude';
+  if ('defaultAgent' in c) c.defaultAgent = asAgent(c.defaultAgent);
   if ('fontSize' in c) {
     const n = Math.round(Number(c.fontSize));
     if (Number.isFinite(n)) c.fontSize = Math.min(20, Math.max(10, n));
     else delete c.fontSize;
   }
-  if ('accessAgents' in c) c.accessAgents = Array.isArray(c.accessAgents) ? c.accessAgents.filter((x) => x === 'claude' || x === 'codex') : ['claude'];
+  if ('accessAgents' in c) c.accessAgents = Array.isArray(c.accessAgents) ? knownAgents(c.accessAgents) : ['claude'];
   if ('collapsedGroups' in c) c.collapsedGroups = Array.isArray(c.collapsedGroups) ? c.collapsedGroups.map(String).slice(0, 200) : [];
   return c as Partial<Prefs>;
 }
@@ -763,6 +780,7 @@ async function init() {
       }
     },
     codexInstalled: () => codexInstalled,
+    geminiInstalled: () => geminiInstalled,
     codexModelsFile: path.join(CODEX_HOME, 'models_cache.json'),
     usage: () => usage.state(),
     interrupt: (id) => manager.interrupt(id),
@@ -792,6 +810,7 @@ async function init() {
     interrupt: (id) => manager.interrupt(id),
     models: () => teams.models(),
     codexInstalled: () => codexInstalled,
+    geminiInstalled: () => geminiInstalled,
     ask: (a, openerId) => askOpenChat(a, openerId),
   });
   crossChecks = new CrossChecks({
@@ -805,6 +824,7 @@ async function init() {
       }
     },
     codexInstalled: () => codexInstalled,
+    geminiInstalled: () => geminiInstalled,
     name: displayName,
     notify: (title, body, id) => {
       if (!Notification.isSupported()) return;
@@ -836,6 +856,8 @@ async function init() {
   void codexState()
     .then((c) => (codexInstalled = c.installed))
     .catch(() => {});
+  geminiInstalled = !!geminiCommand();
+  keepGeminiHooks();
   usage.on('available', () => {
     if (prefs.data.notifications === false || !Notification.isSupported()) return;
     const n = new Notification({ title: 'Claude is available again', body: 'The usage limit has reset. You can continue.' });
@@ -859,7 +881,7 @@ async function init() {
     if (r.id) void telegram.askApproval(r, anyFocused());
     if (!win?.isFocused()) win?.flashFrame(true);
     if (Notification.isSupported()) {
-      const n = new Notification({ title: `${(r.agent ?? manager.list().find((x) => x.id === r.hubId)?.agent) === 'codex' ? 'Codex' : 'Claude'} asks to use a server`, body: `${r.instance} wants to use ${r.entryName}. Open iAgentHub to answer.` });
+      const n = new Notification({ title: `${AGENT_LABEL[asAgent(r.agent ?? manager.list().find((x) => x.id === r.hubId)?.agent)]} asks to use a server`, body: `${r.instance} wants to use ${r.entryName}. Open iAgentHub to answer.` });
       liveNotifications.add(n);
       n.on('click', () => {
         focusWindow();
@@ -927,7 +949,7 @@ async function init() {
       return teams.handle({ route: c.route, method: c.method, hubId: c.hubId, token: h('x-iagenthub-team'), to: h('x-to'), body: c.body });
     },
     onStatusLine: (body) => usage.report(body),
-    onChat: (c) => (chats ? chats.send(c.hubId, c.body) : { status: 503, text: 'iAgentHub is still starting.' }),
+    onChat: (c) => (chats ? chats.send(c.hubId, c.body, String(c.headers['x-to'] ?? '')) : { status: 503, text: 'iAgentHub is still starting.' }),
     onChats: (c) => {
       if (!openChats) return Promise.resolve({ status: 503, text: 'iAgentHub is still starting.' });
       const v = c.headers['x-iagenthub-chats'];
@@ -984,6 +1006,18 @@ async function init() {
   manager.on('status', (s: HubSession, prev: string) => onStatus(s, prev));
   manager.on('codexLimits', (l) => usage.reportCodex(l));
   // Codex plan limits, also from Codex used in the editor or another terminal.
+  // Gemini's plan limits, from agy usage, while a Gemini chat runs (and once at start).
+  let geminiUsageAt = 0;
+  const geminiLimits = () => {
+    const running = manager.list().some((s) => s.agent === 'gemini' && s.alive);
+    if (!geminiInstalled || (!running && geminiUsageAt)) return;
+    geminiUsageAt = Date.now();
+    void geminiUsage()
+      .then((u) => u && usage.reportGemini(u))
+      .catch(() => {});
+  };
+  setTimeout(geminiLimits, 30_000).unref();
+  setInterval(geminiLimits, 5 * 60_000).unref();
   const codexLimits = () => void latestCodexLimits().then((r) => r && usage.reportCodex(r.limits, r.at)).catch(() => {});
   codexLimits();
   setInterval(codexLimits, 90_000).unref();
@@ -1186,7 +1220,7 @@ function createWindow() {
 /** What a newly ticked server is for; Claude only unless the user chose otherwise. Each server then has its own choice. */
 function serverAgents(): AgentKind[] {
   const a = prefs.data.accessAgents;
-  return Array.isArray(a) ? a.filter((x): x is AgentKind => x === 'claude' || x === 'codex') : ['claude'];
+  return Array.isArray(a) ? knownAgents(a) : ['claude'];
 }
 
 /** Claude asking to use a server. Only instances this app started may ask. */
@@ -1194,7 +1228,7 @@ async function handleAccess(c: AccessCall): Promise<{ status: number; text: stri
   const s = manager.list().find((x) => x.id === c.hubId && x.managed && x.alive);
   const token = String(c.headers['x-iagenthub-token'] ?? '').trim();
   if (s && !access.usable(s.agent ?? 'claude'))
-    return { status: 403, text: `No server is allowed for ${s.agent === 'codex' ? 'Codex' : 'Claude Code'}. The user can allow one in iAgentHub → Settings → Server access.` };
+    return { status: 403, text: `No server is allowed for ${AGENT_NAME[asAgent(s.agent)]}. The user can allow one in iAgentHub → Settings → Server access.` };
   if (!s || !manager.tokenMatches(s.id, token)) return { status: 403, text: 'Only instances started in iAgentHub can use servers. Send the headers X-iAgentHub-Id with $env:IAGENTHUB_ID and X-iAgentHub-Token with $env:IAGENTHUB_TOKEN.' };
   const h = (k: string) => {
     const v = c.headers[k];
@@ -1293,7 +1327,7 @@ async function askMaintenance(s: HubSession, body: string): Promise<{ status: nu
             (noSnap.length ? `No snapshot (no VM of it found on a Proxmox host on the list): ${noSnap.join(', ')}\n` : '') +
             '\n'
           : `No snapshots: iAgentHub found none of these servers as a VM on a Proxmox host on the list.\n\n`) +
-        `At ${hm(start)} iAgentHub starts a scheduled ${agent === 'codex' ? 'Codex' : 'Claude'} chat for this, in ${s.worktreePath || s.cwd}. ` +
+        `At ${hm(start)} iAgentHub starts a scheduled ${AGENT_LABEL[asAgent(agent)]} chat for this, in ${s.worktreePath || s.cwd}. ` +
         `Only that chat, and only until ${hm(endAt)}, may change these servers without asking. Before and after, changes ask as always. ` +
         'You can take it back in Settings → Server access, and the task in Scheduled tasks.',
       ...(snaps.length ? { checkboxLabel: 'Make the snapshots (recommended)', checkboxChecked: true } : {}),
@@ -1390,7 +1424,7 @@ async function watchMonitoring() {
   }
   for (const p of found) {
     const agent = p.watch.agent;
-    const who = agent === 'codex' ? 'Codex' : 'Claude';
+    const who = AGENT_LABEL[asAgent(agent)];
     try {
       const id = manager.create({
         agent,
@@ -1488,7 +1522,7 @@ async function handleSchedules(c: AccessCall & { method: string }): Promise<{ st
   const r = parsePlan(me, c.body);
   if (!r.ok) return { status: 400, text: r.text };
   const p = r.plan;
-  const who = p.agent === 'codex' ? 'Codex' : 'Claude';
+  const who = AGENT_LABEL[asAgent(p.agent)];
   const ask = async (): Promise<boolean> => {
     // Tests of the app from source answer the window by a setting; a packed app always asks.
     const test = app.isPackaged ? undefined : process.env.IAGENTHUB_TEST_PLAN_ANSWER;
@@ -1734,7 +1768,40 @@ function registerIpc() {
   });
   const log = (l: string) => win?.webContents.send('hub:setupLog', l);
   ipcMain.handle('hub:tools', () => tools());
-  ipcMain.handle('hub:installTool', (_e, k: string) => installTool(String(k), log));
+  ipcMain.handle('hub:installTool', async (_e, k: string) => {
+    const r = await installTool(String(k), log);
+    if (k === 'gemini') {
+      geminiInstalled = !!geminiCommand();
+      keepGeminiHooks();
+    }
+    return r;
+  });
+  ipcMain.handle('hub:gemini', async () => {
+    const st = await geminiState();
+    geminiInstalled = st.installed;
+    if (st.installed) keepGeminiHooks();
+    return st;
+  });
+  ipcMain.handle('hub:geminiLogin', async () => {
+    // The Google account has several plans (for example a free starter quota and Google AI Pro): the user picks one.
+    const choosePlan = async (plans: string[]) => {
+      const o = {
+        type: 'question' as const,
+        title: 'Gemini plan',
+        message: 'Which plan of your Google account should Gemini use?',
+        detail: 'The Antigravity CLI asks this after the Google sign-in. You can sign in again later to change it.',
+        buttons: [...plans, 'Cancel'],
+        cancelId: plans.length,
+        defaultId: 0,
+        noLink: true,
+      };
+      const r = win ? await dialog.showMessageBox(win, o) : await dialog.showMessageBox(o);
+      return r.response < plans.length ? r.response + 1 : null;
+    };
+    const st = await geminiLogin(log, choosePlan);
+    keepGeminiHooks();
+    return st;
+  });
   const browserNow = () => browserState(!!prefs.data.claudeChrome);
   ipcMain.handle('hub:browser', () => browserNow());
   ipcMain.handle('hub:browserSetup', async (_e, part: string) => {
@@ -1789,11 +1856,18 @@ function registerIpc() {
     return s;
   };
   ipcMain.handle('hub:chats', () => chats.all());
-  ipcMain.handle('hub:chatJoin', (_e, id: string, agent: AgentKind, size: { cols: number; rows: number }) => chats.join(String(id), agent === 'codex' ? 'codex' : 'claude', size ?? { cols: 140, rows: 38 }));
-  ipcMain.handle('hub:chatSay', (_e, chatId: string, to: string, text: string) => chats.say(String(chatId), to === 'codex' || to === 'both' ? to : 'claude', String(text ?? '')));
+  ipcMain.handle('hub:chatJoin', async (_e, id: string, agent: AgentKind, size: { cols: number; rows: number }) => {
+    const a = asAgent(agent);
+    // Starting an agent that is not there only gives a terminal that says it is not found.
+    if (a === 'codex' && !(await codexState().catch(() => ({ installed: codexInstalled }))).installed) throw new Error('Codex is not installed yet. Install it in Settings → Claude, Codex and Gemini.');
+    if (a === 'gemini' && !geminiCommand()) throw new Error('Gemini (the Antigravity CLI) is not installed yet. Install it in Settings → Claude, Codex and Gemini.');
+    return chats.join(String(id), a, size ?? { cols: 140, rows: 38 });
+  });
+  ipcMain.handle('hub:chatSay', (_e, chatId: string, to: string, text: string) => chats.say(String(chatId), to === 'all' || to === 'both' ? 'all' : asAgent(to), String(text ?? '')));
   ipcMain.handle('hub:chatLeave', (_e, id: string) => chats.leave(String(id)));
   ipcMain.handle('hub:teamModels', async () => {
     codexInstalled = (await codexState().catch(() => ({ installed: codexInstalled }))).installed;
+    geminiInstalled = !!geminiCommand();
     return teams.models();
   });
   ipcMain.handle('hub:teams', () => teams.all());
@@ -1829,14 +1903,14 @@ function registerIpc() {
       manager
         .list()
         .filter((s) => !!s.transcriptPath)
-        .map((s) => ({ id: s.id, file: s.transcriptPath!, agent: s.agent === 'codex' ? ('codex' as const) : ('claude' as const) })),
+        .map((s) => ({ id: s.id, file: s.transcriptPath!, agent: asAgent(s.agent) })),
       String(q ?? '').slice(0, 200),
     ),
   );
   // Deletes a conversation for good, after the user confirmed it. An instance here that has it open is closed first.
   ipcMain.handle('hub:deleteConversation', async (_e, sid: string, who?: AgentKind) => {
     const id = String(sid ?? '');
-    const agent: AgentKind = who === 'codex' ? 'codex' : 'claude';
+    const agent: AgentKind = asAgent(who);
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('Invalid conversation id.');
     const mine = manager.list().filter((s) => s.managed && (s.agent ?? 'claude') === agent && s.claudeSessionId?.toLowerCase() === id.toLowerCase());
     for (const s of mine) {
@@ -1852,6 +1926,12 @@ function registerIpc() {
     };
     const parts = (): string[] => {
       const out: string[] = [];
+      if (agent === 'gemini') {
+        // Its whole folder in agy's brain folder.
+        const dir = geminiConversationDir(id);
+        if (dir && inside(dir, geminiBrainDir())) out.push(dir);
+        return out;
+      }
       if (agent === 'codex') {
         // The plain file and the packed one Codex made of it earlier: both are this conversation.
         for (const f of codexRolloutFiles(id)) if (inside(f, path.join(CODEX_HOME, 'sessions'))) out.push(f);
@@ -1886,13 +1966,13 @@ function registerIpc() {
   ipcMain.handle('hub:historyHide', (_e, sid: string, who: AgentKind | undefined, hidden: boolean) => {
     const id = String(sid ?? '');
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('Invalid conversation id.');
-    convList.setHidden(who === 'codex' ? 'codex' : 'claude', id, !!hidden);
+    convList.setHidden(asAgent(who), id, !!hidden);
   });
   ipcMain.handle('hub:usage', () => usage.state());
   ipcMain.handle('hub:google', (_e, refresh?: boolean) => (refresh ? google.refresh() : google.state()));
   ipcMain.handle('hub:microsoft', (_e, refresh?: boolean) => (refresh ? microsoft.refresh() : microsoft.state()));
   ipcMain.handle('hub:microsoftLogin', (_e, name: string) => microsoft.login(String(name), (l) => send('hub:setupLog', l)));
-  const agentArg = (a: unknown): AgentKind => (a === 'codex' ? 'codex' : 'claude');
+  const agentArg = (a: unknown): AgentKind => asAgent(a);
   ipcMain.handle('hub:googleConnect', (_e, id: string, secret: string, keys: GoogleKey[], agents: AgentKind[]) =>
     google.connect(id, secret, Array.isArray(keys) ? keys : [], (l) => send('hub:setupLog', l), Array.isArray(agents) ? agents.map(agentArg) : ['claude']),
   );
@@ -1914,7 +1994,7 @@ function registerIpc() {
   ipcMain.handle('hub:accessAddTimeGrant', async (_e, g: Parameters<AccessManager['addTimeGrant']>[0]) => {
     // The VMs to snapshot are found by iAgentHub here; nothing about them is taken from the window.
     const ids = Array.isArray(g?.entryIds) ? g.entryIds.map(String) : [];
-    const agent = g?.agent === 'codex' ? 'codex' : 'claude';
+    const agent = asAgent(g?.agent);
     const sn = await access.grantSnapshots(undefined, ids, agent);
     return access.addTimeGrant({
       entryIds: ids,
@@ -1974,7 +2054,7 @@ function registerIpc() {
   });
   ipcMain.handle('hub:devicesCreateAll', () => devices.createAllHere());
   ipcMain.handle('hub:devicesCloneFolder', (_e, peerId: string, remote: string) => devices.cloneHere(String(peerId), String(remote), (l) => send('hub:setupLog', l)));
-  ipcMain.handle('hub:takeOver', (_e, agent: AgentKind, id: string) => devices.takeOver(agent === 'codex' ? 'codex' : 'claude', String(id ?? '')));
+  ipcMain.handle('hub:takeOver', (_e, agent: AgentKind, id: string) => devices.takeOver(asAgent(agent), String(id ?? '')));
   ipcMain.handle('hub:openOn', (_e, id: string) => devices.openOn(String(id ?? '')) ?? null);
   ipcMain.handle('hub:create', (_e, o: CreateOptions) => {
     // Team instances start only from a team's plan.
@@ -1986,11 +2066,11 @@ function registerIpc() {
   ipcMain.handle('hub:newChatFrom', (_e, o: { fromId: string; agent: AgentKind; model?: string; name?: string; message?: string; context: boolean; cols: number; rows: number }) => {
     const from = manager.list().find((s) => s.id === String(o.fromId));
     if (!from) throw new Error('That chat is not on the list any more.');
-    const agent: AgentKind = o.agent === 'codex' ? 'codex' : 'claude';
+    const agent: AgentKind = asAgent(o.agent);
     let said = '';
     let file: string | undefined;
     if (o.context !== false && from.claudeSessionId) {
-      file = (from.agent ?? 'claude') === 'codex' ? findCodexRollout(from.claudeSessionId) : from.transcriptPath || findTranscript(from.claudeSessionId);
+      file = conversationFile(from);
       if (file) said = turnsText(recentTurns(file, from.agent ?? 'claude'), 12_000);
     }
     const label = displayName(from);
@@ -2119,11 +2199,17 @@ function registerIpc() {
   ipcMain.handle('hub:hooks', () => hooksState());
   ipcMain.handle('hub:hooksInstall', () => {
     installHooks();
+    if (geminiCommand()) installGeminiHooks(HOOK_PORT);
     prefs.set({ hooksDisabled: false });
     return hooksState();
   });
   ipcMain.handle('hub:hooksUninstall', () => {
     uninstallHooks();
+    try {
+      uninstallGeminiHooks();
+    } catch (e) {
+      console.error('[gemini] hooks removal failed', e);
+    }
     prefs.set({ hooksDisabled: true });
     return hooksState();
   });

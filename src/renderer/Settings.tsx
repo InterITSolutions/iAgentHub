@@ -23,7 +23,7 @@ export const SECTIONS: { id: Section; label: string; group: string }[] = [
   { id: 'terminal', label: 'Terminal and alerts', group: 'General' },
   { id: 'projects', label: 'Projects', group: 'General' },
   { id: 'status', label: 'Live status', group: 'General' },
-  { id: 'agents', label: 'Claude and Codex', group: 'Agents' },
+  { id: 'agents', label: 'Claude, Codex and Gemini', group: 'Agents' },
   { id: 'browser', label: 'Browser', group: 'Agents' },
   { id: 'prompts', label: 'Saved prompts', group: 'Agents' },
   { id: 'schedules', label: 'Scheduled tasks', group: 'Agents' },

@@ -3,6 +3,7 @@ import { dayStart, localDay, moveDay } from '../shared/activityDate';
 import type { StatsProgress, StatsRow, TokenCounts } from '../shared/types';
 import { errorText, hub } from './api';
 import { folderName } from './util';
+import { AGENT_LABEL } from '../shared/agents';
 import './stats.css';
 
 const columns = [
@@ -15,7 +16,7 @@ const numberFormat = new Intl.NumberFormat('en-GB');
 const compactFormat = new Intl.NumberFormat('en-GB', { notation: 'compact' });
 const displayDay = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
 const displayWeekday = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
-const agentName = { claude: 'Claude', codex: 'Codex' };
+const agentName = AGENT_LABEL;
 
 function sum(tokens: TokenCounts) {
   return tokens.input + tokens.cacheRead + tokens.cacheWrite + tokens.output;

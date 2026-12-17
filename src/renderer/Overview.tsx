@@ -7,6 +7,7 @@ import { useCrossChecks } from './CrossCheck';
 import { TerminalPane } from './TerminalPane';
 import { displayName, firstLine } from './util';
 import './overview.css';
+import { AGENT_LABEL, asAgent } from '../shared/agents';
 
 const TAU = Math.PI * 2;
 const HOLO = '#5fe1ff';
@@ -16,8 +17,8 @@ const COLORS: Record<SessionStatus, string> = {
 };
 /** Each group on the map has a colour of its own, so the map reads at a glance. */
 const HUES = ['#5fe1ff', '#b68cff', '#ff7ad9', '#ffb357', '#7dffa8', '#6aa8ff', '#ff8a6a', '#4ff0d0'];
-/** Claude and Codex wear their own colour round each agent. */
-const AGENT_HUE: Record<string, string> = { claude: '#ff9e6b', codex: '#a48bff' };
+/** Claude, Codex and Gemini wear their own colour round each agent. */
+const AGENT_HUE: Record<string, string> = { claude: '#ff9e6b', codex: '#a48bff', gemini: '#4f9dff' };
 const fade = (color: string, alpha: number) => `${color}${Math.round(255 * Math.max(0, Math.min(1, alpha))).toString(16).padStart(2, '0')}`;
 const ease = (t: number) => 1 - (1 - Math.min(1, Math.max(0, t))) ** 3;
 const font = (size: number, bold = false) => `${bold ? '600 ' : ''}${size}px ${FONT}`;
@@ -1541,7 +1542,7 @@ function Hud({ now, sessions, onSelect }: { now: number; sessions: HubSession[];
                   {a ? displayName(a) : 'A chat'}
                 </button>
                 <span className={c.status === 'failed' ? 'bad' : 'dim'}>
-                  {c.status === 'failed' ? `Problems found before ${c.what}; being fixed` : `${c.reviewerAgent === 'codex' ? 'Codex' : 'Claude'} checks it before ${c.what}`}
+                  {c.status === 'failed' ? `Problems found before ${c.what}; being fixed` : `${AGENT_LABEL[asAgent(c.reviewerAgent)]} checks it before ${c.what}`}
                 </span>
                 <span className="hud-actions">
                   <button type="button" onClick={() => void hub.crossCheckAnyway(c.author)}>
@@ -1984,7 +1985,7 @@ export function OverviewModal({ sessions, teams, intro, onSelect, onClose, wall 
         )}
         {hovered && peek !== hovered.id && (
           <div className="overview-tip" ref={tooltip} role="tooltip">
-            <b>{displayName(hovered)}</b> · {hovered.agent === 'codex' ? 'Codex' : 'Claude'}
+            <b>{displayName(hovered)}</b> · {AGENT_LABEL[asAgent(hovered.agent)]}
             <br />
             {model.locations.get(hovered.id)}
             <br />

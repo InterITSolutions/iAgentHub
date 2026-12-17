@@ -1,5 +1,6 @@
 import type { AgentKind, CreateOptions, HubSession, TeamModel } from '../shared/types';
 import { HOOK_PORT } from './hooks';
+import { AGENT_LABEL, asAgent } from '../shared/agents';
 
 /** Chats one instance may have open at a time. */
 export const MAX_OPENED = 8;
@@ -16,11 +17,11 @@ export function openChatsPrompt(): string {
     : '-H "X-iAgentHub-Id: $IAGENTHUB_ID" -H "X-iAgentHub-Chats: $IAGENTHUB_CHATS_TOKEN"';
   const u = `http://127.0.0.1:${HOOK_PORT}/chats`;
   return (
-    ' iAgentHub can also open a new chat with another agent (Claude or Codex) and give it a task, when the user asks you to, ' +
+    ' iAgentHub can also open a new chat with another agent (Claude, Codex or Gemini) and give it a task, when the user asks you to, ' +
     'for example "open a Codex chat that writes the tests". Do not open one unless the user asked for it. ' +
     `Write the request as JSON to a file, then ${c} -X POST ${u}/new ${h} --data-binary "@<file>". ` +
     'Format: {"agent":"codex","model":"","name":"Tests","task":"the whole task, as you would write it to a colleague","separate":false}. ' +
-    `"agent" is claude or codex; an empty "model" is that agent's default (the others: ${c} ${u}/models ${h}). ` +
+    `"agent" is claude, codex or gemini; an empty "model" is that agent's default (the others: ${c} ${u}/models ${h}). ` +
     '"separate": true gives it its own Git worktree and branch, for when you both change code; you merge its branch afterwards. ' +
     'Without it, it works in your folder at the same time as you, so give it files you do not change. ' +
     'The user is asked to allow it; the answer tells you whether it was opened. ' +
@@ -77,6 +78,8 @@ export type OpenChatsDeps = {
   interrupt: (id: string) => boolean;
   models: () => TeamModel[];
   codexInstalled: () => boolean;
+  /** The Antigravity CLI (Gemini) is installed. */
+  geminiInstalled?: () => boolean;
   /** Asks the user whether to open it: 'yes', 'yes and do not ask again for a while', or 'no'. */
   ask: (a: Ask, openerId: string) => Promise<'yes' | 'always' | 'no'>;
 };
@@ -170,9 +173,10 @@ export class OpenChats {
     }
     const name = String(raw.name ?? '').trim();
     if (!NAME_RE.test(name)) return { status: 400, text: '"name" must be 1 to 40 letters, numbers, spaces, . _ -.' };
-    const agent: AgentKind | '' = raw.agent === 'codex' ? 'codex' : raw.agent === 'claude' || raw.agent === undefined ? 'claude' : '';
-    if (!agent) return { status: 400, text: '"agent" must be claude or codex.' };
+    const agent: AgentKind | '' = raw.agent === undefined ? 'claude' : asAgent(raw.agent, '' as AgentKind);
+    if (!agent) return { status: 400, text: '"agent" must be claude, codex or gemini.' };
     if (agent === 'codex' && !this.d.codexInstalled()) return { status: 400, text: 'Codex is not installed on this computer. Use claude, or tell the user.' };
+    if (agent === 'gemini' && !(this.d.geminiInstalled?.() ?? false)) return { status: 400, text: 'Gemini (the Antigravity CLI) is not installed on this computer. Use claude, or tell the user.' };
     const model = String(raw.model ?? '').trim();
     if (model && !this.d.models().some((m) => m.agent === agent && m.model === model))
       return { status: 400, text: `Model "${model}" is not on the list for ${agent}. Leave it empty for the default, or see /chats/models.` };
@@ -187,7 +191,7 @@ export class OpenChats {
     const opener = labelOf(me);
     const until = this.allowed.get(c.hubId) ?? 0;
     if (until < Date.now()) {
-      const model0 = model ? this.d.models().find((m) => m.agent === agent && m.model === model)?.label ?? model : `${agent === 'codex' ? 'Codex' : 'Claude'} (its default model)`;
+      const model0 = model ? this.d.models().find((m) => m.agent === agent && m.model === model)?.label ?? model : `${AGENT_LABEL[agent]} (its default model)`;
       const answer = await this.d.ask({ opener, name, agent: model0, folder: separate ? `its own Git branch, from ${cwd}` : cwd, task }, c.hubId);
       if (answer === 'no') return { status: 403, text: 'The user did not allow it, so no chat was opened. Do not ask again unless the user asks you to.' };
       if (answer === 'always') this.allowed.set(c.hubId, Date.now() + ALLOW_MS);

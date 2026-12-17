@@ -108,8 +108,8 @@ export class Autopilot {
     if (!s.managed || !/rate.?limit|usage.?limit|limit reached|hit your .*limit/i.test(s.waitingReason ?? '')) return;
     const u = this.usage();
     const now = Date.now();
-    const full = (s.agent === 'codex' ? [u.codex?.fiveHour, u.codex?.week] : [u.fiveHour, u.week]).filter((w) => w && w.used >= 100 && w.resetsAt > now).map((w) => w!.resetsAt);
-    const until = [s.agent === 'codex' ? undefined : limitReset(s.transcriptPath), full.length ? Math.max(...full) : undefined].find((t) => t && t > now);
+    const full = (s.agent === 'codex' ? [u.codex?.fiveHour, u.codex?.week] : s.agent === 'gemini' ? [u.gemini?.fiveHour, u.gemini?.week] : [u.fiveHour, u.week]).filter((w) => w && w.used >= 100 && w.resetsAt > now).map((w) => w!.resetsAt);
+    const until = [s.agent === 'codex' || s.agent === 'gemini' ? undefined : limitReset(s.transcriptPath), full.length ? Math.max(...full) : undefined].find((t) => t && t > now);
     this.m.patch(s.id, { limit: { at: now, until } });
   }
 

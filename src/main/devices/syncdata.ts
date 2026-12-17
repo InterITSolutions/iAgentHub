@@ -15,7 +15,8 @@ import { CLAUDE_DIR, PROJECTS_DIR } from '../paths';
  * to this computer's folder; the ids of lines do not depend on it.
  */
 
-export type ConvKind = 'claude' | 'codex';
+/** Gemini conversations are not copied between computers (agy keeps part of them in a database of its own); its chats are. */
+export type ConvKind = 'claude' | 'codex' | 'gemini';
 
 export interface ConvInfo {
   kind: ConvKind;

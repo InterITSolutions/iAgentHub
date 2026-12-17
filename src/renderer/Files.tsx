@@ -5,6 +5,7 @@ import { MediaStrip, mediaKind, mediaUrl } from './Media';
 import { errorText, hub, isMac } from './api';
 import { ConfirmButton } from './ui';
 import { timeAgo } from './util';
+import { AGENT_LABEL, asAgent } from '../shared/agents';
 
 const SEP = hub.platform === 'win32' ? '\\' : '/';
 
@@ -147,7 +148,7 @@ export function FilesPanel({ s, folder, openPath, onOpen, onClose }: { s: HubSes
       void loadMedia();
     }
   }, [changedKey, load, loadMedia]);
-  const agent = s.agent === 'codex' ? 'Codex' : 'Claude';
+  const agent = AGENT_LABEL[asAgent(s.agent)];
 
   const changed = s.changedFiles ?? [];
   const root = git?.root ?? folder;

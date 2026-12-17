@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentKind } from '../shared/types';
+import { asAgent } from '../shared/agents';
 
-/** "claude:<id>" or "codex:<id>". */
-export const convKey = (agent: AgentKind | undefined, id: string) => `${agent === 'codex' ? 'codex' : 'claude'}:${String(id).toLowerCase()}`;
+/** "claude:<id>", "codex:<id>" or "gemini:<id>". */
+export const convKey = (agent: AgentKind | undefined, id: string) => `${asAgent(agent)}:${String(id).toLowerCase()}`;
 
 type Saved = {
   /** Removed from Past conversations: key → when. Continued after that, it shows again. */

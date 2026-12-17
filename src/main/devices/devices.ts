@@ -821,7 +821,7 @@ export class DeviceManager extends EventEmitter {
         return this.manifest(a.mem === MEM_VERSION);
       case 'lines': {
         if (!groupOn(o, 'conversations')) throw new Error('Conversations are not shared from this computer.');
-        const kind: ConvKind = a.kind === 'codex' ? 'codex' : 'claude';
+        const kind: ConvKind = a.kind === 'codex' ? 'codex' : a.kind === 'gemini' ? 'gemini' : 'claude';
         const id = String(a.id ?? '').toLowerCase();
         if (!UUID_RE.test(id)) throw new Error('Bad id.');
         const file = this.index.fileOf(kind, id);
@@ -838,7 +838,7 @@ export class DeviceManager extends EventEmitter {
         return out;
       }
       case 'takeover': {
-        const kind: ConvKind = a.kind === 'codex' ? 'codex' : 'claude';
+        const kind: ConvKind = a.kind === 'codex' ? 'codex' : a.kind === 'gemini' ? 'gemini' : 'claude';
         const id = String(a.id ?? '').toLowerCase();
         const ok = await this.host.closeConversation(kind, id);
         this.sendPresence(true);
@@ -1485,7 +1485,7 @@ export class DeviceManager extends EventEmitter {
   openOn(id: string): string | undefined {
     if (!id) return undefined;
     const k = id.toLowerCase();
-    for (const [peerId, l] of this.live) if (!l.ch.isClosed && (l.open.has(`claude:${k}`) || l.open.has(`codex:${k}`))) return this.peer(peerId)?.name ?? 'another computer';
+    for (const [peerId, l] of this.live) if (!l.ch.isClosed && (l.open.has(`claude:${k}`) || l.open.has(`codex:${k}`) || l.open.has(`gemini:${k}`))) return this.peer(peerId)?.name ?? 'another computer';
     return undefined;
   }
 

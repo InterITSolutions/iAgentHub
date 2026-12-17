@@ -2,6 +2,7 @@
 :root {
   --claude: #e88a6f;
   --codex: #b39cf0;
+  --gemini: #6aa9ff;
 }
 
 .agent-badge {
@@ -12,6 +13,7 @@
 .agent-badge.compact { min-width: 22px; padding: 0 4px; height: 16px; font-size: 10px; }
 .agent-badge.ag-claude { color: var(--claude); background: rgba(232, 138, 111, 0.12); border-color: rgba(232, 138, 111, 0.28); }
 .agent-badge.ag-codex { color: var(--codex); background: rgba(179, 156, 240, 0.12); border-color: rgba(179, 156, 240, 0.3); }
+.agent-badge.ag-gemini { color: var(--gemini); background: rgba(106, 169, 255, 0.12); border-color: rgba(106, 169, 255, 0.3); }
 .row-top { align-items: center; }
 .row-top .agent-badge { align-self: center; }
 
@@ -23,6 +25,7 @@
 .ag-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .ag-dot.ag-claude { background: var(--claude); }
 .ag-dot.ag-codex { background: var(--codex); }
+.ag-dot.ag-gemini { background: var(--gemini); }
 .agent-field { display: flex; flex-direction: row; align-items: center; gap: 14px; flex-wrap: wrap; }
 .agent-field > span:first-child { font-size: 12px; color: var(--text-2); min-width: 44px; }
 .warn-inline { font-size: 12px; color: var(--waiting); }
@@ -78,6 +81,9 @@
 .us-codex { color: var(--codex); margin-left: -4px; }
 .us-codex.high { color: var(--waiting); }
 .us-codex.full { color: var(--error); }
+.us-gemini { color: var(--gemini); margin-left: -4px; }
+.us-gemini.high { color: var(--waiting); }
+.us-gemini.full { color: var(--error); }
 .us-title-2 { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--ink-4); }
 
 /* ---------- settings: Telegram, prompts, schedules, updates ---------- */

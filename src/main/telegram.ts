@@ -6,6 +6,7 @@ import { safeStorage } from 'electron';
 import { asPaste } from '../shared/paste';
 import { visible } from '../shared/visible';
 import type { AccessChoice, AccessRequest, HubSession, TelegramState } from '../shared/types';
+import { AGENT_LABEL, asAgent } from '../shared/agents';
 
 type Kind = 'waiting' | 'done' | 'error' | 'scheduled';
 
@@ -289,7 +290,7 @@ export class TelegramManager extends EventEmitter {
     if (asked && kind !== 'scheduled' && st.linked && Date.now() - asked.at < 6 * 3600_000) {
       this.awaiting.delete(s.id);
       const folder = path.basename(s.worktreePath || s.cwd || '');
-      const agent = s.agent === 'codex' ? 'Codex' : 'Claude';
+      const agent = AGENT_LABEL[asAgent(s.agent)];
       const hint = kind === 'waiting' ? '\n\nReply to this message to answer.' : '';
       const text = body.length > 3500 ? body.slice(0, 3499) + '…' : body;
       void this.send(`${title}\n${text}\n\n${agent} · ${folder}${hint}`, s.id, asked.messageId);
@@ -302,7 +303,7 @@ export class TelegramManager extends EventEmitter {
     const now = Date.now();
     if (now - (this.recent.get(key) ?? 0) < 15_000) return;
     this.recent.set(key, now);
-    const agent = s.agent === 'codex' ? 'Codex' : 'Claude';
+    const agent = AGENT_LABEL[asAgent(s.agent)];
     const folder = path.basename(s.worktreePath || s.cwd || '');
     const hint = kind === 'waiting' && st.allowReplies ? '\n\nReply to this message to answer. A single key such as 1, 2 or y is pressed as it is.' : '';
     void this.send(`${title}\n${body.length > 1500 ? body.slice(0, 1499) + '…' : body}\n\n${agent} · ${folder}${hint}`, s.id);
@@ -321,7 +322,7 @@ export class TelegramManager extends EventEmitter {
     const cmd = visible(r.detail);
     // One line each: a title the agent made up can not look like another line of this message.
     const line = (s: string, max: number) => visible(String(s)).replace(/\s+/g, ' ').trim().slice(0, max);
-    const head = `Server: ${line(r.entryName, 80)} (${line(r.host, 120)})\n${r.kind === 'ssh' ? 'Runs a command' : r.kind === 'ps' ? 'Runs a PowerShell command' : 'Calls the web API'}. Asked by: ${line(r.instance, 60)} (${r.agent === 'codex' ? 'Codex' : 'Claude'})${r.unlisted ? `\nNot on your list: allowing it also adds it to the list for ${r.agent === 'codex' ? 'Codex' : 'Claude'}.` : ''}${r.notReadOnly ? `\nThis server reads without asking, but this is not only reading: ${line(r.notReadOnly, 160)}.` : ''}`;
+    const head = `Server: ${line(r.entryName, 80)} (${line(r.host, 120)})\n${r.kind === 'ssh' ? 'Runs a command' : r.kind === 'ps' ? 'Runs a PowerShell command' : 'Calls the web API'}. Asked by: ${line(r.instance, 60)} (${AGENT_LABEL[asAgent(r.agent)]})${r.unlisted ? `\nNot on your list: allowing it also adds it to the list for ${AGENT_LABEL[asAgent(r.agent)]}.` : ''}${r.notReadOnly ? `\nThis server reads without asking, but this is not only reading: ${line(r.notReadOnly, 160)}.` : ''}`;
     if (head.length + cmd.length > MAX_APPROVAL) return this.send(`${head}\n\nThe command is too long to show here whole (${cmd.length} characters). Answer it in iAgentHub.`);
     const start = `${head}\n\n`;
     const entities = [{ type: 'pre', offset: start.length, length: cmd.length }];
@@ -470,7 +471,7 @@ export class TelegramManager extends EventEmitter {
     if (!target) return this.send('Which instance? Reply to a notification, or use /send <number> <text> (numbers from /list).');
     const s = this.h.list().find((x) => x.id === target);
     if (!s || !s.alive) return this.send('That instance is not running any more.');
-    if (this.h.atShell(s.id)) return this.send(`${s.agent === 'codex' ? 'Codex' : 'Claude'} is not running in ${this.h.name(s)} any more, so nothing was sent: it would run as a command there. Start it again in iAgentHub with Continue.`);
+    if (this.h.atShell(s.id)) return this.send(`${AGENT_LABEL[asAgent(s.agent)]} is not running in ${this.h.name(s)} any more, so nothing was sent: it would run as a command there. Start it again in iAgentHub with Continue.`);
     if (this.data.lastTarget !== s.id) {
       this.data.lastTarget = s.id;
       this.save();
@@ -496,6 +497,6 @@ export class TelegramManager extends EventEmitter {
     const alive = this.h.list().filter((s) => s.managed && s.alive);
     this.listed = alive.map((s) => s.id);
     if (!alive.length) return this.send('No instance is running.');
-    await this.send(alive.map((s, i) => `${i + 1}. ${this.h.name(s)} (${s.agent === 'codex' ? 'Codex' : 'Claude'}) · ${statusWord(s)}`).join('\n') + '\n\n/send <number> <text> (or /<number> <text>) types into one of them. A plain message goes to the one you last wrote to.');
+    await this.send(alive.map((s, i) => `${i + 1}. ${this.h.name(s)} (${AGENT_LABEL[asAgent(s.agent)]}) · ${statusWord(s)}`).join('\n') + '\n\n/send <number> <text> (or /<number> <text>) types into one of them. A plain message goes to the one you last wrote to.');
   }
 }

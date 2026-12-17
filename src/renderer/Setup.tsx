@@ -239,10 +239,11 @@ export function SetupPanel({
           <div className="tool-row">
             <span className="tool-dot" />
             <div className="tool-text">
-              <div className="set-title">OpenAI Codex</div>
+              <div className="set-title">OpenAI Codex and Google Gemini</div>
               <div className="set-desc">
-                Run Codex in an instance instead of Claude, with your ChatGPT
-                account. Install and sign in from the app.
+                Run Codex (with your ChatGPT account) or Gemini (with your Google
+                account) in an instance instead of Claude. Install and sign in
+                from the app.
               </div>
             </div>
             <button

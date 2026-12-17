@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt, SharedChat, Team } from '../shared/types';
+import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
 import { TeamBar, TeamPlanModal } from './TeamPlan';
 import { SharedChatBar } from './SharedChat';
+import { SubAgentsPanel, SubAgentStrip } from './SubAgents';
 import { CrossCheckBar, useCrossChecks } from './CrossCheck';
 import { asPaste } from '../shared/paste';
 import { errorText, hub, isMac } from './api';
@@ -157,7 +159,14 @@ function SessionRow({
     ) : (
       row
     );
-  let out = withPlus;
+  let out = s.subagents?.length ? (
+    <div className="row-with-subs">
+      {withPlus}
+      <SubAgentStrip s={s} selected={selected} onOpen={onClick} />
+    </div>
+  ) : (
+    withPlus
+  );
   for (let i = 0; i < (nest?.nested ? Math.max(1, nest.depth) : 0); i++) out = <div className="nest">{out}</div>;
   return out;
 }
@@ -412,7 +421,7 @@ function ContextMeter({ s }: { s: HubSession }) {
   const pct = Math.min(100, Math.round((u.context / end) * 100));
   const level = pct >= 85 ? 'high' : pct >= 60 ? 'mid' : 'low';
   const n = (x: number) => x.toLocaleString('en-GB');
-  const agent = s.agent === 'codex' ? 'Codex' : 'Claude';
+  const agent = AGENT_LABEL[asAgent(s.agent)];
   return (
     <span
       className={`ctx ${level}`}
@@ -450,8 +459,8 @@ function SessionHeader({
 }: {
   /** Moves this chat (or the side-by-side view with it) to a window of its own, e.g. on another screen. */
   onNewWindow?: () => void;
-  /** Brings the other agent (Claude or Codex) into this conversation. */
-  onOtherAgent?: () => void;
+  /** Brings another agent (Claude, Codex or Gemini) into this conversation. */
+  onOtherAgent?: (agent: AgentKind) => void;
   others: HubSession[];
   access?: { count: number; until: number };
   onAccess: () => void;
@@ -525,11 +534,12 @@ function SessionHeader({
               {s.limit.until && s.autoContinue && ', continues by itself'}
             </span>
           )}
-          {onOtherAgent && (
-            <button className="btn small ghost" onClick={onOtherAgent} title="Both keep their own conversation; iAgentHub tells each what the other said">
-              {s.agent === 'codex' ? 'Talk with Claude too' : 'Talk with Codex too'}
-            </button>
-          )}
+          {onOtherAgent &&
+            AGENT_KINDS.filter((a) => a !== asAgent(s.agent)).map((a) => (
+              <button key={a} className="btn small ghost" onClick={() => onOtherAgent(a)} title={`Talk with ${AGENT_LABEL[a]} too: each keeps its own conversation; iAgentHub tells each what the other said`}>
+                + {AGENT_LABEL[a]}
+              </button>
+            ))}
           {s.managed && s.alive && s.status === 'idle' && ctxPct >= 0.75 && (
             <button
               className="btn small ghost"
@@ -647,6 +657,7 @@ function SessionHeader({
           </div>
         )}
       </dl>
+      <SubAgentsPanel s={s} />
     </div>
   );
 }
@@ -1642,9 +1653,9 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
               }
               onOtherAgent={
                 selected.managed && !selected.team && !selected.syncedFrom && !chats.some((c) => c.members.includes(selected.id))
-                  ? () =>
+                  ? (agent: AgentKind) =>
                       void hub
-                        .chatJoin(selected.id, selected.agent === 'codex' ? 'claude' : 'codex', sizeRef.current)
+                        .chatJoin(selected.id, agent, sizeRef.current)
                         .then((id) => {
                           addView([selected.id, id]);
                           setSelectedId(id);
@@ -1665,6 +1676,12 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                   onSideBySide={(ids) => addView(ids)}
                   onSelect={(id) => setSelectedId(id)}
                   onError={setToast}
+                  onJoin={(agent) =>
+                    void hub
+                      .chatJoin(selected.id, agent, sizeRef.current)
+                      .then((id) => addView([...c.members, id]))
+                      .catch((e) => setToast(errorText(e)))
+                  }
                 />
               ) : null;
             })()}
@@ -1794,7 +1811,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
             {!selected && <EmptyState onNew={() => openNew()} onHistory={() => setModal('history')} />}
           </div>
           {selected && openPath && mediaKind(openPath) && (
-            <MediaPane key={selected.id + openPath} path={openPath} agent={selected.agent === 'codex' ? 'Codex' : 'Claude'} onAsk={askClaude} onClose={closeFile} />
+            <MediaPane key={selected.id + openPath} path={openPath} agent={AGENT_LABEL[asAgent(selected.agent)]} onAsk={askClaude} onClose={closeFile} />
           )}
           {selected && openPath && !mediaKind(openPath) && (
             <EditorPane key={selected.id + openPath} sessionId={selected.id} path={openPath} fontSize={fontSize} onAsk={askClaude} onClose={closeFile} />

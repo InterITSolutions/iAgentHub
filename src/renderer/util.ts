@@ -1,4 +1,5 @@
 import type { HubSession, SessionStatus } from '../shared/types';
+import { AGENT_LABEL, asAgent } from '../shared/agents';
 
 export function folderName(p: string): string {
   const parts = p.split(/[\\/]/).filter(Boolean);
@@ -55,7 +56,7 @@ export function statusLabelOf(s: SessionStatus): string {
 
 export function statusLabel(s: HubSession): string {
   if (!s.alive && s.openOn) return `Open on ${s.openOn}`;
-  if (s.status === 'ended' && s.managed && s.alive) return `${s.agent === 'codex' ? 'Codex' : 'Claude'} exited`;
+  if (s.status === 'ended' && s.managed && s.alive) return `${AGENT_LABEL[asAgent(s.agent)]} exited`;
   return LABELS[s.status];
 }
 
@@ -74,7 +75,7 @@ export function statusLine(s: HubSession): string {
       return s.waitingReason || 'Stopped because of an error';
     case 'ended':
       if (!s.alive && s.openOn) return `Open on ${s.openOn} right now. Take over to continue it here.`;
-      return s.managed && s.alive ? `${s.agent === 'codex' ? 'Codex' : 'Claude'} exited, the terminal is still open` : 'Closed';
+      return s.managed && s.alive ? `${AGENT_LABEL[asAgent(s.agent)]} exited, the terminal is still open` : 'Closed';
   }
 }
 

@@ -1,0 +1,67 @@
+/* ---------- sub-agents: helpers inside a chat, not chats of their own ---------- */
+:root {
+  --sa: #9aa6c4;
+  --sa-line: rgba(154, 166, 196, 0.28);
+}
+
+/* In the list: under the chat's row, set in, on a dotted thread instead of a card. */
+.sa-strip {
+  margin: -2px 0 4px 22px; padding: 2px 0 2px 10px;
+  border-left: 1px dotted var(--sa-line);
+  display: flex; flex-direction: column; gap: 1px;
+  cursor: pointer;
+}
+.sa-line {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+  font-size: 11.5px; line-height: 18px; color: var(--text-3);
+}
+.sa-line.running { color: var(--sa); }
+.sa-line.more { padding-left: 16px; }
+.sa-line.folded { color: var(--text-3); }
+.sa-strip:hover .sa-line { color: var(--text-2); }
+.sa-task { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.sa-time { flex: none; font-variant-numeric: tabular-nums; color: var(--text-3); font-size: 11px; }
+.sa-kind {
+  flex: none; font-size: 10.5px; line-height: 15px; padding: 0 5px; border-radius: 3px;
+  border: 1px solid var(--sa-line); color: var(--sa); max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sa-check { flex: none; width: 10px; text-align: center; font-size: 10px; color: var(--idle); }
+.sa-item.stopped .sa-check { color: var(--text-3); font-size: 8px; }
+.sa-spin {
+  flex: none; width: 9px; height: 9px; border-radius: 50%;
+  border: 1.5px solid rgba(86, 194, 230, 0.25); border-top-color: var(--working);
+  animation: sa-spin 0.9s linear infinite;
+}
+@keyframes sa-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .sa-spin { animation: none; border-color: var(--working); }
+}
+
+/* Above the terminal: folds open while one runs. */
+.sa-panel { margin-top: 10px; border-top: 1px dotted var(--sa-line); padding-top: 6px; font-size: 12.5px; }
+.sa-head {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 2px 0;
+  background: none; border: 0; color: var(--text-2); cursor: pointer; text-align: left; font: inherit;
+}
+.sa-head:hover { color: var(--text); }
+.sa-mark {
+  width: 8px; height: 8px; transform: rotate(45deg); border: 1.5px solid var(--sa); border-radius: 1px; flex: none;
+}
+.sa-count { color: var(--text-3); font-size: 12px; }
+.sa-run-n { color: var(--working); }
+.sa-caret { margin-left: auto; color: var(--text-3); font-size: 11px; }
+.sa-list { list-style: none; margin: 4px 0 0; padding: 0 0 0 16px; display: grid; gap: 2px; max-height: 260px; overflow: auto; }
+.sa-item-top {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; padding: 3px 6px; border-radius: var(--radius-s);
+  background: none; border: 0; color: var(--text-2); cursor: pointer; text-align: left; font: inherit; font-size: 12px;
+}
+.sa-item-top:hover { background: var(--ink-3); }
+.sa-item.running .sa-item-top { color: var(--text); }
+.sa-bg { flex: none; font-size: 10.5px; color: var(--text-3); }
+.sa-now { padding: 0 6px 2px 30px; font-size: 11.5px; color: var(--working); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sa-detail { margin: 2px 0 6px 30px; padding: 6px 10px; border-left: 2px solid var(--sa-line); }
+.sa-detail-h { font-size: 11px; color: var(--text-3); margin: 4px 0 2px; }
+.sa-detail pre {
+  margin: 0; white-space: pre-wrap; word-break: break-word; font: inherit; font-size: 12px; color: var(--text-2);
+  max-height: 160px; overflow: auto;
+}

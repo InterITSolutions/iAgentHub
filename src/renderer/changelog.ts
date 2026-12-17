@@ -1,6 +1,24 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.41',
+    date: '17 Dec 2026',
+    items: [
+      "Google Gemini as a third agent, next to Claude Code and Codex: it runs in Google's Antigravity CLI (agy), Gemini 4 Neon included. Install it and sign in with your Google account in Settings → Claude, Codex and Gemini (or Programs). Pick it for any new chat, in Compare, as a team's manager or worker, for a chat a chat opens and for a task at a set time",
+      "Gemini reports through hooks of its own, like Claude: status, what it does, files it changes (with undo), when it waits for you, and the same safety rules for Server access, iMonitoring, email and Cross-check. Its chats continue their conversation when they open again, also after iAgentHub restarts",
+      "Shared chats for up to three agents: add Claude, Codex or Gemini to a shared chat, write to one of them or to all, and each can write to the others itself",
+      "Gemini in Past conversations and search, in the plan usage at the top (5-hour and weekly limits, while a Gemini chat runs), on the Overview in a colour of its own, and in the daily summary",
+      "Sub-agents: the helpers Claude runs inside a chat (and Gemini's helper conversations) show under that chat in the list, set apart from chats: what each was asked, for how long and what it does now. When they finish they fold into one line, for example \"3 sub-agents done\"; above the chat's terminal you see what each was asked and what it answered",
+    ],
+  },
+  {
+    version: '1.6.40',
+    date: '16 Dec 2026',
+    items: [
+      "Cross-check: the checking chat runs a Git command by itself only when it has no quotes or shell characters and every option is on a short list of options that only change what is shown. A quoted, shortened or combined option (for example one that writes the output to a file) now asks you first",
+    ],
+  },
+  {
     version: '1.6.39',
     date: '16 Dec 2026',
     items: [

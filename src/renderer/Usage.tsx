@@ -82,8 +82,10 @@ export function UsageMeter() {
   const five = u?.fiveHour;
   const week = u?.week;
   const cx = u?.codex;
+  const gm = u?.gemini;
   const hasClaude = !!(five || week);
   const hasCodex = !!(cx?.fiveHour || cx?.week);
+  const hasGemini = !!(gm?.fiveHour || gm?.week);
   const full = [five, week].filter((w): w is UsageWindow => !!w && w.used >= 100).sort((a, b) => b.resetsAt - a.resetsAt)[0];
   const cxFull = [cx?.fiveHour, cx?.week].filter((w): w is UsageWindow => !!w && w.used >= 100).sort((a, b) => b.resetsAt - a.resetsAt)[0];
   // Claude first; Codex when it is the only one reported.
@@ -100,17 +102,23 @@ export function UsageMeter() {
   // With both reported, the button also shows how much Codex has used.
   const cxMain = cxFull ?? cx?.fiveHour ?? cx?.week;
   const cxExtra = hasClaude && hasCodex && cxMain ? ` · Codex ${Math.round(cxMain.used)}%` : '';
+  // Gemini's share, when another plan is shown first.
+  const gmMain = [gm?.fiveHour, gm?.week].filter((w): w is UsageWindow => !!w).sort((a, b) => b.used - a.used)[0];
+  const gmExtra = (hasClaude || hasCodex) && gmMain ? ` · Gemini ${Math.round(gmMain.used)}%` : '';
+  if (!hasClaude && !hasCodex && gmMain) label = gmMain.used >= 100 ? `Gemini limit reached · back in ${until(gmMain.resetsAt)}` : `Gemini ${Math.round(gmMain.used)}%`;
+  const shown = main ?? gmMain;
 
   return (
     <div className="us" ref={ref}>
-      <button className={`tb-btn us-btn ${main ? level(main.used) : 'none'}`} onClick={() => setOpen((o) => !o)} aria-expanded={open} title="How much of your Claude plan is used">
-        {main && (
+      <button className={`tb-btn us-btn ${shown ? level(shown.used) : 'none'}`} onClick={() => setOpen((o) => !o)} aria-expanded={open} title="How much of your plans is used">
+        {shown && (
           <span className="us-mini" aria-hidden="true">
-            <i style={{ width: `${Math.max(4, Math.round(main.used))}%` }} />
+            <i style={{ width: `${Math.max(4, Math.round(shown.used))}%` }} />
           </span>
         )}
         {label}
         {cxExtra && <span className={`us-codex ${cxMain ? level(cxMain.used) : ''}`}>{cxExtra}</span>}
+        {gmExtra && <span className={`us-gemini ${gmMain ? level(gmMain.used) : ''}`}>{gmExtra}</span>}
       </button>
       {open && (
         <div className="us-pop" role="dialog" aria-label="Plan usage">
@@ -123,6 +131,14 @@ export function UsageMeter() {
               {cx.fiveHour && <Row label="Current 5-hour window" w={cx.fiveHour} who="Codex" />}
               {cx.week && <Row label="This week" w={cx.week} who="Codex" />}
               <p className="set-desc">Codex writes this into its conversation files after each answer (last {ago(cx.at)}), also when you use it in an editor.</p>
+            </>
+          )}
+          {hasGemini && gm && (
+            <>
+              <div className="us-title us-title-2">Gemini plan usage{gm.plan ? ` (${gm.plan})` : ''}</div>
+              {gm.fiveHour && <Row label="Current 5-hour window" w={gm.fiveHour} who="Gemini" />}
+              {gm.week && <Row label="This week" w={gm.week} who="Gemini" />}
+              <p className="set-desc">The Antigravity CLI tells this when asked (last {ago(gm.at)}); iAgentHub asks every few minutes while a Gemini chat runs.</p>
             </>
           )}
           <p className="set-desc">

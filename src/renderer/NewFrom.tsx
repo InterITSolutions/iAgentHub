@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { AgentKind, HubSession, TeamModel } from '../shared/types';
-import { AgentPicker, useCodexState } from './Agents';
+import { AgentPicker, useCodexState, useGeminiState } from './Agents';
 import { errorText, hub } from './api';
 import { Modal } from './Modals';
 import { displayName, folderName } from './util';
@@ -11,6 +11,7 @@ import { displayName, folderName } from './util';
  */
 export function NewFromModal({ from, onClose, onOpened }: { from: HubSession; onClose: () => void; onOpened: (id: string) => void }) {
   const [codex] = useCodexState();
+  const [gemini] = useGeminiState();
   const [agent, setAgent] = useState<AgentKind>(from.agent ?? 'claude');
   const [models, setModels] = useState<TeamModel[]>([]);
   const [model, setModel] = useState('');
@@ -42,7 +43,7 @@ export function NewFromModal({ from, onClose, onOpened }: { from: HubSession; on
     }
   };
   const mine = models.filter((m) => m.agent === agent && m.model);
-  const codexMissing = agent === 'codex' && codex && !codex.installed;
+  const codexMissing = (agent === 'codex' && codex && !codex.installed) || (agent === 'gemini' && gemini && !gemini.installed);
   return (
     <Modal title="New chat from here" onClose={() => !busy && onClose()} className="new-from">
       <div className="form">
@@ -62,7 +63,7 @@ export function NewFromModal({ from, onClose, onOpened }: { from: HubSession; on
             </select>
           )}
         </div>
-        {codexMissing && <p className="form-error">Codex is not installed yet: Settings → Claude and Codex.</p>}
+        {codexMissing && <p className="form-error">{agent === 'gemini' ? 'Gemini (the Antigravity CLI)' : 'Codex'} is not installed yet: Settings → Claude, Codex and Gemini.</p>}
         <label className="field">
           <span>Name (optional)</span>
           <input value={name} maxLength={80} placeholder="It gets one from its first message" onChange={(e) => setName(e.target.value)} />

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { shell } from 'electron';
 import type { CodexState, GithubState, RemoteInfo, SecretFinding, ToolState } from '../shared/types';
 import { git, gitState, resetGitCache } from './git';
+import { geminiDirs, runGemini } from './gemini';
 
 const isWin = process.platform === 'win32';
 
@@ -26,6 +27,8 @@ function knownDirs(): string[] {
       // winget puts command-line tools such as Codex here, npm its global tools in the second one.
       path.join(local, 'Microsoft', 'WinGet', 'Links'),
       path.join(roaming, 'npm'),
+      // The Antigravity CLI (agy).
+      ...geminiDirs(),
     ];
   }
   return [path.join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
@@ -171,12 +174,14 @@ export function codexLogin(log: (l: string) => void): Promise<CodexState> {
 
 export async function tools(): Promise<ToolState[]> {
   refreshPath();
-  const [claude, gitV, gh, winget, brew, codex] = await Promise.all([version('claude'), version('git'), version('gh'), hasWinget(), hasBrew(), runCodex(['--version'], 15_000)]);
+  const [claude, gitV, gh, winget, brew, codex, gemini] = await Promise.all([version('claude'), version('git'), version('gh'), hasWinget(), hasBrew(), runCodex(['--version'], 15_000), runGemini(['--version'], 15_000)]);
   const pkg = winget || brew;
   const codexV = codex.code === 0 ? codex.out.split('\n')[0].trim() : undefined;
+  const geminiV = gemini.code === 0 ? gemini.out.split('\n')[0].trim() || 'installed' : undefined;
   return [
     { key: 'claude', label: 'Claude Code', why: 'Runs every instance. Without it nothing works.', installed: !!claude, version: claude, canInstall: true },
     { key: 'codex', label: 'Codex CLI', why: 'Optional: run OpenAI Codex in an instance instead of Claude. Sign in with your ChatGPT account.', installed: !!codexV, version: codexV, canInstall: true, optional: true },
+    { key: 'gemini', label: 'Antigravity CLI (Gemini)', why: 'Optional: run Google Gemini in an instance. Sign in with your Google account (Google AI Pro or Ultra for Gemini 4 Neon).', installed: !!geminiV, version: geminiV, canInstall: true, optional: true },
     { key: 'git', label: 'Git', why: 'Saves versions of your projects (commits) and shows what changed.', installed: !!gitV, version: gitV, canInstall: pkg },
     { key: 'gh', label: 'GitHub CLI', why: 'Connects your GitHub account, so projects can be published privately or publicly and pushed.', installed: !!gh, version: gh, canInstall: pkg },
   ];
@@ -212,6 +217,11 @@ export async function installTool(key: string, log: (l: string) => void): Promis
     else if (!isWin && (await hasBrew())) await stream('brew', ['install', 'codex'], log);
     else if (await version(isWin ? 'npm.cmd' : 'npm')) await stream(isWin ? 'npm.cmd' : 'npm', ['install', '-g', '@openai/codex'], log);
     else throw new Error(isWin ? 'winget is missing. Install "App Installer" from the Microsoft Store, then try again.' : 'Homebrew is missing. Install it from brew.sh, then try again.');
+    refreshPath();
+  } else if (key === 'gemini') {
+    // Google's own installer: agy goes to %LOCALAPPDATA%\agy\bin (Windows) or ~/.local/bin, and keeps itself up to date.
+    if (isWin) await stream('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://antigravity.google/cli/install.ps1 | iex'], log);
+    else await stream('/bin/bash', ['-c', 'curl -fsSL https://antigravity.google/cli/install.sh | bash'], log);
     refreshPath();
   } else if (winIds[key]) {
     if (isWin) {

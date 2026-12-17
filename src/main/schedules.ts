@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Schedule } from '../shared/types';
 import { isNetworkPath } from './media';
+import { asAgent } from '../shared/agents';
 
 /** A run that was due while the app was closed still starts if it is at most this late (unless the task says otherwise). */
 const GRACE_MIN = 60;
@@ -107,7 +108,7 @@ export class ScheduleManager extends EventEmitter {
       id: input.id || randomUUID(),
       name: String(input.name ?? '').trim().slice(0, 80) || String(input.task).trim().split('\n')[0].slice(0, 60),
       cwd: String(input.cwd).trim(),
-      agent: input.agent === 'codex' ? 'codex' : 'claude',
+      agent: asAgent(input.agent),
       task: String(input.task).trim().slice(0, 20_000),
       worktree: !!input.worktree,
       enabled: input.enabled !== false,

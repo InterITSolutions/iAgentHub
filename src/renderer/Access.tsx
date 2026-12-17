@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AccessChoice, AccessEntry, AccessMode, AccessRequest, AccessRoPlan, AccessSource, AccessState, AgentKind, Prefs, Schedule } from '../shared/types';
-import { AGENT_KINDS, AGENT_LABEL } from '../shared/agents';
+import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
 import { visible } from '../shared/visible';
 import { AgentScope } from './Agents';
 import { errorText, hub } from './api';
@@ -122,7 +122,7 @@ function TimeGrantDialog({ st, servers, onClose, onState }: { st: AccessState; s
     if (!forWho) setForWho(tasks[0] ? `task:${tasks[0].id}` : 'agent:claude');
   }, [tasks, forWho]);
   const task = forWho.startsWith('task:') ? tasks.find((t) => t.id === forWho.slice(5)) : undefined;
-  const agent: AgentKind = task ? task.agent : forWho === 'agent:codex' ? 'codex' : 'claude';
+  const agent: AgentKind = task ? task.agent : asAgent(forWho.replace(/^agent:/, ''));
   const usable = servers.filter((e) => (st.agents?.[e.id] ?? ['claude']).includes(agent));
   const approve = async () => {
     setBusy(true);
@@ -173,6 +173,7 @@ function TimeGrantDialog({ st, servers, onClose, onState }: { st: AccessState; s
             ))}
             <option value="agent:claude">Any Claude instance</option>
             <option value="agent:codex">Any Codex instance</option>
+            <option value="agent:gemini">Any Gemini instance</option>
           </select>
         </label>
         {!task && <p className="ap-notread">Any instance of {AGENT_LABEL[agent]} may change these servers in this time, also one you start from the chat. A scheduled task is safer.</p>}
@@ -704,9 +705,10 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
         value={prefs.accessAgents ?? ['claude']}
         onChange={(v) => onPrefs({ accessAgents: v })}
         codexNote="Codex has no hooks in iAgentHub, so iAgentHub can not stop it from reading Remote Desktop Manager's or iAgentHub's own files by itself. It is told not to, and every server still needs your OK. Allow Codex only servers you trust it with."
+        geminiNote="Gemini runs with iAgentHub's hooks, so the same rules as for Claude apply: it can not read Remote Desktop Manager's or iAgentHub's own files, and every server still needs your OK."
       />
       <p className="set-desc">
-        Each ticked server below has its own choice: Claude, Codex or both. This is only what a server you tick starts with. An agent with no server gets no access at all; instances started before a change pick it up when they start again.
+        Each ticked server below has its own choice: Claude, Codex, Gemini, or any of them. This is only what a server you tick starts with. An agent with no server gets no access at all; instances started before a change pick it up when they start again.
       </p>
 
       <h3 className="setup-h">What this needs</h3>
@@ -997,7 +999,7 @@ export function AccessPrompt({ req, more, onDone, onLater }: { req: AccessReques
       setBusy(false);
     }
   };
-  const who = req.agent === 'codex' ? 'Codex' : 'Claude';
+  const who = AGENT_LABEL[asAgent(req.agent)];
   return (
     <Modal title={req.unlisted ? `${who} asks for a server that is not on its list` : `${who} asks to use a server`} onClose={() => (onLater ? onLater() : void decide('deny'))} className="access-prompt">
       <div className="ap-body">

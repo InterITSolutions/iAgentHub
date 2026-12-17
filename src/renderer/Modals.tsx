@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AgentKind, GitState, HistoryItem, HubSession, ProjectInfo, SearchHit } from '../shared/types';
-import { AgentBadge, AgentPicker, AGENT_LABEL, useCodexState } from './Agents';
+import { AgentBadge, AgentPicker, AGENT_LABEL, useCodexState, useGeminiState } from './Agents';
 import { errorText, hub, isMac } from './api';
 import { ConfirmButton } from './ui';
 import { dateLabel, displayName, firstLine, folderName } from './util';
@@ -157,6 +157,7 @@ export function NewSessionModal({
 }) {
   const [agent, setAgent] = useState<AgentKind>('claude');
   const [codex] = useCodexState();
+  const [gemini] = useGeminiState();
   const [kind, setKind] = useState<'project' | 'new' | 'none'>('project');
   const [newName, setNewName] = useState('');
   const [newIn, setNewIn] = useState('');
@@ -253,7 +254,8 @@ export function NewSessionModal({
     setBusy(true);
     setError('');
     try {
-      if (agent === 'codex' && codex && !codex.installed) throw new Error('Codex is not installed yet. Install it in Settings → Claude and Codex, then start the instance.');
+      if (agent === 'gemini' && gemini && !gemini.installed) throw new Error('Gemini (the Antigravity CLI) is not installed yet. Install it in Settings → Claude, Codex and Gemini, then start the instance.');
+      if (agent === 'codex' && codex && !codex.installed) throw new Error('Codex is not installed yet. Install it in Settings → Claude, Codex and Gemini, then start the instance.');
       const dir = kind === 'none' ? await hub.chatFolder() : kind === 'new' ? await hub.newProject(newName, newIn.trim() || undefined) : cwd.trim();
       // Made now: if starting fails, the next try uses the same folder.
       if (kind === 'new') {
@@ -280,6 +282,7 @@ export function NewSessionModal({
           <span>Agent</span>
           <AgentPicker value={agent} onChange={setAgent} codex={codex} />
           {agent === 'codex' && codex?.installed && codex.loggedIn === false && <span className="warn-inline">Codex is not signed in; it asks you to sign in when it starts.</span>}
+          {agent === 'gemini' && gemini?.installed && gemini.loggedIn === false && <span className="warn-inline">Gemini is not signed in; it asks you to sign in with Google when it starts.</span>}
         </div>
 
         <div className="field">
@@ -600,6 +603,7 @@ export function HistoryModal({
                 ['all', 'All'],
                 ['claude', 'Claude'],
                 ['codex', 'Codex'],
+                ['gemini', 'Gemini'],
               ] as const
             ).map(([v, l]) => (
               <button key={v} className={agentFilter === v ? 'on' : ''} onClick={() => setAgentFilter(v)}>

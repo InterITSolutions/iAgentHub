@@ -1,9 +1,11 @@
 import { open, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { dayStart, localDay, moveDay } from '../shared/activityDate';
-import type { Daily, DailyProject, HubSession } from '../shared/types';
+import type { AgentKind, Daily, DailyProject, HubSession } from '../shared/types';
 import { displayName, projectOf } from '../renderer/util';
 import { parseCodexLine } from './codex';
+import { parseGeminiLine } from './gemini';
+import { AGENT_LABEL, asAgent } from '../shared/agents';
 import { git } from './git';
 import { objectRecord } from './jsonl';
 
@@ -44,7 +46,7 @@ async function placeOf(fh: FileHandle, size: number, time: number): Promise<numb
 }
 
 /** What was asked and answered last on a day; undefined when nothing was said that day. */
-export async function workOfDay(file: string, agent: 'claude' | 'codex', from: number, to: number): Promise<{ prompt?: string; answer?: string } | undefined> {
+export async function workOfDay(file: string, agent: AgentKind, from: number, to: number): Promise<{ prompt?: string; answer?: string } | undefined> {
   let fh: FileHandle | undefined;
   try {
     fh = await open(file, 'r');
@@ -60,6 +62,12 @@ export async function workOfDay(file: string, agent: 'claude' | 'codex', from: n
       const t = m ? Date.parse(m[1]) : NaN;
       if (!(t >= from && t < to)) continue;
       worked = true;
+      if (agent === 'gemini') {
+        const ev = parseGeminiLine(l);
+        if (ev?.kind === 'user') out.prompt = ev.text;
+        else if (ev?.kind === 'answer' && ev.text) out.answer = ev.text;
+        continue;
+      }
       if (agent === 'codex') {
         const ev = parseCodexLine(l);
         if (ev?.kind === 'prompt') out.prompt = ev.text;
@@ -154,7 +162,7 @@ export function dailyText(d: Daily, max = 3500): string {
   const blocks = d.projects.map((p) =>
     [
       p.name,
-      ...p.instances.map((i) => `- ${short(i.title, 70)} (${i.agent === 'codex' ? 'Codex' : 'Claude'})${i.waits ? `, needs you: ${short(i.waits, 90)}` : i.answer ? `: ${short(i.answer, 140)}` : ''}`),
+      ...p.instances.map((i) => `- ${short(i.title, 70)} (${AGENT_LABEL[asAgent(i.agent)]})${i.waits ? `, needs you: ${short(i.waits, 90)}` : i.answer ? `: ${short(i.answer, 140)}` : ''}`),
       ...(p.commits.length ? [`Commits: ${p.commits.length}`, ...p.commits.slice(0, 6).map((c) => `  ${short(c.subject, 90)}`)] : []),
     ].join('\n'),
   );

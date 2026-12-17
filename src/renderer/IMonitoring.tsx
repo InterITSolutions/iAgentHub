@@ -6,6 +6,7 @@ import { errorText, hub } from './api';
 import { blank, ScheduleEditor } from './Extras';
 import { ConfirmButton } from './ui';
 import { dateLabel } from './util';
+import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
 
 /**
  * Looking into problems by itself: iAgentHub reads iMonitoring now and then, and a new problem (a device at or above a
@@ -17,7 +18,7 @@ function WatchBox({ c, folder, onSave, busy }: { c: IMonitoringConnection; folde
   const [open, setOpen] = useState(false);
   useEffect(() => setW(start()), [c.watch]); // eslint-disable-line react-hooks/exhaustive-deps
   const set = (p: Partial<IMonitoringWatch>) => setW((x) => ({ ...x, ...p }));
-  const name = (a: AgentKind) => (a === 'codex' ? 'Codex' : 'Claude');
+  const name = (a: AgentKind) => AGENT_LABEL[a];
   return (
     <div className="mon-watch">
       <div className="mon-watch-head">
@@ -44,7 +45,7 @@ function WatchBox({ c, folder, onSave, busy }: { c: IMonitoringConnection; folde
             <label className="field">
               <span>Who looks</span>
               <select value={w.agent} onChange={(e) => set({ agent: e.target.value as AgentKind })}>
-                {(['claude', 'codex'] as const).map((a) => (
+                {AGENT_KINDS.map((a) => (
                   <option key={a} value={a} disabled={!c.agents.includes(a)}>
                     {name(a)}
                     {c.agents.includes(a) ? '' : ' (may not read this tenant)'}
@@ -112,7 +113,7 @@ export function IMonitoringPanel({ prefs }: { prefs: Prefs }) {
   const [st, setSt] = useState<IMonitoringState | null>(null);
   const [url, setUrl] = useState('');
   const [key, setKey] = useState('');
-  const [agents, setAgents] = useState<AgentKind[]>(['claude', 'codex']);
+  const [agents, setAgents] = useState<AgentKind[]>(['claude', 'codex', 'gemini']);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
@@ -145,7 +146,7 @@ export function IMonitoringPanel({ prefs }: { prefs: Prefs }) {
   return (
     <div className="setup imon">
       <p className="set-intro">
-        Connect iMonitoring so Claude and Codex can read your devices, sensors, alarms and their history, and look into the machine behind an alarm through Server access when you
+        Connect iMonitoring so Claude, Codex and Gemini can read your devices, sensors, alarms and their history, and look into the machine behind an alarm through Server access when you
         approve it. They only read: iAgentHub sends nothing but read requests, and the key stays sealed on this computer. Agents never see it.
       </p>
 

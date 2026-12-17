@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AccessChoice, AccessEntry, AccessMode, AccessSource, AccessGrant, AccessLogItem, AccessMaintSnapshot, AccessPin, AccessRequest, AccessRoAccount, AccessRoPlan, AccessState, AccessTimeGrant, AgentKind } from '../shared/types';
-import { AGENT_KINDS, AGENT_NAME, knownAgents } from '../shared/agents';
+import { AGENT_KINDS, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
 import { isMailSend } from './google';
 import { isNetworkPath } from './media';
 import { apiReadOnlyReason, readOnlyReason } from './readonly';
@@ -255,7 +255,7 @@ export class AccessManager extends EventEmitter {
     const end = start + minutes * 60_000;
     if (end <= Date.now()) throw new Error('That time is already over.');
     if (start > Date.now() + TIME_GRANT_AHEAD_MS) throw new Error('Approve at most two weeks ahead.');
-    const agent: AgentKind = g.agent === 'codex' ? 'codex' : 'claude';
+    const agent: AgentKind = asAgent(g.agent);
     for (const id of ids) if (!this.agentsFor(id).includes(agent)) throw new Error(`${this.entries?.find((e) => e.id === id)?.name ?? id} is not for ${AGENT_NAME[agent]}.`);
     const scheduleId = g.scheduleId ? String(g.scheduleId) : undefined;
     const scheduleName = scheduleId ? this.scheduleName(scheduleId) : undefined;
@@ -715,7 +715,7 @@ export class AccessManager extends EventEmitter {
   /** Which agents may ask for this server. Approvals of instances of an agent it is no longer for end at once. */
   setAgents(id: string, list: AgentKind[]): AccessState {
     const next = cleanAgents(list);
-    if (!next.length) throw new Error('Choose Claude, Codex or both.');
+    if (!next.length) throw new Error('Choose at least one agent: Claude, Codex or Gemini.');
     if (!(this.saved.allowed ?? []).includes(id)) throw new Error('Tick the server first.');
     (this.saved.agents ??= {})[id] = next;
     this.save();

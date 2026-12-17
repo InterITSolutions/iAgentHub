@@ -94,6 +94,7 @@ export class UsageTracker extends EventEmitter {
       at: this.data.at,
       ownStatusLine: this.userHasStatusLine(),
       codex: c ? { fiveHour: keep(c.fiveHour), week: keep(c.week), plan: c.plan, at: c.at } : undefined,
+      gemini: this.gemini ? { fiveHour: keep(this.gemini.fiveHour), week: keep(this.gemini.week), plan: this.gemini.plan, at: this.gemini.at } : undefined,
     };
   }
 
@@ -105,6 +106,16 @@ export class UsageTracker extends EventEmitter {
     const next = { fiveHour: limits.fiveHour ?? this.codex?.fiveHour, week: limits.week ?? this.codex?.week, plan: limits.plan ?? this.codex?.plan, at };
     const changed = JSON.stringify([next.fiveHour, next.week, next.plan]) !== JSON.stringify([this.codex?.fiveHour, this.codex?.week, this.codex?.plan]);
     this.codex = next;
+    if (changed) this.emit('changed', this.state());
+  }
+
+  private gemini?: { fiveHour?: UsageWindow; week?: UsageWindow; plan?: string; at: number };
+
+  /** What agy usage tells about the Google plan. */
+  reportGemini(limits: { fiveHour?: UsageWindow; week?: UsageWindow; plan?: string }, at = Date.now()) {
+    const next = { fiveHour: limits.fiveHour, week: limits.week, plan: limits.plan ?? this.gemini?.plan, at };
+    const changed = JSON.stringify([next.fiveHour, next.week, next.plan]) !== JSON.stringify([this.gemini?.fiveHour, this.gemini?.week, this.gemini?.plan]);
+    this.gemini = next;
     if (changed) this.emit('changed', this.state());
   }
 

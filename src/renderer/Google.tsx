@@ -133,7 +133,7 @@ export function GooglePanel() {
       )}
 
       <h3 className="setup-h">Connected in Codex</h3>
-      {st && !st.codex.available && <p className="set-desc">Codex is not installed. Settings → Claude and Codex installs it.</p>}
+      {st && !st.codex.available && <p className="set-desc">Codex is not installed. Settings → Claude, Codex and Gemini installs it.</p>}
       {st?.codex.error && <div className="git-error">{st.codex.error}</div>}
       {st && st.codex.available && !st.codex.checked && <p className="set-desc">Asking Codex…</p>}
       {st?.codex.checked && st.codex.available && <ServiceRows services={st.codex.services} agent="codex" busy={busy} act={act} />}

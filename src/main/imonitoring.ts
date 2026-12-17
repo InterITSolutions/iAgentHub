@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { safeStorage } from 'electron';
-import { AGENT_KINDS, AGENT_NAME } from '../shared/agents';
+import { AGENT_KINDS, AGENT_NAME, asAgent } from '../shared/agents';
 import type { AgentKind, IMonitoringConnection, IMonitoringLogItem, IMonitoringState, IMonitoringWatch } from '../shared/types';
 
 /**
@@ -196,7 +196,7 @@ export class IMonitoringManager extends EventEmitter {
   setWatch(id: string, w: IMonitoringWatch): IMonitoringState {
     const c = this.list.find((x) => x.id === id);
     if (!c) throw new Error('That tenant is no longer connected.');
-    const agent: AgentKind = w.agent === 'codex' ? 'codex' : 'claude';
+    const agent: AgentKind = asAgent(w.agent);
     const on = !!w.on;
     if (on && !c.agents.includes(agent)) throw new Error(`${AGENT_NAME[agent]} may not read this tenant. Allow it under "Who may read this tenant" first.`);
     const folder = String(w.folder ?? '').trim();

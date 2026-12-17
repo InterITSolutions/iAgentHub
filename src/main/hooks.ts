@@ -16,6 +16,8 @@ const EVENTS: { name: string; matcher?: string }[] = [
   { name: 'Notification' },
   { name: 'Stop' },
   { name: 'StopFailure' },
+  { name: 'SubagentStart' },
+  { name: 'SubagentStop' },
   { name: 'SessionEnd' },
 ];
 

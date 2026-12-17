@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentKind, CreateOptions, HubSession, ResumeOptions, SessionStatus, Snapshot } from '../shared/types';
+import type { AgentKind, CreateOptions, HubSession, ResumeOptions, SessionStatus, Snapshot, SubAgentInfo } from '../shared/types';
 import { CodexFollower, codexTitles, findCodexRollout, findNewRollout, isPacked, parseCodexLine, readCodexInfo, type CodexEvent } from './codex';
 import { describeTool } from './describe';
 import type { HookPayload } from './hookServer';
@@ -13,6 +13,8 @@ import { isNetworkPath } from './media';
 import { PROJECTS_DIR } from './paths';
 import { asPaste } from '../shared/paste';
 import { codexCommand } from './setup';
+import { findGeminiTranscript, geminiBrainDir, geminiCommand, geminiFirstMessage, geminiPersonText, geminiTurns, readGeminiInfo, rememberGeminiFolder } from './gemini';
+import { AGENT_LABEL, asAgent } from '../shared/agents';
 import { withCompact } from './compact';
 import { findTranscript, readTranscriptInfo, UsageTracker } from './transcripts';
 import type { UndoStore } from './undo';
@@ -21,11 +23,11 @@ import type { UndoStore } from './undo';
 /** The question as a choice that Enter answers with Yes. */
 const TRUST_CHOICE = /Yes,?\s*I\s*trust\s*this\s*folder|Yes,?\s*proceed/i;
 /** How the question starts: the answer is given only when the whole question shows, the choice below it. */
-const TRUST_HEAD = /Quick\s*safety\s*check|Do\s*you\s*trust\s*the\s*files\s*in\s*this\s*folder/i;
+const TRUST_HEAD = /Quick\s*safety\s*check|Do\s*you\s*trust\s*the\s*(files\s*in\s*this\s*folder|contents\s*of\s*this\s*project)/i;
 /** Claude asks right when it starts; later output that only quotes the question is never answered. */
 // Long enough for a start among many (restoring all instances can keep the computer busy for a while).
 const TRUST_AUTO_MS = 120_000;
-const TRUST_QUESTION = /Yes,?\s*I\s*trust\s*this\s*folder|To\s*trust\s*this\s*folder,?\s*first\s*make|Do\s*you\s*trust\s*the\s*files\s*in\s*this\s*folder|Quick\s*safety\s*check/i;
+const TRUST_QUESTION = /Yes,?\s*I\s*trust\s*this\s*folder|To\s*trust\s*this\s*folder,?\s*first\s*make|Do\s*you\s*trust\s*the\s*(files\s*in\s*this\s*folder|contents\s*of\s*this\s*project)|Quick\s*safety\s*check/i;
 
 const MAX_BUFFER = 768 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -80,6 +82,14 @@ interface Entry {
   codexPrompts?: number;
   /** Screen questions are not looked for until then: the screen still shows one that was just answered. */
   codexMute?: number;
+  /** Gemini: messages it got in this run (its hooks tell), and the last one, as agy passes it. */
+  geminiPrompts?: number;
+  geminiInput?: string;
+  /** Gemini: a tool call it is about to make; when its result does not come soon, it may ask the user on screen. */
+  geminiTool?: { text: string; at: number };
+  geminiAskTimer?: NodeJS.Timeout;
+  /** Gemini shows a question in its terminal (allow a tool call); answering it goes on. */
+  geminiAsk?: boolean;
   /** The user typed something that was not sent yet. */
   draft?: boolean;
   /** The unsent text in a Codex input is a message iAgentHub typed there: trying again only presses Enter. */
@@ -94,7 +104,13 @@ interface Entry {
   reported?: boolean;
 }
 
-const agentOf = (m: HubSession): AgentKind => m.agent ?? 'claude';
+const agentOf = (m: HubSession): AgentKind => asAgent(m.agent);
+
+/** The conversation file of a conversation, for each agent. */
+function transcriptOf(agent: AgentKind, id: string): string | undefined {
+  if (!id) return undefined;
+  return agent === 'codex' ? findCodexRollout(id) : agent === 'gemini' ? findGeminiTranscript(id) : findTranscript(id);
+}
 
 function findOnPath(exe: string): string | undefined {
   for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
@@ -184,6 +200,46 @@ function buildCodexLaunch(
   if (prompt) cmd += ' "$IAGENTHUB_PROMPT"';
   cmd += `${SH_ENDED}; exec '${sh}' -l -i`;
   return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: prompt, sysEnv: sys, exe: found?.file, trustEnv: trust, addDirEnv: addDir };
+}
+
+/** The mark iAgentHub's instructions carry, so a continued chat can tell whether it has the current ones. */
+function instructionsMark(body: string): string {
+  return `[iAgentHub instructions ${createHash('sha256').update(body).digest('hex').slice(0, 10)}]`;
+}
+
+/**
+ * Gemini runs in the Antigravity CLI (agy), which has no setting for extra instructions: they come first in its
+ * first message (-i starts it with that message), with their mark. agy is called by its full path: its installer
+ * does not always put it on the PATH of programs that are already running.
+ */
+function buildGeminiLaunch(
+  geminiArgs: string[],
+  first: string | undefined,
+  addDir?: string,
+): { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; addDirEnv?: string } {
+  const found = geminiCommand();
+  const direct = !!found && !found.shell;
+  if (process.platform === 'win32') {
+    const pwsh = findOnPath('pwsh.exe');
+    let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; try { ' + (direct ? '& $env:IAGENTHUB_GEMINI_EXE' : 'agy');
+    if (addDir) cmd += ' --add-dir $env:IAGENTHUB_ADD_DIR';
+    if (geminiArgs.length) cmd += ' ' + geminiArgs.join(' ');
+    let promptEnv: string | undefined;
+    if (first) {
+      cmd += ' -i $env:IAGENTHUB_PROMPT';
+      promptEnv = pwsh ? first : escapeForLegacyPowerShell(first);
+    }
+    cmd += PS_ENDED;
+    const addDirEnv = addDir ? (pwsh ? addDir : escapeForLegacyPowerShell(addDir)) : undefined;
+    return { file: pwsh ?? 'powershell.exe', args: ['-NoLogo', '-NoExit', '-Command', cmd], promptEnv, sysEnv: '', exe: direct ? found!.file : undefined, addDirEnv };
+  }
+  const sh = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
+  let cmd = direct ? '"$IAGENTHUB_GEMINI_EXE"' : 'agy';
+  if (addDir) cmd += ' --add-dir "$IAGENTHUB_ADD_DIR"';
+  if (geminiArgs.length) cmd += ' ' + geminiArgs.join(' ');
+  if (first) cmd += ' -i "$IAGENTHUB_PROMPT"';
+  cmd += `${SH_ENDED}; exec '${sh}' -l -i`;
+  return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: first, sysEnv: '', exe: direct ? found!.file : undefined, addDirEnv: addDir };
 }
 
 /**
@@ -348,13 +404,14 @@ function localToolFile(p: HookPayload, e: Entry): string | undefined {
   return home && f.toLowerCase().startsWith(home) ? f : undefined;
 }
 
-/** A conversation file named by a hook: only one inside Claude's conversations folder. */
-function isTranscript(f: string): boolean {
+/** A conversation file named by a hook: only one inside the agent's own conversations folder. */
+function isTranscript(f: string, agent: AgentKind = 'claude'): boolean {
   if (isNetworkPath(f) || !/\.jsonl$/i.test(f)) return false;
   const full = path.resolve(f);
-  const roots = [PROJECTS_DIR];
+  const base = agent === 'gemini' ? geminiBrainDir() : PROJECTS_DIR;
+  const roots = [base];
   try {
-    roots.push(fs.realpathSync(PROJECTS_DIR));
+    roots.push(fs.realpathSync(base));
   } catch {
     /* not there yet */
   }
@@ -485,6 +542,14 @@ function childEnv(hubId: string, token: string, promptEnv: string | undefined, s
   return env;
 }
 
+/** The text of a finished Agent tool call (Claude): a string, or content parts with text. */
+function responseText(r: unknown): string | undefined {
+  const parts = (v: unknown): string =>
+    typeof v === 'string' ? v : Array.isArray(v) ? v.map(parts).filter(Boolean).join('\n') : v && typeof v === 'object' ? parts((v as { text?: unknown; content?: unknown }).text ?? (v as { content?: unknown }).content) : '';
+  const t = parts(r).trim();
+  return t ? t.slice(0, 1500) : undefined;
+}
+
 export class SessionManager extends EventEmitter {
   private entries = new Map<string, Entry>();
   private saveTimer?: NodeJS.Timeout;
@@ -568,7 +633,7 @@ export class SessionManager extends EventEmitter {
     const sessions = [...this.entries.values()]
       .filter((e) => e.meta.managed)
       .map((e) => {
-        const { activity: _a, waitingReason: _w, alive: _l, ranThisRun: _r, ...rest } = e.meta;
+        const { activity: _a, waitingReason: _w, alive: _l, ranThisRun: _r, subagents: _s, ...rest } = e.meta;
         // Kept up to date while the app runs, so the list survives when Windows ends the app without closing it
         // (shutdown, restart, too little memory). Closing the app normally sets it in killAll.
         return this.closing ? rest : { ...rest, openAtExit: this.wasRunning(e) };
@@ -611,10 +676,10 @@ export class SessionManager extends EventEmitter {
     const id = randomUUID();
     const now = Date.now();
     const prompt = o.prompt?.trim() || undefined;
-    const agent: AgentKind = o.agent === 'codex' ? 'codex' : 'claude';
+    const agent: AgentKind = asAgent(o.agent);
     const model = String(o.model ?? '').trim();
     if (model && !MODEL_RE.test(model)) throw new Error(`This model can not be used here: ${model.slice(0, 80)}`);
-    if (agent === 'codex') return this.createCodex(o, cwd, id, prompt);
+    if (agent !== 'claude') return this.createOther(agent, o, cwd, id, prompt);
     const meta: HubSession = {
       id,
       agent,
@@ -650,12 +715,13 @@ export class SessionManager extends EventEmitter {
     return id;
   }
 
-  private createCodex(o: CreateOptions, cwd: string, id: string, prompt: string | undefined): string {
+  /** Codex or Gemini: each picks its own conversation id when it starts; it is filled in when the agent tells it. */
+  private createOther(agent: AgentKind, o: CreateOptions, cwd: string, id: string, prompt: string | undefined): string {
     const now = Date.now();
     const meta: HubSession = {
       id,
-      agent: 'codex',
-      // Codex picks its own conversation id when it starts; it is filled in from its conversation file.
+      agent,
+      // Filled in from Codex's conversation file, or from Gemini's hooks.
       claudeSessionId: '',
       cwd,
       name: o.name?.trim() || undefined,
@@ -674,13 +740,18 @@ export class SessionManager extends EventEmitter {
       reviewerOf: o.reviewerOf,
     };
     if (o.worktree) {
-      // Codex has no worktree option of its own, so the app makes one the same way Claude Code does.
+      // Neither has a worktree option of its own, so the app makes one the same way Claude Code does.
       const w = addWorktree(cwd, o.name || prompt || path.basename(cwd));
       meta.worktree = w.name;
       meta.worktreePath = w.dir;
     }
     const e = this.newEntry(meta);
     this.entries.set(id, e);
+    if (agent === 'gemini') {
+      // A Cross-check chat only reads: iAgentHub's hooks keep Gemini to that.
+      this.spawn(e, meta.model ? ['--model', meta.model] : [], prompt, o.cols, o.rows);
+      return id;
+    }
     // A Cross-check chat only reads: Codex's own sandbox keeps it to that.
     const ro = meta.reviewerOf ? ['-s', 'read-only'] : [];
     this.spawn(e, [...(meta.model ? ['-m', meta.model] : []), ...ro], prompt ?? (meta.team?.role === 'manager' ? '' : undefined), o.cols, o.rows);
@@ -689,7 +760,7 @@ export class SessionManager extends EventEmitter {
 
   resume(o: ResumeOptions): string {
     if (!UUID_RE.test(o.claudeSessionId)) throw new Error('Invalid session id.');
-    const agent: AgentKind = o.agent === 'codex' ? 'codex' : 'claude';
+    const agent: AgentKind = asAgent(o.agent);
     this.checkNotElsewhere(o.claudeSessionId);
     const existing = [...this.entries.values()].find((e) => e.meta.managed && e.meta.claudeSessionId.toLowerCase() === o.claudeSessionId.toLowerCase());
     if (existing) {
@@ -712,7 +783,7 @@ export class SessionManager extends EventEmitter {
       managed: true,
       alive: false,
       ranThisRun: true,
-      transcriptPath: agent === 'codex' ? findCodexRollout(o.claudeSessionId) : findTranscript(o.claudeSessionId),
+      transcriptPath: transcriptOf(agent, o.claudeSessionId),
     };
     const e = this.newEntry(meta);
     this.entries.set(id, e);
@@ -760,6 +831,13 @@ export class SessionManager extends EventEmitter {
   /** A conversation with no messages has no transcript yet; it cannot be resumed, so it starts fresh with the same id. */
   private resumeArgs(m: HubSession): string[] {
     const sessionId = m.claudeSessionId;
+    if (agentOf(m) === 'gemini') {
+      // A Gemini chat that never got a conversation starts a new one; agy finds a conversation by its id.
+      const model = m.model && MODEL_RE.test(m.model) ? ['--model', m.model] : [];
+      if (!sessionId) return model;
+      if (!UUID_RE.test(sessionId)) throw new Error('Invalid conversation id.');
+      return ['--conversation', sessionId, ...model];
+    }
     if (agentOf(m) === 'codex') {
       // A Codex instance that never got a conversation starts a new one.
       if (!sessionId) return [];
@@ -792,19 +870,27 @@ export class SessionManager extends EventEmitter {
   }
 
   private spawn(e: Entry, claudeArgs: string[], prompt: string | undefined, cols: number, rows: number) {
-    const codex = agentOf(e.meta) === 'codex';
+    const agent = agentOf(e.meta);
+    const codex = agent === 'codex';
+    const gemini = agent === 'gemini';
     // Server access as the user set it for this agent, for team instances too; each server is still approved by the user.
-    const servers = this.mayUseServers(codex ? 'codex' : 'claude');
-    const monitoring = this.mayUseMonitoring(codex ? 'codex' : 'claude');
+    const servers = this.mayUseServers(agent);
+    const monitoring = this.mayUseMonitoring(agent);
     if (codex) keepUserAccess(e.meta.cwd);
     const manager = e.meta.team?.role === 'manager';
     // Any instance may open other chats when the user asks it, except one that was opened that way or works in a team.
     // A chat the user opened from another one (New chat from here) may open chats like any other.
     const opener = (!e.meta.openedBy || !!e.meta.openedBy.byUser) && !e.meta.team && !e.meta.reviewerOf;
-    const opens = (opener ? this.openChatsPrompt() : '') + (e.meta.reviewerOf ? '' : this.crossCheckPrompt(codex ? 'codex' : 'claude') + this.schedulesPrompt());
+    const opens = (opener ? this.openChatsPrompt() : '') + (e.meta.reviewerOf ? '' : this.crossCheckPrompt(agent) + this.schedulesPrompt());
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
     const trustDirs = codex && this.claudeTrust() ? [...new Set([this.runDir(e.meta), path.resolve(e.meta.cwd)])] : [];
-    const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string } = codex
+    // Gemini: iAgentHub's instructions go into the first message of a new conversation; a continued one is told
+    // the current ones when it does not have them yet (geminiInstructionsUpToDate).
+    const geminiBody = gemini ? CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : '') + (monitoring ? IMON_PROMPT : '') + this.codexMail() + opens + (manager ? ` ${this.managerPrompt()}` : '') : '';
+    const geminiFresh = gemini && !claudeArgs.includes('--conversation');
+    const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string } = gemini
+      ? buildGeminiLaunch(claudeArgs, geminiFresh ? geminiFirstMessage(geminiBody, instructionsMark(geminiBody), prompt) : undefined, gitDirOf(e.meta))
+      : codex
       ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined, (monitoring ? IMON_PROMPT : '') + this.codexMail() + opens)
       : buildLaunch(this.claudeChrome() ? [...claudeArgs, '--chrome'] : claudeArgs, prompt, manager ? this.managerPrompt() : '', (monitoring ? IMON_PROMPT : '') + opens);
     // The key for server access and iMonitoring goes only to agents the user allowed one of them; each checks its own allowance.
@@ -821,8 +907,9 @@ export class SessionManager extends EventEmitter {
     env.IAGENTHUB_REVIEW_TOKEN = e.reviewToken;
     if (e.scheduleToken) env.IAGENTHUB_SCHEDULE_TOKEN = e.scheduleToken;
     else delete env.IAGENTHUB_SCHEDULE_TOKEN;
-    if (spec.exe) env.IAGENTHUB_CODEX_EXE = spec.exe;
-    else delete env.IAGENTHUB_CODEX_EXE;
+    delete env.IAGENTHUB_CODEX_EXE;
+    delete env.IAGENTHUB_GEMINI_EXE;
+    if (spec.exe) env[gemini ? 'IAGENTHUB_GEMINI_EXE' : 'IAGENTHUB_CODEX_EXE'] = spec.exe;
     if (spec.trustEnv) env.IAGENTHUB_TRUST = spec.trustEnv;
     else delete env.IAGENTHUB_TRUST;
     if (spec.addDirEnv) env.IAGENTHUB_ADD_DIR = spec.addDirEnv;
@@ -849,7 +936,14 @@ export class SessionManager extends EventEmitter {
     e.spawnedAt = Date.now();
     e.draft = false;
     e.hubDraft = false;
-    e.startPrompt = codex ? undefined : prompt || undefined;
+    // Gemini's first message holds iAgentHub's instructions: typed again if agy drops it at its trust question.
+    e.startPrompt = codex ? undefined : gemini ? (geminiFresh ? geminiFirstMessage(geminiBody, instructionsMark(geminiBody), prompt) : undefined) : prompt || undefined;
+    e.geminiPrompts = 0;
+    e.geminiInput = undefined;
+    e.geminiAsk = false;
+    e.geminiTool = undefined;
+    clearTimeout(e.geminiAskTimer);
+    if (geminiFresh) e.meta.hubMark = instructionsMark(geminiBody);
     e.reported = false;
     e.agentEnded = false;
     e.endedAt = undefined;
@@ -868,6 +962,8 @@ export class SessionManager extends EventEmitter {
       clearTimeout(e.startTimer);
       clearInterval(e.codexTimer);
       e.codexTimer = undefined;
+      clearTimeout(e.geminiAskTimer);
+      this.endSubagents(e);
       this.setStatus(e, 'ended', { alive: false, activity: undefined, waitingReason: undefined });
       // Saved again once it no longer counts as just stopped (see wasRunning).
       setTimeout(() => this.scheduleSave(), JUST_ENDED_MS + 1000).unref();
@@ -878,6 +974,7 @@ export class SessionManager extends EventEmitter {
       if (e.proc === proc && e.meta.status === 'starting') this.setStatus(e, 'idle');
     }, 6000);
     if (codex) this.followCodex(e, claudeArgs[0] === 'resume');
+    if (gemini && !geminiFresh) this.geminiInstructionsUpToDate(e, geminiBody);
     // Also when Codex runs through cmd.exe (installed with npm), which can not be given the instructions on its command line.
     if (codex && (claudeArgs[0] === 'resume' || !spec.args.join(' ').includes('IAGENTHUB_SYSTEM'))) this.codexInstructionsUpToDate(e, spec.sysEnv);
   }
@@ -909,6 +1006,32 @@ export class SessionManager extends EventEmitter {
       e.meta.id,
       `From iAgentHub, not from the user: this chat started before iAgentHub's current instructions, and Codex keeps the first ones when a chat is continued. ` +
         `These are the current ones. They replace what iAgentHub told you before; nothing else changes:\n\n${current}\n\nAnswer only "OK".`,
+      'iAgentHub',
+    );
+  }
+
+  /**
+   * Gemini keeps the instructions of a chat's first message. A chat continued after iAgentHub's instructions changed
+   * gets the current ones once, as a message from iAgentHub; the mark of what it has is kept with the chat.
+   */
+  private geminiInstructionsUpToDate(e: Entry, body: string) {
+    const mark = instructionsMark(body);
+    if (e.meta.hubMark === mark || !e.meta.claudeSessionId) return;
+    const file = transcriptOf('gemini', e.meta.claudeSessionId);
+    if (file) {
+      try {
+        if (fs.statSync(file).size < 64 * 1024 * 1024 && fs.readFileSync(file, 'utf8').includes(mark)) {
+          e.meta.hubMark = mark;
+          return;
+        }
+      } catch {
+        /* not readable: tell it */
+      }
+    }
+    e.meta.hubMark = mark;
+    this.lineUp(
+      e.meta.id,
+      `From iAgentHub, not from the user: these are iAgentHub's current instructions for this chat. They replace what iAgentHub told you before; nothing else changes:\n\n${body}\n\n${mark}\n\nAnswer only "OK".`,
       'iAgentHub',
     );
   }
@@ -1032,6 +1155,31 @@ export class SessionManager extends EventEmitter {
     }
   }
 
+  /**
+   * Gemini asks in its terminal before some tool calls, and agy has no hook for that question. A tool call whose
+   * result has not come a moment later, with a choice to allow or deny on screen, is taken as that question.
+   */
+  private geminiMaybeAsks(e: Entry) {
+    const t = e.geminiTool;
+    if (!t || e.geminiAsk || !e.proc || e.meta.status === 'waiting') return;
+    const screen = stripAnsi(e.buffer.slice(-3000)).replace(/\s+/g, ' ');
+    if (!/\b(allow|approve|deny|reject|accept|always|run this|proceed)\b/i.test(screen)) return;
+    e.geminiAsk = true;
+    this.setStatus(e, 'waiting', { waitingReason: `Needs permission: ${t.text}` });
+  }
+
+  /** Questions Gemini shows in its terminal: signing in, and allowing a tool call. */
+  private geminiScreen(e: Entry, d: string) {
+    const text = stripAnsi(d).replace(/\s+/g, ' ');
+    if (/sign in with google|log ?in with google|authentication required|agy login/i.test(text) && e.meta.status !== 'waiting' && !e.sawHook) {
+      clearTimeout(e.startTimer);
+      e.geminiAsk = true;
+      this.setStatus(e, 'waiting', { waitingReason: 'Asks you to sign in to Gemini' });
+      return;
+    }
+    if (e.geminiTool && Date.now() - e.geminiTool.at > 800) this.geminiMaybeAsks(e);
+  }
+
   /** Questions Codex asks right in the terminal; its conversation file only shows them once answered. */
   private codexScreen(e: Entry, d: string) {
     if (e.codexMute && Date.now() < e.codexMute) return;
@@ -1062,8 +1210,13 @@ export class SessionManager extends EventEmitter {
       this.setStatus(e, 'starting', { activity: undefined, waitingReason: undefined });
     }
     if (tail.includes(ENDED_SEQ) && tail.lastIndexOf(ENDED_SEQ) > tail.lastIndexOf(STARTED_SEQ)) e.agentEnded = true;
-    if (agentOf(e.meta) === 'codex') this.codexScreen(e, d);
-    else this.claudeScreen(e, d);
+    const ag = agentOf(e.meta);
+    if (ag === 'codex') this.codexScreen(e, d);
+    else {
+      // agy asks the same trust question Claude does, with the same choices.
+      this.claudeScreen(e, d);
+      if (ag === 'gemini') this.geminiScreen(e, d);
+    }
     e.buffer += d;
     if (e.buffer.length > MAX_BUFFER) {
       let cut = e.buffer.length - MAX_BUFFER;
@@ -1107,7 +1260,8 @@ export class SessionManager extends EventEmitter {
     let moves = 0;
     const chosen = () => {
       const scr = stripAnsi(e.buffer.slice(-2500));
-      const i = scr.lastIndexOf('\u276f');
+      // The pointer of the chosen line: Claude's, or one of those other terminal programs (agy) use.
+      const i = Math.max(...['\u276f', '\u203a', '\u25b6', '\u25b8', '\u279c'].map((c) => scr.lastIndexOf(c)));
       return i >= 0 ? scr.slice(i + 1, i + 40) : '';
     };
     // The screen is read only when Claude has drawn it again after the last key and then stayed quiet for a moment.
@@ -1226,7 +1380,9 @@ export class SessionManager extends EventEmitter {
   running(id: string): boolean {
     const e = this.entries.get(id);
     if (!e?.proc || e.meta.status === 'ended' || e.meta.status === 'starting') return false;
-    if (agentOf(e.meta) === 'codex' ? !e.codexFollower : !e.sawHook && !e.reported) return false;
+    const ag = agentOf(e.meta);
+    // Gemini: its hooks tell it runs, or it has been up for a few seconds (agy's first hook comes with the first message).
+    if (ag === 'codex' ? !e.codexFollower : ag === 'gemini' ? !e.sawHook && Date.now() - (e.spawnedAt ?? 0) < 8000 : !e.sawHook && !e.reported) return false;
     return !this.atShell(id);
   }
 
@@ -1255,6 +1411,7 @@ export class SessionManager extends EventEmitter {
       await wait(700);
     }
     if (agentOf(e.meta) === 'codex') return this.sayCodex(e, proc, text);
+    if (agentOf(e.meta) === 'gemini') return this.sayGemini(e, proc, text);
     const from = e.offset;
     const want = text.replace(/\s+/g, '').slice(0, 14);
     proc.write(asPaste(text));
@@ -1319,6 +1476,46 @@ export class SessionManager extends EventEmitter {
     return false;
   }
 
+  /**
+   * Gemini: the text is pasted, and Enter is pressed once agy's screen has been quiet for a moment. Its hook tells
+   * that the message went out; without hooks the first Enter counts. Not typed a second time when it is still there.
+   */
+  private async sayGemini(e: Entry, proc: pty.IPty, text: string): Promise<boolean> {
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const id = e.meta.id;
+    const from = e.offset;
+    const before = e.geminiPrompts ?? 0;
+    const again = !!(e.draft && e.hubDraft);
+    if (!again) proc.write(asPaste(text));
+    e.draft = true;
+    e.hubDraft = true;
+    let last = e.offset;
+    let quietSince = Date.now();
+    const t0 = Date.now();
+    while (!again && Date.now() - t0 < 30_000) {
+      await wait(100);
+      if (e.proc !== proc) return false;
+      if (e.offset !== last) {
+        last = e.offset;
+        quietSince = Date.now();
+      } else if (e.offset > from && Date.now() - quietSince >= 600) break;
+    }
+    for (let k = 0; k < 3; k++) {
+      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id)) return false;
+      proc.write('\r');
+      for (let i = 0; i < 30; i++) {
+        await wait(100);
+        if (e.proc !== proc) return false;
+        if ((e.geminiPrompts ?? 0) > before || (!e.sawHook && i >= 10)) {
+          e.draft = false;
+          e.hubDraft = false;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   write(id: string, data: string) {
     const e = this.entries.get(id);
     if (!e?.proc) return;
@@ -1335,6 +1532,12 @@ export class SessionManager extends EventEmitter {
       e.codexMute = Date.now() + 3000;
       const backToIdle = data === '\x1b' || /^[nN]$/.test(data) || /trust|sign in/i.test(e.meta.waitingReason ?? '');
       if (e.meta.status === 'waiting') this.setStatus(e, backToIdle ? 'idle' : 'working', { waitingReason: undefined, activity: backToIdle ? undefined : e.meta.activity });
+    }
+    // Answering a question Gemini showed on screen.
+    if (e.geminiAsk && (data.includes('\r') || /^[yYnNaA1-4]$/.test(data) || data === '\x1b')) {
+      e.geminiAsk = false;
+      const back = data === '\x1b' || /^[nN]$/.test(data) || /sign in/i.test(e.meta.waitingReason ?? '');
+      if (e.meta.status === 'waiting') this.setStatus(e, back ? 'idle' : 'working', { waitingReason: undefined, activity: back ? undefined : e.meta.activity });
     }
     if (e.trustWaiting && data.includes('\r')) {
       e.trustWaiting = false;
@@ -1448,7 +1651,7 @@ export class SessionManager extends EventEmitter {
     const byKey = new Map<string, Entry>();
     for (const e of this.entries.values()) if (e.meta.managed && e.meta.claudeSessionId) byKey.set(`${agentOf(e.meta)}:${e.meta.claudeSessionId.toLowerCase()}`, e);
     for (const [key, it] of Object.entries(set)) {
-      const agent: AgentKind = it.agent === 'codex' ? 'codex' : 'claude';
+      const agent: AgentKind = asAgent(it.agent);
       const conv = String(it.conv ?? '').toLowerCase();
       if (!UUID_RE.test(conv)) continue;
       const have = byKey.get(key);
@@ -1490,7 +1693,7 @@ export class SessionManager extends EventEmitter {
         alive: false,
         ranThisRun: false,
         syncedFrom: ctx.peerName,
-        transcriptPath: agent === 'codex' ? findCodexRollout(conv) : findTranscript(conv),
+        transcriptPath: transcriptOf(agent, conv),
       };
       this.entries.set(meta.id, this.newEntry(meta));
       done.push(key);
@@ -1667,16 +1870,25 @@ export class SessionManager extends EventEmitter {
   handleHook(p: HookPayload, hubId: string) {
     // Only a real conversation id is kept; it ends up on a command line when the instance is resumed.
     const sid = typeof p.session_id === 'string' && UUID_RE.test(p.session_id) ? p.session_id : '';
+    const hookAgent: AgentKind = p.agent === 'gemini' ? 'gemini' : 'claude';
     let e = hubId ? this.entries.get(hubId) : undefined;
-    // Claude Code started by hand inside a Codex terminal is a session of its own.
-    if (e && agentOf(e.meta) === 'codex') e = undefined;
+    // An agent started by hand inside another agent's terminal (Claude Code in a Codex one, agy in a Claude one)
+    // is a session of its own.
+    if (e && agentOf(e.meta) !== hookAgent) e = undefined;
     let isNew = false;
-    if (!e && sid) e = [...this.entries.values()].find((x) => x.meta.claudeSessionId === sid || x.meta.id === `ext-${sid}`);
+    if (!e && sid) e = [...this.entries.values()].find((x) => agentOf(x.meta) === hookAgent && (x.meta.claudeSessionId === sid || x.meta.id === `ext-${sid}`));
+    // agy may not pass iAgentHub's id on to its hooks: a Gemini chat started here moments ago in that folder, with no
+    // conversation yet, is the one.
+    if (!e && sid && hookAgent === 'gemini' && typeof p.cwd === 'string') {
+      const here = [...this.entries.values()].filter((x) => x.proc && agentOf(x.meta) === 'gemini' && !x.meta.claudeSessionId && samePath(path.resolve(this.runDir(x.meta)), path.resolve(String(p.cwd))));
+      if (here.length === 1) e = here[0];
+    }
     if (!e) {
       if (!sid || p.hook_event_name === 'SessionEnd') return;
       const now = Date.now();
       const meta: HubSession = {
         id: `ext-${sid}`,
+        agent: hookAgent,
         claudeSessionId: sid,
         cwd: typeof p.cwd === 'string' ? p.cwd : '',
         status: 'idle',
@@ -1692,7 +1904,8 @@ export class SessionManager extends EventEmitter {
       isNew = true;
     }
     if (sid && e.meta.claudeSessionId !== sid) e.meta.claudeSessionId = sid;
-    if (typeof p.transcript_path === 'string' && isTranscript(p.transcript_path)) e.meta.transcriptPath = p.transcript_path;
+    if (typeof p.transcript_path === 'string' && isTranscript(p.transcript_path, hookAgent)) e.meta.transcriptPath = p.transcript_path;
+    if (hookAgent === 'gemini' && sid && e.meta.managed) rememberGeminiFolder(sid, this.runDir(e.meta));
     if (!e.meta.managed && typeof p.cwd === 'string' && p.cwd) e.meta.cwd = p.cwd;
     if (e.meta.managed && e.meta.worktree && typeof p.cwd === 'string' && p.cwd && p.cwd !== e.meta.worktreePath && p.cwd.includes(e.meta.worktree))
       e.meta.worktreePath = p.cwd;
@@ -1700,9 +1913,41 @@ export class SessionManager extends EventEmitter {
     e.sawHook = true;
     e.trustWaiting = false;
 
+    // Helpers the agent runs inside its own conversation: some events are only theirs.
+    if (this.trackSubagent(e, p, hookAgent)) {
+      this.changed();
+      return;
+    }
     const status = e.meta.status;
     const sub = p.agent_id ? 'Subagent: ' : '';
     switch (p.hook_event_name) {
+      case 'SessionStart':
+        if (status === 'starting') this.setStatus(e, 'idle');
+        else this.changed();
+        break;
+      case 'GeminiInvocation': {
+        // Before each call to the model; a new message from the user starts a turn.
+        const input = typeof p.prompt === 'string' ? p.prompt : '';
+        const fresh = !!input && (input !== e.geminiInput || (status !== 'working' && Number(p.invocation ?? 0) <= 1));
+        e.geminiTool = undefined;
+        e.geminiAsk = false;
+        if (fresh) {
+          e.geminiInput = input;
+          e.geminiPrompts = (e.geminiPrompts ?? 0) + 1;
+          e.draft = false;
+          e.startPrompt = undefined;
+          const prompt = geminiPersonText(input).trim();
+          if (e.meta.managed) this.undo?.begin(e.meta.id, prompt);
+          const extra: Partial<HubSession> = { activity: 'Thinking…', waitingReason: undefined };
+          if (prompt) {
+            extra.lastPrompt = prompt;
+            if (!e.meta.firstPrompt) extra.firstPrompt = prompt;
+          }
+          this.setStatus(e, 'working', extra);
+          void this.refresh(e, false);
+        } else if (status !== 'working') this.setStatus(e, 'working', { activity: e.meta.activity ?? 'Thinking…', waitingReason: undefined });
+        break;
+      }
       case 'UserPromptSubmit': {
         const prompt = typeof p.prompt === 'string' ? p.prompt.trim() : '';
         e.draft = false;
@@ -1725,6 +1970,14 @@ export class SessionManager extends EventEmitter {
         if (!p.agent_id && tool === 'AskUserQuestion') this.setStatus(e, 'waiting', { waitingReason: 'Asking you a question' });
         else if (!p.agent_id && tool === 'ExitPlanMode') this.setStatus(e, 'waiting', { waitingReason: 'The plan is ready for your approval' });
         else this.setStatus(e, 'working', { activity: sub + describeTool(tool, p.tool_input), waitingReason: undefined });
+        if (hookAgent === 'gemini' && !p.agent_id) {
+          // agy may ask about it on screen; no hook says so (see geminiMaybeAsks).
+          const call = { text: describeTool(tool, p.tool_input), at: Date.now() };
+          e.geminiTool = call;
+          const entry = e;
+          clearTimeout(e.geminiAskTimer);
+          e.geminiAskTimer = setTimeout(() => entry.geminiTool === call && this.geminiMaybeAsks(entry), 2500);
+        }
         if (EDIT_TOOLS.has(tool)) {
           const f = localToolFile(p, e);
           this.rememberOriginal(e, f);
@@ -1733,6 +1986,12 @@ export class SessionManager extends EventEmitter {
         break;
       }
       case 'PostToolUse':
+        if (hookAgent === 'gemini') {
+          e.geminiTool = undefined;
+          e.geminiAsk = false;
+          clearTimeout(e.geminiAskTimer);
+          if (status === 'waiting') this.setStatus(e, 'working', { waitingReason: undefined });
+        }
         if (EDIT_TOOLS.has(String(p.tool_name ?? ''))) {
           const f = localToolFile(p, e);
           this.noteChanged(e, f);
@@ -1756,12 +2015,23 @@ export class SessionManager extends EventEmitter {
         break;
       }
       case 'Stop': {
+        e.geminiTool = undefined;
+        e.geminiAsk = false;
+        clearTimeout(e.geminiAskTimer);
+        // agy goes on by itself (a step it runs without the user): still working.
+        if (p.gemini_more) {
+          this.changed();
+          break;
+        }
+        // Its turn is over, so the helpers it waited for are too (ones in the background go on).
+        for (const x of e.meta.subagents ?? []) if (x.status === 'running' && !x.background) this.finishSubagent(x, 'done');
         const last = typeof p.last_assistant_message === 'string' && p.last_assistant_message.trim() ? p.last_assistant_message.trim() : e.meta.lastAssistant;
         this.setStatus(e, 'idle', { activity: undefined, waitingReason: undefined, lastAssistant: last });
         void this.refresh(e, true);
         break;
       }
       case 'StopFailure': {
+        this.endSubagents(e);
         const why = String(p.error ?? p.message ?? p.reason ?? '').trim();
         this.setStatus(e, 'error', { activity: undefined, waitingReason: why ? `Error: ${why}` : 'Stopped because of an error' });
         break;
@@ -1780,6 +2050,133 @@ export class SessionManager extends EventEmitter {
     else if (Date.now() - e.lastRefresh > 15_000) void this.refresh(e, false);
   }
 
+  /**
+   * Sub-agents: Claude's (the Agent tool, SubagentStart and SubagentStop, and events with an agent_id) and Gemini's helper
+   * conversations (events of another conversation under the same root). They are no chats of their own: the list shows
+   * them under the chat that started them. Returns true when the event is only about a helper.
+   */
+  private trackSubagent(e: Entry, p: HookPayload, agent: AgentKind): boolean {
+    const ev = String(p.hook_event_name ?? '');
+    const aid = typeof p.agent_id === 'string' ? p.agent_id : '';
+    const tool = String(p.tool_name ?? '');
+    const callId = typeof p.tool_use_id === 'string' ? p.tool_use_id : '';
+    const input = (p.tool_input && typeof p.tool_input === 'object' ? p.tool_input : {}) as Record<string, unknown>;
+    const text = (v: unknown, n: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : undefined);
+    const byAgent = (id: string) => e.meta.subagents?.find((x) => x.agentId === id);
+    const add = (x: SubAgentInfo) => {
+      const l = (e.meta.subagents ??= []);
+      // A new round once all earlier ones are done: those make room.
+      if (!l.some((y) => y.status === 'running')) l.length = 0;
+      l.push(x);
+      if (l.length > 24) l.splice(0, l.length - 24);
+      return x;
+    };
+    const ensure = (kind?: string) => byAgent(aid) ?? add({ id: aid, agentId: aid, kind, status: 'running', startedAt: Date.now() });
+    const isAgentTool = tool === 'Agent' || tool === 'Task';
+
+    if (agent === 'gemini') {
+      if (!aid) return false;
+      switch (ev) {
+        case 'GeminiInvocation': {
+          const ask = geminiPersonText(typeof p.prompt === 'string' ? p.prompt : '').trim();
+          const x = byAgent(aid) ?? add({ id: aid, agentId: aid, kind: 'Helper', task: ask.split('\n')[0].slice(0, 200) || undefined, prompt: ask.slice(0, 1500) || undefined, status: 'running', startedAt: Date.now() });
+          if (x.status !== 'running') Object.assign(x, { status: 'running', endedAt: undefined });
+          return true;
+        }
+        case 'PreToolUse': {
+          const x = ensure('Helper');
+          x.activity = describeTool(tool, p.tool_input);
+          x.steps = (x.steps ?? 0) + 1;
+          return false;
+        }
+        case 'Stop':
+        case 'StopFailure': {
+          const x = byAgent(aid);
+          if (x) {
+            this.finishSubagent(x, ev === 'Stop' ? 'done' : 'stopped');
+            const f = findGeminiTranscript(aid);
+            const said = f ? geminiTurns(f, 256 * 1024).filter((t) => t.who === 'gemini').pop()?.text : undefined;
+            if (said) x.result = said.slice(0, 1500);
+          }
+          return true;
+        }
+        case 'PostToolUse':
+          return false;
+        default:
+          return true;
+      }
+    }
+
+    if (agent !== 'claude') return false;
+    switch (ev) {
+      case 'PreToolUse':
+        if (!aid && isAgentTool) {
+          add({
+            id: callId || randomUUID(),
+            callId: callId || undefined,
+            kind: text(input.subagent_type, 60) ?? 'general-purpose',
+            task: text(input.description, 200),
+            prompt: text(input.prompt, 1500),
+            status: 'running',
+            startedAt: Date.now(),
+            background: input.run_in_background === true || undefined,
+          });
+        } else if (aid) {
+          const x = ensure(text(p.agent_type, 60));
+          x.activity = describeTool(tool, p.tool_input);
+          x.steps = (x.steps ?? 0) + 1;
+        }
+        return false;
+      case 'PostToolUse':
+        if (!aid && isAgentTool && callId) {
+          const x = e.meta.subagents?.find((y) => y.callId === callId);
+          if (x && !x.background) this.finishSubagent(x, 'done', responseText(p.tool_response));
+        }
+        return false;
+      case 'SubagentStart': {
+        if (!aid) return true;
+        const type = text(p.agent_type, 60);
+        const waiting = (e.meta.subagents ?? []).filter((y) => !y.agentId && y.status === 'running');
+        const x = byAgent(aid) ?? waiting.find((y) => !type || y.kind === type) ?? waiting[0];
+        if (x) x.agentId = aid;
+        else add({ id: aid, agentId: aid, kind: type, status: 'running', startedAt: Date.now() });
+        return true;
+      }
+      case 'SubagentStop': {
+        const x = aid ? byAgent(aid) : undefined;
+        if (!x) return true;
+        this.finishSubagent(x, 'done', text(p.last_assistant_message, 1500));
+        const file = text(p.agent_transcript_path, 2000);
+        if (!x.result && file)
+          void readTranscriptInfo(file, { tail: 256 * 1024 })
+            .then((i) => {
+              if (i?.lastAssistant && !x.result) {
+                x.result = i.lastAssistant.slice(0, 1500);
+                this.changed();
+              }
+            })
+            .catch(() => {});
+        return true;
+      }
+      default:
+        // Anything else a helper says (its own permission questions still count for the chat).
+        return !!aid && ev !== 'PermissionRequest' && ev !== 'Notification' && ev !== 'PostToolUse';
+    }
+  }
+
+  private finishSubagent(x: SubAgentInfo, status: 'done' | 'stopped', result?: string) {
+    if (x.status !== 'running') return;
+    x.status = status;
+    x.endedAt = Date.now();
+    x.activity = undefined;
+    if (result) x.result = result.slice(0, 1500);
+  }
+
+  /** The chat ended or failed: its helpers did too. */
+  private endSubagents(e: Entry) {
+    for (const x of e.meta.subagents ?? []) this.finishSubagent(x, 'stopped');
+  }
+
   /** Pulls title and summary from the transcript file. */
   private async refresh(e: Entry, force: boolean) {
     const now = Date.now();
@@ -1791,6 +2188,20 @@ export class SessionManager extends EventEmitter {
       return;
     }
     e.lastRefresh = now;
+    if (agentOf(e.meta) === 'gemini') {
+      const gf = e.meta.transcriptPath ?? (e.meta.claudeSessionId ? findGeminiTranscript(e.meta.claudeSessionId) : undefined);
+      if (!gf) return;
+      e.meta.transcriptPath = gf;
+      const gi = await readGeminiInfo(gf);
+      if (!gi || !this.entries.has(e.meta.id)) return;
+      const m = e.meta;
+      if (gi.title) m.aiTitle = gi.title;
+      if (!m.firstPrompt && gi.firstPrompt) m.firstPrompt = gi.firstPrompt;
+      if (gi.lastPrompt) m.lastPrompt = gi.lastPrompt;
+      if (gi.lastAssistant && (m.status !== 'working' || !m.lastAssistant)) m.lastAssistant = gi.lastAssistant;
+      this.changed();
+      return;
+    }
     if (agentOf(e.meta) === 'codex') {
       const cf = e.meta.transcriptPath ?? (e.meta.claudeSessionId ? findCodexRollout(e.meta.claudeSessionId) : undefined);
       if (!cf) return;

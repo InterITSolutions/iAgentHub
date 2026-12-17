@@ -1,10 +1,11 @@
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import type { HistoryItem, SearchHit, UsageInfo } from '../shared/types';
+import type { AgentKind, HistoryItem, SearchHit, UsageInfo } from '../shared/types';
 import { isBigModel, withCompact } from './compact';
 import { PROJECTS_DIR } from './paths';
 import { listCodexHistory, parseCodexLine, searchCodex } from './codex';
+import { listGeminiHistory, parseGeminiLine, searchGemini } from './gemini';
 
 export { PROJECTS_DIR };
 
@@ -178,7 +179,7 @@ export async function listHistory(limit = 80): Promise<HistoryItem[]> {
   try {
     dirs = await fs.readdir(PROJECTS_DIR);
   } catch {
-    return [];
+    // No Claude conversations yet: Codex and Gemini ones are still listed below.
   }
   for (const d of dirs) {
     const dir = path.join(PROJECTS_DIR, d);
@@ -227,7 +228,12 @@ export async function listHistory(limit = 80): Promise<HistoryItem[]> {
   }
   // Codex conversations join the same list, newest first: all of them, also the old ones Codex packed.
   const codex = await listCodexHistory(CODEX_HISTORY_MAX).catch(() => [] as HistoryItem[]);
-  const all = [...out, ...codex].sort((a, b) => b.mtime - a.mtime);
+  // Gemini's (Antigravity CLI) too.
+  const gemini = await listGeminiHistory(300).catch((e) => {
+    console.error('[history] gemini', e);
+    return [] as HistoryItem[];
+  });
+  const all = [...out, ...codex, ...gemini].sort((a, b) => b.mtime - a.mtime);
   historyCache = { at: Date.now(), items: all };
   return all;
 }
@@ -332,7 +338,7 @@ function snippetAround(text: string, lower: string, term: string): string {
 let instanceSearchGen = 0;
 
 /** Searches the conversations of the instances in the sidebar: which ones hold every word, with a piece of text around it. A newer search cancels an older one. */
-export async function searchInstanceFiles(items: { id: string; file: string; agent: 'claude' | 'codex' }[], query: string): Promise<{ id: string; snippet: string }[]> {
+export async function searchInstanceFiles(items: { id: string; file: string; agent: AgentKind }[], query: string): Promise<{ id: string; snippet: string }[]> {
   const gen = ++instanceSearchGen;
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return [];
@@ -358,6 +364,9 @@ export async function searchInstanceFiles(items: { id: string; file: string; age
           if (it.agent === 'codex') {
             const e = parseCodexLine(line);
             if (e && (e.kind === 'prompt' || e.kind === 'answer')) text = e.text;
+          } else if (it.agent === 'gemini') {
+            const e = parseGeminiLine(line);
+            if (e && (e.kind === 'user' || e.kind === 'answer')) text = e.text;
           } else {
             if (line.length < 10 || line.length > MAX_LINE) continue;
             if (!line.includes('"user"') && !line.includes('"assistant"')) continue;
@@ -452,6 +461,7 @@ export async function searchTranscripts(query: string, limit = 40): Promise<Sear
   );
   if (gen !== searchGen) return [];
   const codex = await searchCodex(terms, limit, () => gen === searchGen, snippetAround).catch(() => [] as SearchHit[]);
+  const gemini = await searchGemini(terms, limit, () => gen === searchGen, snippetAround).catch(() => [] as SearchHit[]);
   if (gen !== searchGen) return [];
-  return [...hits, ...codex].sort((a, b) => b.mtime - a.mtime).slice(0, limit);
+  return [...hits, ...codex, ...gemini].sort((a, b) => b.mtime - a.mtime).slice(0, limit);
 }

@@ -1,6 +1,6 @@
 export type SessionStatus = 'starting' | 'working' | 'waiting' | 'idle' | 'ended' | 'error';
 
-export type AgentKind = 'claude' | 'codex';
+export type AgentKind = 'claude' | 'codex' | 'gemini';
 
 export interface TokenCounts {
   input: number;
@@ -39,6 +39,31 @@ export interface DailyProject {
 export interface Daily {
   day: string;
   projects: DailyProject[];
+}
+
+/** A helper an agent runs inside its own conversation: not a chat of its own, shown under the chat that started it. */
+export interface SubAgentInfo {
+  /** The agent's own id for it, or the id of the call that started it until it reports. */
+  id: string;
+  agentId?: string;
+  callId?: string;
+  /** Its kind, e.g. Explore, Plan, general-purpose. */
+  kind?: string;
+  /** What it was asked to do, in a few words. */
+  task?: string;
+  /** The start of what it was told. */
+  prompt?: string;
+  status: 'running' | 'done' | 'stopped';
+  startedAt: number;
+  endedAt?: number;
+  /** What it does now. */
+  activity?: string;
+  /** Tool calls it made. */
+  steps?: number;
+  /** The start of its answer. */
+  result?: string;
+  /** Runs on while its chat goes on. */
+  background?: boolean;
 }
 
 export interface HubSession {
@@ -104,6 +129,10 @@ export interface HubSession {
   model?: string;
   /** Its place in a team led by a manager. */
   team?: TeamRef;
+  /** Gemini: the mark of iAgentHub's instructions this conversation was given last. */
+  hubMark?: string;
+  /** Helpers the agent started inside its own conversation (Claude's sub-agents, Gemini's helper conversations), while iAgentHub runs. */
+  subagents?: SubAgentInfo[];
   /** Another instance opened it with a task (asked by the user there); its answers go back to that one. */
   openedBy?: OpenedBy;
   /** Cross-check: the chat whose changes this one checks (it only reads). */
@@ -131,7 +160,7 @@ export interface TeamRef {
 
 /** One thing said in a conversation that Claude and Codex share. */
 export interface SharedChatTurn {
-  who: 'user' | 'claude' | 'codex';
+  who: 'user' | AgentKind;
   text: string;
   at: number;
   /** The instance that said it (Claude or Codex). */
@@ -259,6 +288,7 @@ export interface DevicesState {
     count: number;
     claude: number;
     codex: number;
+    gemini?: number;
     /** Its folder name, and where Create here / Get from Git puts it. */
     name: string;
     target: string;
@@ -293,7 +323,7 @@ export interface MediaFile {
 }
 
 export interface ToolState {
-  key: 'claude' | 'codex' | 'git' | 'gh';
+  key: 'claude' | 'codex' | 'gemini' | 'git' | 'gh';
   label: string;
   why: string;
   installed: boolean;
@@ -807,6 +837,8 @@ export interface UsageState {
   week?: UsageWindow;
   /** The same for a Codex (ChatGPT) plan, read from Codex's conversation files. */
   codex?: { fiveHour?: UsageWindow; week?: UsageWindow; plan?: string; at: number };
+  /** The same for Gemini in the Antigravity CLI, when it tells it. */
+  gemini?: { fiveHour?: UsageWindow; week?: UsageWindow; plan?: string; at: number };
   /** When Claude Code last reported it (0: never). */
   at: number;
   /** The user has a status line of their own, so the app does not add one. */
@@ -1101,6 +1133,9 @@ export interface HubApi {
   codexUpdateRun(): Promise<CodexUpdateState>;
   onCodexUpdate(cb: (u: CodexUpdateState) => void): () => void;
   codexLogin(): Promise<CodexState>;
+  /** The Antigravity CLI (agy), which runs Gemini: installed and signed in. */
+  gemini(): Promise<CodexState>;
+  geminiLogin(): Promise<CodexState>;
   prompts(): Promise<SavedPrompt[]>;
   setPrompts(list: SavedPrompt[]): Promise<SavedPrompt[]>;
   telegram(): Promise<TelegramState>;
@@ -1155,8 +1190,8 @@ export interface HubApi {
   onChats(cb: (c: SharedChat[]) => void): () => void;
   /** Brings the other agent into this conversation; gives its instance id. */
   chatJoin(id: string, agent: AgentKind, size: { cols: number; rows: number }): Promise<string>;
-  /** Writes to Claude, Codex or both in a shared chat. */
-  chatSay(chatId: string, to: 'claude' | 'codex' | 'both', text: string): Promise<void>;
+  /** Writes to one agent of a shared chat, or to all of them. */
+  chatSay(chatId: string, to: AgentKind | 'all', text: string): Promise<void>;
   /** Takes an instance out of its shared chat. */
   chatLeave(id: string): Promise<void>;
   /** Agents and models a team may use. */
