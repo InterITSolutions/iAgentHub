@@ -1,6 +1,13 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.42',
+    date: '17 Dec 2026',
+    items: [
+      "Shared chat: Claude, Codex and Gemini each have a button above the message box. Turn on one, any two or all of them, and the message goes to those you chose. An agent that is not in the chat yet shows as + Gemini (or + Codex, + Claude); a click brings it in and it is chosen at once. \"Both\" is gone; with three agents, All chooses every one",
+    ],
+  },
+  {
     version: '1.6.41',
     date: '17 Dec 2026',
     items: [

@@ -401,18 +401,21 @@ export class ChatManager extends EventEmitter {
     this.save();
   }
 
-  /** The user writes to one agent of the shared chat, or to all of them; each also gets what it missed. */
-  say(chatId: string, to: AgentKind | 'all' | 'both', raw: string) {
+  /** The user writes to one agent of the shared chat, to some of them, or to all of them; each also gets what it missed. */
+  say(chatId: string, to: AgentKind | AgentKind[] | 'all' | 'both', raw: string) {
     const c = this.chats.find((x) => x.id === chatId);
     if (!c) throw new Error('That shared chat is not there any more.');
     const text = String(raw ?? '').trim().slice(0, MAX_TURN);
     if (!text) throw new Error('Write the message first.');
     const everyone = to === 'all' || to === 'both';
+    const wanted: AgentKind[] = everyone ? [] : Array.isArray(to) ? [...new Set(to)] : [to as AgentKind];
+    if (!everyone && !wanted.length) throw new Error('Choose who gets the message first.');
     const all = this.d.sessions.list();
-    const targets = c.members
-      .map((m) => all.find((x) => x.id === m && x.managed && x.alive))
-      .filter((x): x is HubSession => !!x && (everyone || asAgent(x.agent) === to));
-    if (!targets.length) throw new Error(everyone ? 'None of them is open. Open them first.' : `${AGENT(to as AgentKind)} is not open. Open it first.`);
+    const open = c.members.map((m) => all.find((x) => x.id === m && x.managed && x.alive)).filter((x): x is HubSession => !!x);
+    const targets = open.filter((x) => everyone || wanted.includes(asAgent(x.agent)));
+    const closed = wanted.filter((a) => !open.some((x) => asAgent(x.agent) === a));
+    if (closed.length) throw new Error(`${closed.map((a) => AGENT(a)).join(' and ')} ${closed.length > 1 ? 'are' : 'is'} not open. Open it first.`);
+    if (!targets.length) throw new Error('None of them is open. Open them first.');
     const parts = targets.map((t) => {
       const news = this.unseen(c, t);
       // With the other agents' words comes how to answer them.

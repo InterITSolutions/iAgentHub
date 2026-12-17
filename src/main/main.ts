@@ -1863,7 +1863,13 @@ function registerIpc() {
     if (a === 'gemini' && !geminiCommand()) throw new Error('Gemini (the Antigravity CLI) is not installed yet. Install it in Settings → Claude, Codex and Gemini.');
     return chats.join(String(id), a, size ?? { cols: 140, rows: 38 });
   });
-  ipcMain.handle('hub:chatSay', (_e, chatId: string, to: string, text: string) => chats.say(String(chatId), to === 'all' || to === 'both' ? 'all' : asAgent(to), String(text ?? '')));
+  ipcMain.handle('hub:chatSay', (_e, chatId: string, to: unknown, text: string) =>
+    chats.say(
+      String(chatId),
+      Array.isArray(to) ? to.slice(0, 8).map((a) => asAgent(String(a))) : to === 'all' || to === 'both' ? 'all' : asAgent(String(to)),
+      String(text ?? ''),
+    ),
+  );
   ipcMain.handle('hub:chatLeave', (_e, id: string) => chats.leave(String(id)));
   ipcMain.handle('hub:teamModels', async () => {
     codexInstalled = (await codexState().catch(() => ({ installed: codexInstalled }))).installed;

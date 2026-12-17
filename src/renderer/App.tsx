@@ -1677,10 +1677,16 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                   onSelect={(id) => setSelectedId(id)}
                   onError={setToast}
                   onJoin={(agent) =>
-                    void hub
+                    hub
                       .chatJoin(selected.id, agent, sizeRef.current)
-                      .then((id) => addView([...c.members, id]))
-                      .catch((e) => setToast(errorText(e)))
+                      .then((id) => {
+                        addView([...c.members, id]);
+                        return true;
+                      })
+                      .catch((e) => {
+                        setToast(errorText(e));
+                        return false;
+                      })
                   }
                 />
               ) : null;

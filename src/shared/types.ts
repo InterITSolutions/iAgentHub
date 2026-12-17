@@ -1191,7 +1191,7 @@ export interface HubApi {
   /** Brings the other agent into this conversation; gives its instance id. */
   chatJoin(id: string, agent: AgentKind, size: { cols: number; rows: number }): Promise<string>;
   /** Writes to one agent of a shared chat, or to all of them. */
-  chatSay(chatId: string, to: AgentKind | 'all', text: string): Promise<void>;
+  chatSay(chatId: string, to: AgentKind | AgentKind[] | 'all', text: string): Promise<void>;
   /** Takes an instance out of its shared chat. */
   chatLeave(id: string): Promise<void>;
   /** Agents and models a team may use. */
