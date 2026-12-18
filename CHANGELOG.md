@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.47 (18 Dec 2026)
+
+- Voice dictation tells you which part failed: Cloudflare Access did not take the Client ID and Secret (or the server needs them), your speech server did not take its token, it does not have the model, or the address leads to a web page instead of the speech API. Before, a wrong Cloudflare secret looked like a wrong server token
+- Check the connection (Settings → Voice dictation): Check your server sends one second of silence all the way through Cloudflare Access, the token and the model, and shows each step with ✓ or ✗ and how long the answer took. Check OpenAI asks only whether it knows your key and model, which costs nothing
+- How fast it is (Settings → Voice dictation): the last recordings from iAgentHub and Telegram with their length, how long the text took, through which service and whether it worked, and per service the average and how it compares with the speaking time. Only numbers are kept, never what was said
+- A microphone level while you dictate and while Record 5 seconds runs; when nothing comes in for three seconds it says No sound from the microphone, so a muted headset or a Remote Desktop without the microphone shows at once
+- No speech server of your own? InterIT Solutions runs one for €15 a month: Write to us in Settings → Voice dictation opens an email to info@interit.tech, and you get the address, the token and the Cloudflare Access keys to enter
+
 ## 1.6.46 (18 Dec 2026)
 
 - Sounds (Settings → Terminal and alerts): a short sound when a chat needs you, when an agent asks to use a server, when a chat stops with an error and, if you turn it on, when a chat is done. Each has its own tune, Try plays it, and the volume is yours to set. Not for the chat you are looking at, several at once make one sound, and over Remote Desktop it plays on your computer. The microphone for Voice dictation is always at the top now; before it is set up, a click opens Settings → Voice dictation

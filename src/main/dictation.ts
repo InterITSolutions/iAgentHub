@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { safeStorage } from 'electron';
-import type { DictationSettings, DictationState } from '../shared/types';
+import type { DictationCheckStep, DictationRun, DictationSettings, DictationState, DictationStats } from '../shared/types';
 
 /**
  * Voice dictation: speech to text through the user's own speech server or OpenAI. Both take the same request
@@ -78,6 +78,11 @@ export function toLatin(text: string): string {
 
 export class Dictation {
   private data: Stored;
+  /** The last recordings: how long they were and how long the text took. Only numbers, never what was said. */
+  private runs: DictationRun[] = [];
+  private statsFile: string;
+  /** Called after each recording, so the window can show the new numbers. */
+  onRun?: () => void;
 
   constructor(private file: string) {
     let d: Partial<Stored> = {};
@@ -87,6 +92,61 @@ export class Dictation {
       /* not set up yet */
     }
     this.data = { ...DEFAULTS, ...d };
+    this.statsFile = path.join(path.dirname(file), 'dictation-stats.json');
+    try {
+      const r = JSON.parse(fs.readFileSync(this.statsFile, 'utf8')) as { runs?: DictationRun[] };
+      if (Array.isArray(r.runs)) this.runs = r.runs.slice(-KEEP_RUNS);
+    } catch {
+      /* none yet */
+    }
+  }
+
+  // ---------- how fast it is ----------
+
+  stats(): DictationStats {
+    const summary: DictationStats['summary'] = [];
+    for (const via of ['server', 'openai'] as const) {
+      const all = this.runs.filter((r) => r.via === via);
+      if (!all.length) continue;
+      const ok = all.filter((r) => r.ok);
+      const timed = ok.filter((r) => typeof r.seconds === 'number' && r.seconds > 0);
+      summary.push({
+        via,
+        count: ok.length,
+        failed: all.length - ok.length,
+        seconds: timed.reduce((a, r) => a + (r.seconds ?? 0), 0),
+        waitMs: ok.reduce((a, r) => a + r.waitMs, 0),
+        timed: timed.length,
+        timedWaitMs: timed.reduce((a, r) => a + r.waitMs, 0),
+      });
+    }
+    return { recent: this.runs.slice(-15).reverse(), summary };
+  }
+
+  clearStats(): DictationStats {
+    this.runs = [];
+    this.saveStats();
+    return this.stats();
+  }
+
+  private addRun(r: DictationRun) {
+    this.runs.push(r);
+    if (this.runs.length > KEEP_RUNS) this.runs = this.runs.slice(-KEEP_RUNS);
+    this.saveStats();
+    try {
+      this.onRun?.();
+    } catch {
+      /* the window may be gone */
+    }
+  }
+
+  private saveStats() {
+    try {
+      fs.mkdirSync(path.dirname(this.statsFile), { recursive: true });
+      fs.writeFileSync(this.statsFile, JSON.stringify({ runs: this.runs }), { encoding: 'utf8', mode: 0o600 });
+    } catch (e) {
+      console.error('[dictation] stats save failed', e);
+    }
   }
 
   state(): DictationState {
@@ -163,7 +223,7 @@ export class Dictation {
    * The recording as text: through the first choice, and through the other one when the first does not answer and
    * the user allowed that. Serbian always in Latin letters, never Cyrillic.
    */
-  async transcribe(audio: Buffer, mime: string, name = 'speech.webm'): Promise<Transcript> {
+  async transcribe(audio: Buffer, mime: string, name = 'speech.webm', opts: { seconds?: number; from?: 'app' | 'telegram' } = {}): Promise<Transcript> {
     const d = this.data;
     if (!d.enabled) throw new Error('Voice dictation is off. Turn it on in Settings → Voice dictation.');
     if (!audio.length) throw new Error('Nothing was recorded. Check the microphone.');
@@ -174,12 +234,85 @@ export class Dictation {
     if (!this.usable(first) && !backup) {
       throw new Error(first === 'openai' ? 'Set your OpenAI API key in Settings → Voice dictation.' : 'Set the address of your speech server in Settings → Voice dictation.');
     }
-    if (!this.usable(first)) return { text: await this.once(other, audio, mime, name, false), via: other, fellBack: `${LABEL[first]} is not set up` };
+    const t0 = Date.now();
+    const seconds = typeof opts.seconds === 'number' && opts.seconds > 0 && opts.seconds < 3600 ? Math.round(opts.seconds * 10) / 10 : undefined;
+    const from = opts.from ?? 'app';
+    let via: Provider = first;
     try {
-      return { text: await this.once(first, audio, mime, name, backup), via: first };
+      let res: Transcript;
+      if (!this.usable(first)) {
+        via = other;
+        res = { text: await this.once(other, audio, mime, name, false), via: other, fellBack: `${LABEL[first]} is not set up` };
+      } else {
+        try {
+          res = { text: await this.once(first, audio, mime, name, backup), via: first };
+        } catch (e) {
+          if (!backup || !(e instanceof NoAnswer)) throw e;
+          via = other;
+          res = { text: await this.once(other, audio, mime, name, false), via: other, fellBack: e.message };
+        }
+      }
+      this.addRun({ at: t0, via: res.via, seconds, waitMs: Date.now() - t0, ok: true, fellBack: res.fellBack ? true : undefined, from });
+      return res;
     } catch (e) {
-      if (!backup || !(e instanceof NoAnswer)) throw e;
-      return { text: await this.once(other, audio, mime, name, false), via: other, fellBack: e.message };
+      this.addRun({ at: t0, via, seconds, waitMs: Date.now() - t0, ok: false, from, error: (e as Error).message.slice(0, 200) });
+      throw e;
+    }
+  }
+
+  /**
+   * Settings → Check the connection: the way to a service step by step, so you see which part fails. Your server gets
+   * one second of silence (all the way through Cloudflare Access, the token and the model); OpenAI is only asked
+   * whether it knows the key and the model, which costs nothing.
+   */
+  async check(p: Provider): Promise<{ steps: DictationCheckStep[]; ms?: number }> {
+    const d = this.data;
+    if (p === 'openai') {
+      const key = this.secret('openaiKey');
+      if (!key) return { steps: [{ label: 'API key', state: 'fail', note: 'Not set.' }] };
+      const t0 = Date.now();
+      let r: Response;
+      try {
+        r = await fetch(`${OPENAI_BASE}/models/${encodeURIComponent(d.openaiModel)}`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20_000) });
+      } catch (e) {
+        const m = (e as Error).name === 'TimeoutError' ? 'no answer in time' : (e as Error).message;
+        return { steps: [{ label: 'Reach OpenAI', state: 'fail', note: m }, { label: 'API key', state: 'skip', note: 'Not checked' }, { label: 'Model', state: 'skip', note: 'Not checked' }] };
+      }
+      const ms = Date.now() - t0;
+      const reach: DictationCheckStep = { label: 'Reach OpenAI', state: 'ok', note: `${ms} ms` };
+      if (r.status === 401) return { steps: [reach, { label: 'API key', state: 'fail', note: 'OpenAI did not take the API key.' }, { label: 'Model', state: 'skip', note: 'Not checked' }] };
+      if (r.status === 404) return { steps: [reach, { label: 'API key', state: 'ok' }, { label: 'Model', state: 'fail', note: `OpenAI does not know the model "${d.openaiModel}".` }] };
+      if (!r.ok) return { steps: [reach, { label: 'API key', state: 'fail', note: `OpenAI answered ${r.status}.` }, { label: 'Model', state: 'skip', note: 'Not checked' }] };
+      return { ms, steps: [reach, { label: 'API key', state: 'ok' }, { label: 'Model', state: 'ok', note: d.openaiModel }] };
+    }
+    if (!d.serverUrl) return { steps: [{ label: 'Server address', state: 'fail', note: 'Not set.' }] };
+    const hasCf = !!(d.cfAccessId && d.cfAccessSecret);
+    const hasToken = !!d.serverToken;
+    const steps: [Step, string][] = [
+      ['reach', 'Reach the server'],
+      ['cloudflare', 'Cloudflare Access'],
+      ['token', 'Token'],
+      ['model', 'Model'],
+      ['answer', 'Speech to text'],
+    ];
+    const passed = (k: Step, label: string, ms?: number): DictationCheckStep => {
+      if (k === 'cloudflare' && !hasCf) return { label, state: 'skip', note: 'Not used' };
+      if (k === 'token' && !hasToken) return { label, state: 'ok', note: 'None needed' };
+      if (k === 'model') return { label, state: 'ok', note: d.serverModel };
+      if (k === 'answer' && ms !== undefined) return { label, state: 'ok', note: `Answered in ${(ms / 1000).toFixed(1)} s` };
+      return { label, state: 'ok' };
+    };
+    const t0 = Date.now();
+    try {
+      await this.once('server', silentWav(), 'audio/wav', 'check.wav', false);
+      const ms = Date.now() - t0;
+      return { ms, steps: steps.map(([k, label]) => passed(k, label, ms)) };
+    } catch (e) {
+      const at = e instanceof DictError ? e.step : 'answer';
+      const idx = steps.findIndex(([k]) => k === at);
+      return {
+        steps: steps.map(([k, label], i) => (i < idx ? passed(k, label) : i === idx ? { label, state: 'fail', note: (e as Error).message } : { label, state: 'skip', note: 'Not checked' })),
+      };
     }
   }
 
@@ -214,12 +347,22 @@ export class Dictation {
     const limit = quick ? Math.min(120_000, 20_000 + Math.round(audio.length / 2000)) : 120_000;
     let r: Response;
     try {
-      r = await fetch(`${base}/audio/transcriptions`, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(limit) });
+      // Not followed: a sign-in page of Cloudflare Access would otherwise come back as if it were the text.
+      r = await fetch(`${base}/audio/transcriptions`, { method: 'POST', headers, body: form, redirect: 'manual', signal: AbortSignal.timeout(limit) });
     } catch (e) {
       const m = (e as Error).name === 'TimeoutError' ? 'no answer in time' : (e as Error).message;
       throw new NoAnswer(openai ? `OpenAI could not be reached (${m}).` : `Your speech server could not be reached at ${base} (${m}).`);
     }
     const body = await r.text();
+    const hasCf = !!(cfId && cfSecret);
+    const cfRefused = hasCf
+      ? 'Cloudflare Access did not take the Client ID and Secret. Enter both again under Your own speech server; a new secret made in Cloudflare replaces the old one.'
+      : 'Cloudflare Access turned the recording away: this server needs a Cloudflare Access Client ID and Secret, under Your own speech server.';
+    if (r.status >= 300 && r.status < 400) {
+      const to = r.headers.get('location') ?? '';
+      if (!openai && /cloudflareaccess\.com/i.test(to)) throw new DictError(cfRefused, 'cloudflare');
+      throw new DictError(`${who} sent the recording on to ${to.slice(0, 120) || 'another address'}: check the address (it usually ends in /v1).`, 'reach');
+    }
     if (!r.ok) {
       let msg = body.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
       try {
@@ -228,12 +371,22 @@ export class Dictation {
       } catch {
         /* plain text */
       }
-      if (r.status === 401) throw new Error(openai ? 'OpenAI did not take the API key.' : 'Your speech server did not take the token.');
-      if (r.status === 403) throw new Error(openai ? 'OpenAI refused the request (403).' : 'Your speech server was refused (403): check the Cloudflare Access Client ID and Secret.');
+      msg = msg.replace(/[.\s]+$/, '');
+      // Cloudflare Access answers for itself (401 or 403 with its own page) before the server is ever asked.
+      if (!openai && (r.status === 401 || r.status === 403) && (r.headers.has('cf-access-domain') || /Cloudflare Access/i.test(body))) throw new DictError(cfRefused, 'cloudflare');
+      if (r.status === 401) {
+        if (openai) throw new DictError('OpenAI did not take the API key.', 'token');
+        throw new DictError(key ? 'Your speech server did not take the token: it has to be the API_KEY set on the server.' : 'Your speech server wants a token (its API_KEY): set it under Your own speech server.', 'token');
+      }
+      if (r.status === 403) throw new DictError(openai ? `OpenAI refused the request (403)${msg ? `: ${msg.slice(0, 160)}` : ''}.` : `Your speech server refused the recording (403)${msg ? `: ${msg.slice(0, 160)}` : ''}. Its proxy has to let POST /v1/audio/transcriptions through.`, 'token');
+      const model = openai ? d.openaiModel : d.serverModel;
+      if ((r.status === 404 || r.status === 400 || r.status === 422) && /model/i.test(msg)) throw new DictError(`${who} does not have the model "${model}"${msg ? `: ${msg.slice(0, 160)}` : ''}.`, 'model');
+      if (r.status === 404) throw new DictError(openai ? `OpenAI does not know the model "${model}".` : `Your speech server has no speech API at ${base}: the address usually ends in /v1.`, openai ? 'model' : 'reach');
       // Down, overloaded or the tunnel has no connection: the backup may take it.
-      if (r.status >= 500 || r.status === 429 || r.status === 408) throw new NoAnswer(`${who} answered ${r.status}${msg ? `: ${msg.slice(0, 120)}` : ''}.`);
-      throw new Error(`${who} answered ${r.status}: ${msg}`);
+      if (r.status >= 500 || r.status === 429 || r.status === 408) throw new NoAnswer(`${who} answered ${r.status}${msg ? `: ${msg.slice(0, 120)}` : ''}.`, 'answer');
+      throw new DictError(`${who} answered ${r.status}: ${msg}`, 'answer');
     }
+    if (/text\/html/i.test(r.headers.get('content-type') ?? '')) throw new DictError(`${who} answered with a web page instead of the text: check the address (it usually ends in /v1).`, 'reach');
     let text = body;
     try {
       const j = JSON.parse(body) as { text?: unknown };
@@ -245,8 +398,47 @@ export class Dictation {
   }
 }
 
+/** Where on the way to the text it went wrong, for Check the connection. */
+type Step = 'reach' | 'cloudflare' | 'token' | 'model' | 'answer';
+
+class DictError extends Error {
+  constructor(
+    message: string,
+    readonly step: Step,
+  ) {
+    super(message);
+  }
+}
+
 /** The first choice did not answer at all (down, unreachable, too slow, server error): the backup may be tried. */
-class NoAnswer extends Error {}
+class NoAnswer extends DictError {
+  constructor(message: string, step: Step = 'reach') {
+    super(message, step);
+  }
+}
+
+/** Recordings kept for How fast it is. */
+const KEEP_RUNS = 100;
+
+/** One second of silence as a WAV file (16 kHz, mono, 16 bit): enough to try the whole way to the text. */
+function silentWav(seconds = 1, rate = 16000): Buffer {
+  const n = seconds * rate * 2;
+  const b = Buffer.alloc(44 + n);
+  b.write('RIFF', 0);
+  b.writeUInt32LE(36 + n, 4);
+  b.write('WAVE', 8);
+  b.write('fmt ', 12);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate * 2, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write('data', 36);
+  b.writeUInt32LE(n, 40);
+  return b;
+}
 
 type Provider = 'server' | 'openai';
 const LABEL: Record<Provider, string> = { server: 'Your speech server', openai: 'OpenAI' };

@@ -40,6 +40,7 @@ import { registerStats } from './stats';
 import { PromptStore } from './prompts';
 import { TelegramManager } from './telegram';
 import { Dictation } from './dictation';
+import { SPEECH_SERVICE_EMAIL } from '../shared/speechService';
 import { asPaste } from '../shared/paste';
 import { IMonitoringManager, type IMonitoringProblems } from './imonitoring';
 import { UpdateChecker } from './updates';
@@ -670,10 +671,11 @@ async function init() {
   prompts = new PromptStore(path.join(hubDir, 'prompts.json'));
   groups = new GroupStore(path.join(hubDir, 'groups.json'));
   dictation = new Dictation(path.join(hubDir, 'dictation.json'));
+  dictation.onRun = () => send('hub:dictationStats', dictation.stats());
   telegram = new TelegramManager(path.join(hubDir, 'telegram.json'), {
     dictationReady: () => dictation.ready(),
     dictationMode: () => dictation.mode(),
-    transcribe: (audio, mime, name) => dictation.transcribe(audio, mime, name),
+    transcribe: (audio, mime, name, seconds) => dictation.transcribe(audio, mime, name, { seconds, from: 'telegram' }),
     list: () => manager.list(),
     write: (id, data) => manager.write(id, data),
     say: (id, text) => manager.say(id, text),
@@ -1921,9 +1923,32 @@ function registerIpc() {
     send('hub:dictation', st);
     return st;
   });
-  ipcMain.handle('hub:transcribe', async (_e, audio: ArrayBuffer | Uint8Array, mime: string) => {
+  ipcMain.handle('hub:transcribe', async (_e, audio: ArrayBuffer | Uint8Array, mime: string, seconds?: number) => {
     const buf = Buffer.from(audio instanceof ArrayBuffer ? new Uint8Array(audio) : audio);
-    return dictation.transcribe(buf, String(mime || 'audio/webm'), /ogg/.test(String(mime)) ? 'speech.ogg' : /mp4|m4a/.test(String(mime)) ? 'speech.m4a' : 'speech.webm');
+    const name = /ogg/.test(String(mime)) ? 'speech.ogg' : /mp4|m4a/.test(String(mime)) ? 'speech.m4a' : 'speech.webm';
+    return dictation.transcribe(buf, String(mime || 'audio/webm'), name, { seconds: typeof seconds === 'number' ? seconds : undefined, from: 'app' });
+  });
+  ipcMain.handle('hub:dictationCheck', (_e, provider: string) => dictation.check(provider === 'openai' ? 'openai' : 'server'));
+  ipcMain.handle('hub:dictationStats', () => dictation.stats());
+  ipcMain.handle('hub:clearDictationStats', () => {
+    const st = dictation.clearStats();
+    send('hub:dictationStats', st);
+    return st;
+  });
+  // Only this one address and text: nothing from the window goes into it.
+  ipcMain.handle('hub:dictationContact', async () => {
+    const subject = 'iAgentHub speech server';
+    const body = [
+      'Hello,',
+      '',
+      'I would like to use your speech server for voice dictation in iAgentHub (15 EUR a month).',
+      '',
+      'Name and company:',
+      'How many people would use it:',
+      '',
+      `iAgentHub ${app.getVersion()} on ${process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux'}`,
+    ].join('\r\n');
+    await shell.openExternal(`mailto:${SPEECH_SERVICE_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`);
   });
   ipcMain.handle('hub:dictateTo', async (_e, id: string, text: string, sendIt: boolean) => {
     const s = manager.list().find((x) => x.id === String(id) && x.managed && x.alive);

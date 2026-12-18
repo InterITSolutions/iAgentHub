@@ -1082,6 +1082,34 @@ export interface DictationState extends DictationSettings {
   ready: boolean;
 }
 
+/** One step of Settings → Voice dictation → Check the connection. */
+export interface DictationCheckStep {
+  label: string;
+  state: 'ok' | 'fail' | 'skip';
+  note?: string;
+}
+
+/** One recording turned into text (or not): how long it was and how long it took. */
+export interface DictationRun {
+  at: number;
+  via: 'server' | 'openai';
+  /** Length of the recording in seconds, when known. */
+  seconds?: number;
+  /** From sending the recording to having the text, in ms. */
+  waitMs: number;
+  ok: boolean;
+  /** The backup was used. */
+  fellBack?: boolean;
+  from: 'app' | 'telegram';
+  error?: string;
+}
+
+export interface DictationStats {
+  recent: DictationRun[];
+  /** Per service, over the recordings kept (the last 100). */
+  summary: { via: 'server' | 'openai'; count: number; failed: number; seconds: number; waitMs: number; timed: number; timedWaitMs: number }[];
+}
+
 export interface HubApi {
   platform: string;
   info(): Promise<AppInfo>;
@@ -1255,7 +1283,14 @@ export interface HubApi {
     patch: Partial<DictationSettings> & { serverToken?: string | null; openaiKey?: string | null; cfAccessId?: string | null; cfAccessSecret?: string | null },
   ): Promise<DictationState>;
   /** A recording as text; fellBack says why the backup was used, when it was. */
-  transcribe(audio: ArrayBuffer, mime: string): Promise<{ text: string; via: 'server' | 'openai'; fellBack?: string }>;
+  transcribe(audio: ArrayBuffer, mime: string, seconds?: number): Promise<{ text: string; via: 'server' | 'openai'; fellBack?: string }>;
+  /** Checks the way to a service step by step: reach it, Cloudflare Access, token or key, model. */
+  dictationCheck(provider: 'server' | 'openai'): Promise<{ steps: DictationCheckStep[]; ms?: number }>;
+  dictationStats(): Promise<DictationStats>;
+  clearDictationStats(): Promise<DictationStats>;
+  onDictationStats(cb: (s: DictationStats) => void): () => void;
+  /** Opens an email to InterIT Solutions about their speech server. */
+  dictationContact(): Promise<void>;
   /** Puts dictated text into an instance's terminal; send: also sends it. */
   dictateTo(id: string, text: string, send: boolean): Promise<void>;
   onDictation(cb: (d: DictationState) => void): () => void;

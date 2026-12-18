@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { DictationState, HubSession } from '../shared/types';
+import type { DictationCheckStep, DictationState, DictationStats, HubSession } from '../shared/types';
+import { SPEECH_SERVICE_EMAIL, SPEECH_SERVICE_PRICE } from '../shared/speechService';
 import { errorText, hub } from './api';
 import { Toggle } from './ui';
 import { displayName } from './util';
@@ -29,6 +30,57 @@ function isHotkey(e: KeyboardEvent, hotkey: string): boolean {
     default:
       return e.ctrlKey && e.shiftKey && !e.altKey && e.code === 'Space';
   }
+}
+
+/**
+ * How loud the microphone is right now, as five small bars, and a word when nothing comes in at all: over Remote
+ * Desktop or with a muted headset that shows at once, not only after the recording.
+ */
+function LevelMeter({ stream }: { stream: MediaStream | null }) {
+  const [level, setLevel] = useState(0);
+  const [silent, setSilent] = useState(false);
+  useEffect(() => {
+    if (!stream) return;
+    let ctx: AudioContext;
+    try {
+      ctx = new AudioContext();
+    } catch {
+      return;
+    }
+    const src = ctx.createMediaStreamSource(stream);
+    const an = ctx.createAnalyser();
+    an.fftSize = 1024;
+    src.connect(an);
+    const buf = new Float32Array(an.fftSize);
+    const started = Date.now();
+    let heard = false;
+    const t = window.setInterval(() => {
+      an.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (const v of buf) sum += v * v;
+      const db = 20 * Math.log10(Math.sqrt(sum / buf.length) || 1e-8);
+      // -60 dB (a quiet room) to -10 dB (loud speech).
+      const l = Math.max(0, Math.min(1, (db + 60) / 50));
+      if (l > 0.25) heard = true;
+      setLevel(l);
+      setSilent(!heard && Date.now() - started > 3000);
+    }, 80);
+    return () => {
+      window.clearInterval(t);
+      src.disconnect();
+      void ctx.close();
+    };
+  }, [stream]);
+  return (
+    <span className="dict-level-wrap">
+      <span className="dict-level" role="meter" aria-label="Microphone level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(level * 100)}>
+        {[0, 1, 2, 3, 4].map((i) => (
+          <i key={i} className={level >= (i + 1) / 6 ? 'on' : ''} />
+        ))}
+      </span>
+      {silent && <span className="dict-silent">No sound from the microphone</span>}
+    </span>
+  );
 }
 
 type Field = HTMLTextAreaElement | HTMLInputElement;
@@ -81,6 +133,7 @@ export function DictationControl({
 }) {
   const d = useDictationState();
   const [phase, setPhase] = useState<Phase>({ at: 'idle' });
+  const [stream, setStream] = useState<MediaStream | null>(null);
   const [, tick] = useState(0);
   const rec = useRef<{ mr: MediaRecorder; stream: MediaStream; chunks: Blob[]; cancel: boolean; timer: number } | null>(null);
   const phaseRef = useRef(phase);
@@ -100,6 +153,7 @@ export function DictationControl({
     window.clearTimeout(r.timer);
     r.stream.getTracks().forEach((t) => t.stop());
     rec.current = null;
+    setStream(null);
   };
 
   const deliver = async (target: Target, text: string) => {
@@ -140,15 +194,17 @@ export function DictationControl({
       const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
       const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
       const r = { mr, stream, chunks: [] as Blob[], cancel: false, timer: 0 };
+      let since = 0;
       mr.ondataavailable = (e) => e.data.size && r.chunks.push(e.data);
       mr.onstop = () => {
         release();
         if (r.cancel) return setPhase({ at: 'idle' });
+        const seconds = (Date.now() - since) / 1000;
         const blob = new Blob(r.chunks, { type: mr.mimeType || mime || 'audio/webm' });
         setPhase({ at: 'working', target });
         void blob
           .arrayBuffer()
-          .then((buf) => hub.transcribe(buf, blob.type))
+          .then((buf) => hub.transcribe(buf, blob.type, seconds))
           .then(async (t) => {
             if (!t.text) return onError('Nothing was heard. Check the microphone and speak a little louder.');
             await deliver(target, t.text);
@@ -159,8 +215,10 @@ export function DictationControl({
       };
       r.timer = window.setTimeout(() => mr.state === 'recording' && mr.stop(), MAX_MS);
       rec.current = r;
+      since = Date.now();
       mr.start();
-      setPhase({ at: 'recording', since: Date.now(), target });
+      setStream(stream);
+      setPhase({ at: 'recording', since, target });
     } catch (e) {
       release();
       const msg = errorText(e);
@@ -229,6 +287,7 @@ export function DictationControl({
               <span>
                 Listening <b>{`${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`}</b> · for {phase.target.label}
               </span>
+              <LevelMeter stream={stream} />
               <button className="btn small primary" onClick={() => stop()}>
                 {d.mode === 'send' ? 'Send' : 'Done'}
               </button>
@@ -307,6 +366,90 @@ function SecretField({ label, saved, hint, onSave }: { label: string; saved: boo
   );
 }
 
+const sec = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+const VIA: Record<'server' | 'openai', string> = { server: 'Your speech server', openai: 'OpenAI' };
+
+/** The steps of Check the connection: which part of the way works and where it stops. */
+function CheckSteps({ steps }: { steps: DictationCheckStep[] }) {
+  return (
+    <ul className="dict-check">
+      {steps.map((st) => (
+        <li key={st.label} className={st.state}>
+          <span className="dict-mark" aria-hidden="true">
+            {st.state === 'ok' ? '✓' : st.state === 'fail' ? '✗' : '–'}
+          </span>
+          <span>
+            <b>{st.label}</b>
+            <span className="sr-only">{st.state === 'ok' ? ' works' : st.state === 'fail' ? ' fails' : ' not checked'}</span>
+            {st.note && <span className="dict-note"> {st.note}</span>}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** How fast it is: the last recordings, how long they were and how long the text took. */
+function SpeedStats() {
+  const [s, setS] = useState<DictationStats | null>(null);
+  useEffect(() => {
+    void hub.dictationStats().then(setS).catch(() => {});
+    return hub.onDictationStats(setS);
+  }, []);
+  if (!s) return null;
+  if (!s.recent.length) return <p className="set-desc">Nothing yet. After your first recordings you see here how long each one was and how long the text took.</p>;
+  return (
+    <>
+      {s.summary.map((x) => {
+        const factor = x.timed && x.seconds ? x.timedWaitMs / 1000 / x.seconds : undefined;
+        return (
+          <p key={x.via} className="set-desc dict-sum">
+            <b>{VIA[x.via]}</b>: {x.count} {x.count === 1 ? 'recording' : 'recordings'}
+            {x.timed ? `, on average ${(x.seconds / x.timed).toFixed(1)} s of speech written in ${sec(x.timedWaitMs / x.timed)}` : x.count ? `, text after ${sec(x.waitMs / x.count)} on average` : ''}
+            {factor !== undefined && (
+              <>
+                {' '}
+                <span className={`badge ${factor <= 0.5 ? 'ok' : factor <= 1 ? '' : 'warn'}`}>{factor.toFixed(2)}× the speaking time</span>
+              </>
+            )}
+            {x.failed > 0 && `, ${x.failed} failed`}
+          </p>
+        );
+      })}
+      <p className="set-desc">Under 1× the text is ready sooner than you spoke. Up to about 0.5× feels quick; over 1× the server is too slow for its model: give it more cores or a smaller model.</p>
+      <table className="dict-runs">
+        <thead>
+          <tr>
+            <th>When</th>
+            <th>From</th>
+            <th>Length</th>
+            <th>Text after</th>
+            <th>Through</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          {s.recent.map((r) => (
+            <tr key={r.at + r.via}>
+              <td>{new Date(r.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>
+              <td>{r.from === 'telegram' ? 'Telegram' : 'iAgentHub'}</td>
+              <td>{r.seconds !== undefined ? `${r.seconds.toFixed(1)} s` : '–'}</td>
+              <td>{sec(r.waitMs)}</td>
+              <td>{r.via === 'openai' ? 'OpenAI' : 'Your server'}{r.fellBack ? ' (backup)' : ''}</td>
+              <td className={r.ok ? 'ok' : 'fail'} title={r.error}>
+                {r.ok ? 'Written' : r.error ? `Failed: ${r.error.slice(0, 60)}${r.error.length > 60 ? '…' : ''}` : 'Failed'}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <button className="btn small ghost dict-remove" onClick={() => void hub.clearDictationStats()}>
+        Clear the list
+      </button>
+    </>
+  );
+}
+
 /** Settings → Voice dictation. */
 export function DictationPanel() {
   const d = useDictationState();
@@ -316,6 +459,8 @@ export function DictationPanel() {
   const [serverModel, setServerModel] = useState('');
   const [openaiModel, setOpenaiModel] = useState('');
   const [test, setTest] = useState<{ at: 'idle' | 'rec' | 'work'; text?: string; note?: string }>({ at: 'idle' });
+  const [testStream, setTestStream] = useState<MediaStream | null>(null);
+  const [check, setCheck] = useState<{ running?: 'server' | 'openai'; who?: 'server' | 'openai'; steps?: DictationCheckStep[]; error?: string }>({});
   const loaded = useRef(false);
   useEffect(() => {
     if (!d || loaded.current) return;
@@ -349,18 +494,31 @@ export function DictationPanel() {
       mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
       const done = new Promise<void>((r) => (mr.onstop = () => r()));
       mr.start();
+      setTestStream(stream);
       await new Promise((r) => setTimeout(r, 5000));
       mr.stop();
       await done;
       stream.getTracks().forEach((t) => t.stop());
+      setTestStream(null);
       setTest({ at: 'work' });
       const blob = new Blob(chunks, { type: mr.mimeType || mime || 'audio/webm' });
-      const t = await hub.transcribe(await blob.arrayBuffer(), blob.type);
+      const t = await hub.transcribe(await blob.arrayBuffer(), blob.type, 5);
       const by = t.via === 'openai' ? 'OpenAI' : 'your speech server';
       setTest({ at: 'idle', text: t.text || '(nothing was heard)', note: t.fellBack ? `Through ${by}, the backup: ${t.fellBack}` : `Through ${by}.` });
     } catch (e) {
+      setTestStream(null);
       const msg = errorText(e);
       setTest({ at: 'idle', text: /NotFound|device not found/i.test(msg) ? 'No microphone was found. Over Remote Desktop, turn on "Record from this computer" for Remote audio.' : msg });
+    }
+  };
+
+  const runCheck = async (who: 'server' | 'openai') => {
+    setCheck({ running: who, who });
+    try {
+      const r = await hub.dictationCheck(who);
+      setCheck({ who, steps: r.steps });
+    } catch (e) {
+      setCheck({ who, error: errorText(e) });
     }
   };
 
@@ -398,6 +556,20 @@ export function DictationPanel() {
         <Toggle checked={d.fallback} onChange={(v) => void save({ fallback: v })} label="Use the other one as a backup" />
       </SetRow>
 
+      <SetRow
+        title="No speech server of your own?"
+        desc={
+          <>
+            InterIT Solutions runs one you can use instead of OpenAI, for {SPEECH_SERVICE_PRICE}. Write to us at {SPEECH_SERVICE_EMAIL}: you get the address, the token and the Cloudflare Access Client ID
+            and Secret to enter below.
+          </>
+        }
+      >
+        <button className="btn small" onClick={() => void hub.dictationContact().catch((e) => setErr(errorText(e)))}>
+          Write to us
+        </button>
+      </SetRow>
+
       <h4 className="set-sub">Your own speech server</h4>
       <label className="field">
         <span>Server address</span>
@@ -421,6 +593,27 @@ export function DictationPanel() {
         <span>Model</span>
         <input value={openaiModel} onChange={(e) => setOpenaiModel(e.target.value)} onBlur={() => openaiModel !== d.openaiModel && void save({ openaiModel })} spellCheck={false} aria-label="OpenAI model" />
       </label>
+      <h4 className="set-sub">Check the connection</h4>
+      <SetRow
+        title="Check it step by step"
+        desc="Your server gets one second of silence, all the way through Cloudflare Access, the token and the model, so you see which part works and where it stops. OpenAI is only asked whether it knows the key and the model, which costs nothing."
+      >
+        <div className="dict-check-btns">
+          <button className="btn small" disabled={!serverSet || !!check.running} onClick={() => void runCheck('server')}>
+            {check.running === 'server' ? 'Checking…' : 'Check your server'}
+          </button>
+          <button className="btn small" disabled={!d.hasOpenaiKey || !!check.running} onClick={() => void runCheck('openai')}>
+            {check.running === 'openai' ? 'Checking…' : 'Check OpenAI'}
+          </button>
+        </div>
+      </SetRow>
+      {check.who && !check.running && (
+        <div className="dict-test">
+          <div className="dict-via">{check.who === 'openai' ? 'OpenAI' : `Your speech server (${d.serverUrl})`}</div>
+          {check.steps && <CheckSteps steps={check.steps} />}
+          {check.error && <div>{check.error}</div>}
+        </div>
+      )}
       <h4 className="set-sub">How it writes</h4>
       <SetRow title="Language" desc="Auto finds it in each recording, also Serbian with German or English words. Choose one when it keeps guessing wrong.">
         <Segmented
@@ -459,9 +652,12 @@ export function DictationPanel() {
         />
       </SetRow>
       <SetRow title="Try it" desc="Records 5 seconds and shows what was understood. Nothing is sent anywhere else.">
-        <button className="btn small" disabled={!d.ready || test.at !== 'idle'} onClick={() => void runTest()}>
-          {test.at === 'rec' ? 'Speak now…' : test.at === 'work' ? 'Turning it into text…' : 'Record 5 seconds'}
-        </button>
+        <div className="dict-check-btns">
+          {test.at === 'rec' && <LevelMeter stream={testStream} />}
+          <button className="btn small" disabled={!d.ready || test.at !== 'idle'} onClick={() => void runTest()}>
+            {test.at === 'rec' ? 'Speak now…' : test.at === 'work' ? 'Turning it into text…' : 'Record 5 seconds'}
+          </button>
+        </div>
       </SetRow>
       {test.text && (
         <div className="dict-test">
@@ -470,6 +666,8 @@ export function DictationPanel() {
         </div>
       )}
       {err && <p className="set-desc err">{err}</p>}
+      <h4 className="set-sub">How fast it is</h4>
+      <SpeedStats />
       <h4 className="set-sub">Over Remote Desktop</h4>
       <p className="set-desc">
         In the Remote Desktop app on your computer: Show Options → Local Resources → Remote audio → Settings → Remote audio recording: Record from this computer. On the server the policy
@@ -478,7 +676,8 @@ export function DictationPanel() {
       <h4 className="set-sub">Your own speech server</h4>
       <p className="set-desc">
         For example Speaches (faster-whisper) in Docker on a Linux VM, 4–8 cores and 8 GB RAM, no graphics card needed; put it behind your HTTPS proxy and give it a long random API_KEY, the
-        token above. Server address: https://your-host/v1, model for example Systran/faster-whisper-medium or a large-v3-turbo model.
+        token above. Server address: https://your-host/v1, model for example Systran/faster-whisper-medium or a large-v3-turbo model. Behind Cloudflare Access, give each computer its own
+        service token: when one is lost you turn off only that one. Let the proxy pass on POST /v1/audio/transcriptions, and GET /health if your monitoring checks it.
       </p>
       <pre className="setup-log">{COMPOSE}</pre>
     </>

@@ -52,7 +52,7 @@ export interface TelegramHandlers {
   dictationReady(): boolean;
   /** type: a voice message is shown as text with a Send button; send: it is sent right away. */
   dictationMode(): 'type' | 'send';
-  transcribe(audio: Buffer, mime: string, name: string): Promise<{ text: string; via: 'server' | 'openai'; fellBack?: string }>;
+  transcribe(audio: Buffer, mime: string, name: string, seconds?: number): Promise<{ text: string; via: 'server' | 'openai'; fellBack?: string }>;
 }
 
 type TgFile = { file_id: string; mime_type?: string; duration?: number; file_size?: number };
@@ -574,7 +574,7 @@ export class TelegramManager extends EventEmitter {
     const audio = Buffer.from(await r.arrayBuffer());
     const mime = f.mime_type || 'audio/ogg';
     const ext = /ogg|opus/.test(mime) ? 'ogg' : /mpeg|mp3/.test(mime) ? 'mp3' : /mp4|m4a|aac/.test(mime) ? 'm4a' : /wav/.test(mime) ? 'wav' : 'ogg';
-    return this.h.transcribe(audio, mime, `voice.${ext}`);
+    return this.h.transcribe(audio, mime, `voice.${ext}`, f.duration);
   }
 
   private async sendList() {

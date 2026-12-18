@@ -100,9 +100,13 @@ The speech is turned into text by one of these, both with the same OpenAI speech
 
 - **OpenAI** with your API key (`gpt-transcribe` by default), billed by use on your OpenAI account; the recording goes to OpenAI.
 
+- **No server of your own?** InterIT Solutions runs one you can use instead of OpenAI, for **€15 a month**. **Write to us** in Settings → Voice dictation opens an email to info@interit.tech; you get the address, the token and the Cloudflare Access Client ID and Secret to enter there.
+
 Set up both and choose which is **used first**; with **When it does not answer, use the other one** on, a recording goes to the other one when the first is down, can not be reached, is too slow or answers with a server error, and you see that it did. A wrong token is shown to you, not passed on.
 
-To reach your own server from the internet without opening a port, put it behind a **Cloudflare Tunnel** and protect the host name with **Cloudflare Access** (a Service Auth policy with a service token). Enter the token's Client ID and Secret under your server: iAgentHub sends them with each recording as `CF-Access-Client-Id` and `CF-Access-Client-Secret`, and Cloudflare turns away every request without them before it reaches your server. Let the server's proxy pass on only `POST /v1/audio/transcriptions`.
+To reach your own server from the internet without opening a port, put it behind a **Cloudflare Tunnel** and protect the host name with **Cloudflare Access** (a Service Auth policy with a service token). Enter the token's Client ID and Secret under your server: iAgentHub sends them with each recording as `CF-Access-Client-Id` and `CF-Access-Client-Secret`, and Cloudflare turns away every request without them before it reaches your server. Give each computer its own service token, so that when one is lost you turn off only that one; the settings are entered once on each computer and stay through updates. Let the server's proxy pass on only `POST /v1/audio/transcriptions`, and `GET /health` if your monitoring checks it.
+
+**Check the connection** finds where it stops: **Check your server** sends one second of silence all the way through Cloudflare Access, the token and the model and marks each step with ✓ or ✗, and **Check OpenAI** asks only whether OpenAI knows your key and model, which costs nothing. When a recording fails you see the same: Cloudflare did not take the Client ID and Secret, the server did not take its token, it does not have the model, or the address leads to a web page. **How fast it is** lists the last recordings (from iAgentHub and Telegram) with their length, how long the text took and through which service, and per service how that compares with the speaking time: under 1× the text is ready sooner than you spoke. Only these numbers are kept, never what was said. While you speak, a small level shows that the microphone hears you, and *No sound from the microphone* appears when nothing comes in.
 
 The token and the key are stored encrypted by your operating system and never shown again. From **Telegram** you can send the bot a voice message: it is turned into text the same way and, depending on the setting, sent to the chat at once or shown as *Heard: …* with **Send** and **Cancel**.
 
@@ -208,7 +212,7 @@ With Claude Code, sending, forwarding or replying to an email, saving a draft, s
 
 ## Privacy
 
-iAgentHub has no account, no server and no tracking. It talks only to the programs on your computer and to the services you connect yourself: GitHub, Google, Microsoft (through Claude or Codex), iMonitoring, your servers, and for voice dictation your speech server or OpenAI. Its local endpoint listens only on `127.0.0.1` and refuses requests from web pages.
+iAgentHub has no account, no server and no tracking. It talks only to the programs on your computer and to the services you connect yourself: GitHub, Google, Microsoft (through Claude or Codex), iMonitoring, your servers, and for voice dictation your speech server, ours if you use it, or OpenAI. Its local endpoint listens only on `127.0.0.1` and refuses requests from web pages.
 
 ## Where data is stored
 
@@ -221,7 +225,7 @@ iAgentHub has no account, no server and no tracking. It talks only to the progra
 | Google for Codex | `~/.codex/config.toml`, written only when you add Google to Codex. |
 | Gemini conversations | `~/.gemini/antigravity-cli`, kept by the Antigravity CLI; iAgentHub only reads them. |
 | Gemini hooks | `~/.gemini/config/hooks.json`: iAgentHub adds and removes only its own entry. |
-| Voice dictation | `dictation.json` in `<data folder>/iagenthub`, with the token, the Cloudflare Access service token and the API key encrypted by the operating system. Recordings are not kept. |
+| Voice dictation | `dictation.json` in `<data folder>/iagenthub`, with the token, the Cloudflare Access service token and the API key encrypted by the operating system; `dictation-stats.json` beside it with the length and timing of the last 100 recordings. Recordings and their text are not kept. |
 | Paired computers | `devices.json` in the app folder (not the data folder), with the pairing keys encrypted by the operating system. |
 | Undo copies | `undo` in the app folder, only on this computer: files as they were before each request, for up to 30 days and 500 MB. |
 | No project conversations | `<data folder>/No project` |
