@@ -195,6 +195,7 @@ const api: HubApi = {
   usage: () => ipcRenderer.invoke('hub:usage'),
   onUsage: (cb) => listen('hub:usage', cb),
   onPrefs: (cb) => listen('hub:prefs', cb),
+  onSound: (cb) => listen('hub:sound', cb),
   dictation: () => ipcRenderer.invoke('hub:dictation'),
   micAccess: () => ipcRenderer.invoke('hub:micAccess'),
   setDictation: (patch) => ipcRenderer.invoke('hub:setDictation', patch),

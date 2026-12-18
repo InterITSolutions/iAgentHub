@@ -366,12 +366,26 @@ export interface UsageInfo {
   totalOut: number;
 }
 
+/** Events that can play a sound. */
+export type SoundKind = 'waiting' | 'access' | 'done' | 'error';
+
+/** Settings → Terminal and alerts → Sounds. Missing: waiting, access and error on, done off, volume 0.6. */
+export interface SoundPrefs {
+  waiting?: boolean;
+  access?: boolean;
+  done?: boolean;
+  error?: boolean;
+  /** 0 to 1. */
+  volume?: number;
+}
+
 export interface Prefs {
   lastCwd?: string;
   hooksDisabled?: boolean;
   /** Folder whose subfolders are listed as projects. */
   projectsRoot?: string;
   notifications?: boolean;
+  sounds?: SoundPrefs;
   fontSize?: number;
   /** What to do with instances that were open when the hub closed. */
   restoreMode?: 'ask' | 'auto' | 'off';
@@ -1312,6 +1326,8 @@ export interface HubApi {
   usage(): Promise<UsageState>;
   onUsage(cb: (u: UsageState) => void): () => void;
   onPrefs(cb: (p: Prefs) => void): () => void;
+  /** An event that plays a sound in this window (Settings → Terminal and alerts → Sounds). */
+  onSound(cb: (s: { kind: SoundKind; volume: number }) => void): () => void;
   onSessions(cb: (s: HubSession[]) => void): () => void;
   onData(cb: (c: DataChunk) => void): () => void;
   onReset(cb: (id: string) => void): () => void;

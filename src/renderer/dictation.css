@@ -9,3 +9,5 @@
 .dict-test { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--ink-4); border-radius: var(--radius-s); background: var(--ink-0); font-size: 12.5px; white-space: pre-wrap; }
 .dict-remove { align-self: flex-start; width: auto; margin: -4px 0 6px; }
 .dict-via { margin-top: 6px; color: var(--text-3, #8a8f98); font-size: 11.5px; }
+.dict-btn.unset { opacity: 0.5; }
+.dict-btn.unset:hover { opacity: 1; }

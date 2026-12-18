@@ -14,6 +14,8 @@ import { DevicesPanel } from './Devices';
 import { StatsPanel } from './Stats';
 import { BrowserPanel } from './Browser';
 import { ConfirmButton, Toggle } from './ui';
+import { playSound } from './sounds';
+import type { SoundKind } from '../shared/types';
 import { DictationPanel } from './Dictation';
 import { dateLabel, formatBytes } from './util';
 
@@ -351,6 +353,49 @@ function StatusSection({ hooks, onHooks }: { hooks: HooksState | null; onHooks: 
   );
 }
 
+const SOUND_ROWS: { kind: SoundKind; title: string; desc: string; on: boolean }[] = [
+  { kind: 'waiting', title: 'When a chat needs you', desc: 'It asks a question or waits for your OK. Two rising notes.', on: true },
+  { kind: 'access', title: 'When an agent asks to use a server', desc: 'A Server access request waits for you. Three quick notes.', on: true },
+  { kind: 'error', title: 'When a chat stops with an error', desc: 'Two falling notes.', on: true },
+  { kind: 'done', title: 'When a chat is done', desc: 'One soft note. Off at first, so it does not chime after every answer.', on: false },
+];
+
+/** Settings → Terminal and alerts: a sound for each event, the volume, and Try. */
+function SoundsRows({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Prefs>) => void }) {
+  const s = prefs.sounds ?? {};
+  const volume = s.volume ?? 0.6;
+  return (
+    <>
+      <h4 className="set-sub">Sounds</h4>
+      <p className="set-desc">
+        A short sound for what you choose, also while you work in another program. Not for the chat you are looking at. Several at once make one sound. Over Remote Desktop it plays on your computer.
+      </p>
+      {SOUND_ROWS.map((r) => (
+        <Row key={r.kind} title={r.title} desc={r.desc}>
+          <button className="btn small ghost" onClick={() => playSound(r.kind, volume)} aria-label={`Try the sound: ${r.title}`}>
+            Try
+          </button>
+          <Toggle checked={s[r.kind] ?? r.on} onChange={(v) => onPrefs({ sounds: { ...s, [r.kind]: v } })} label={r.title} />
+        </Row>
+      ))}
+      <Row title="Volume" desc={`${Math.round(volume * 100)} %`}>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          step={5}
+          value={Math.round(volume * 100)}
+          onChange={(e) => onPrefs({ sounds: { ...s, volume: Number(e.target.value) / 100 } })}
+          onPointerUp={() => playSound('waiting', volume)}
+          onKeyUp={() => playSound('waiting', volume)}
+          aria-label="Sound volume"
+          className="sound-volume"
+        />
+      </Row>
+    </>
+  );
+}
+
 function TerminalSection({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Prefs>) => void }) {
   const size = prefs.fontSize ?? 13;
   const [hw, setHw] = useState<boolean | null>(null);
@@ -387,6 +432,7 @@ function TerminalSection({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partia
       <Row title="Notifications" desc="A system notification when an instance needs you, finishes or stops, while you are looking at something else.">
         <Toggle checked={prefs.notifications !== false} onChange={(v) => onPrefs({ notifications: v })} label="Notifications" />
       </Row>
+      <SoundsRows prefs={prefs} onPrefs={onPrefs} />
       <Row
         title={isMac ? 'Open at login' : 'Start when you sign in to Windows'}
         desc="iAgentHub starts by itself when you sign in, so scheduled tasks run after the computer started again. After a restart someone has to sign in (or the computer signs in by itself); until then nothing runs."

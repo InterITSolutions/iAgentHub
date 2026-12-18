@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CreateOptions, DataChunk, HooksState, HubSession, Prefs, ResumeOptions } from '../shared/types';
+import type { CreateOptions, DataChunk, HooksState, HubSession, Prefs, ResumeOptions, SoundKind } from '../shared/types';
 import { git, gitCommit, gitDiff, gitInit, gitPush, gitState } from './git';
 import { localDay } from '../shared/activityDate';
 import type { AccessChoice, AccessMode, AccessRequest, FileContent, GoogleKey, MailSignature, SavedWindow, TermSize, WindowInfo, WindowKind } from '../shared/types';
@@ -161,6 +161,20 @@ function appWindowShowing(id: string): BrowserWindow | undefined {
 }
 
 /** To every window: each shows what it has of it. */
+/** On unless turned off; finishing is off unless turned on. */
+const SOUND_ON: Record<SoundKind, boolean> = { waiting: true, access: true, error: true, done: false };
+let lastSound = 0;
+
+/** Plays the event's sound in the main window, when that sound is on; several at once make one sound. */
+function playAlert(kind: SoundKind) {
+  const s = prefs.data.sounds ?? {};
+  if (!(s[kind] ?? SOUND_ON[kind])) return;
+  const now = Date.now();
+  if (now - lastSound < 1500) return;
+  lastSound = now;
+  if (win && !win.isDestroyed()) win.webContents.send('hub:sound', { kind, volume: s.volume ?? 0.6 });
+}
+
 function send(channel: string, ...args: unknown[]) {
   for (const w of allWindows()) w.webContents.send(channel, ...args);
 }
@@ -390,6 +404,17 @@ function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Pr
   if ('projectsRoot' in c && c.projectsRoot !== undefined && typeof c.projectsRoot !== 'string') delete c.projectsRoot;
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
   if ('geminiApprovals' in c && !['ask', 'read', 'all'].includes(String(c.geminiApprovals))) delete c.geminiApprovals;
+  if ('sounds' in c) {
+    const s = c.sounds as Record<string, unknown> | undefined;
+    if (!s || typeof s !== 'object') delete c.sounds;
+    else {
+      const out: Record<string, unknown> = {};
+      for (const k of ['waiting', 'access', 'done', 'error']) if (typeof s[k] === 'boolean') out[k] = s[k];
+      const v = Number(s.volume);
+      if (Number.isFinite(v)) out.volume = Math.min(1, Math.max(0, v));
+      c.sounds = out;
+    }
+  }
   if ('defaultAgent' in c) c.defaultAgent = asAgent(c.defaultAgent);
   if ('fontSize' in c) {
     const n = Math.round(Number(c.fontSize));
@@ -889,6 +914,7 @@ async function init() {
   access.on('request', (r: AccessRequest) => {
     if (r.id) void telegram.askApproval(r, anyFocused());
     if (!win?.isFocused()) win?.flashFrame(true);
+    if (!anyFocused()) playAlert('access');
     if (Notification.isSupported()) {
       const n = new Notification({ title: `${AGENT_LABEL[asAgent(r.agent ?? manager.list().find((x) => x.id === r.hubId)?.agent)]} asks to use a server`, body: `${r.instance} wants to use ${r.entryName}. Open iAgentHub to answer.` });
       liveNotifications.add(n);
@@ -1089,6 +1115,8 @@ function createWindow() {
       sandbox: true,
       nodeIntegration: false,
       spellcheck: false,
+      // Alert sounds play without a click first.
+      autoplayPolicy: 'no-user-gesture-required',
     },
   });
   win.once('ready-to-show', () => win?.show());
@@ -1655,6 +1683,7 @@ function onStatus(s: HubSession, prev: string) {
   if (movedTo ? movedTo.isFocused() : win?.isFocused() && selectedId === s.id) return;
 
   if (!win?.isFocused()) win?.flashFrame(true);
+  playAlert(kind);
   if (prefs.data.notifications === false || !Notification.isSupported()) return;
   const n = new Notification({ title, body: body.length > 180 ? body.slice(0, 179) + '…' : body });
   liveNotifications.add(n);
@@ -1715,7 +1744,7 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'sounds', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin'];
     const clean = cleanPrefs(patch ?? {}, allowed);
     prefs.set(clean);
     if ('openAtLogin' in clean) applyOpenAtLogin();

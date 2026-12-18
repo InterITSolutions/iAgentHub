@@ -203,15 +203,16 @@ export function DictationControl({
 
   useEffect(() => () => stop(true), []);
 
-  if (!d?.enabled) return null;
+  // Always there, so it can be found: not set up yet, a click opens Settings → Voice dictation.
+  if (!d) return null;
   const recording = phase.at === 'recording';
   const secs = recording ? Math.floor((Date.now() - phase.since) / 1000) : 0;
   return (
     <>
       <button
-        className={`tb-btn tb-icon dict-btn ${recording ? 'on' : ''} ${phase.at === 'working' ? 'busy' : ''}`}
+        className={`tb-btn tb-icon dict-btn ${recording ? 'on' : ''} ${phase.at === 'working' ? 'busy' : ''} ${d.ready ? '' : 'unset'}`}
         onClick={toggle}
-        title={recording ? `Stop and ${d.mode === 'send' ? 'send' : 'write it in'} (${d.hotkey}); Esc cancels` : `Dictate (${d.hotkey})`}
+        title={!d.ready ? 'Voice dictation: set it up in Settings' : recording ? `Stop and ${d.mode === 'send' ? 'send' : 'write it in'} (${d.hotkey}); Esc cancels` : `Dictate (${d.hotkey})`}
         aria-label={recording ? 'Stop dictating' : 'Dictate'}
         aria-pressed={recording}
       >
@@ -369,7 +370,7 @@ export function DictationPanel() {
         Speak instead of typing: what you say is written into the chat you have open (or the text field you are in), in any chat and with any agent. Serbian, German and English are recognised by
         themselves, also mixed in one sentence; Serbian is always written in Latin letters. It works over Remote Desktop too when the microphone is passed on to the server.
       </p>
-      <SetRow title="Voice dictation" desc={`A microphone button appears at the top; ${d.hotkey} starts and stops it anywhere in iAgentHub, Esc cancels.`}>
+      <SetRow title="Voice dictation" desc={`The microphone at the top, next to Usage, or ${d.hotkey} anywhere in iAgentHub starts and stops it; Esc cancels.`}>
         <Toggle checked={d.enabled} onChange={(v) => void save({ enabled: v })} label="Voice dictation" />
       </SetRow>
       <SetRow

@@ -11,6 +11,7 @@ import { GitModal } from './GitPanel';
 import { AccessPrompt, useAccess } from './Access';
 import { UsageMeter } from './Usage';
 import { DictationControl } from './Dictation';
+import { playSound } from './sounds';
 import { EditorPane, FilesPanel, joinPath } from './Files';
 import { MediaPane, mediaKind } from './Media';
 import { SetupModal } from './Setup';
@@ -838,6 +839,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
     const offs = [
       hub.onSessions(setSessions),
       hub.onPrefs(setPrefs),
+      hub.onSound(({ kind, volume }) => playSound(kind, volume)),
       hub.onSelect((id) => {
         setModal(null);
         setSelectedId(id);

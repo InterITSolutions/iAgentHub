@@ -349,3 +349,4 @@ button.side-card-main:hover { background: var(--ink-2); }
 .missed-row { display: flex; align-items: center; gap: 8px; }
 .missed-row > span { flex: 1; min-width: 0; }
 .missed-row b { color: var(--text); font-weight: 600; }
+.sound-volume { width: 160px; accent-color: var(--accent, #6ea8fe); }

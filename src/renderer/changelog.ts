@@ -1,6 +1,13 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.46',
+    date: '18 Dec 2026',
+    items: [
+      "Sounds (Settings → Terminal and alerts): a short sound when a chat needs you, when an agent asks to use a server, when a chat stops with an error and, if you turn it on, when a chat is done. Each has its own tune, Try plays it, and the volume is yours to set. Not for the chat you are looking at, several at once make one sound, and over Remote Desktop it plays on your computer. The microphone for Voice dictation is always at the top now; before it is set up, a click opens Settings → Voice dictation",
+    ],
+  },
+  {
     version: '1.6.45',
     date: '18 Dec 2026',
     items: [
