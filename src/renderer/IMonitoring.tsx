@@ -277,7 +277,7 @@ export function IMonitoringPanel({ prefs }: { prefs: Prefs }) {
               onClick={() => {
                 const b = blank(prefs.defaultAgent ?? 'claude', prefs.lastCwd || prefs.projectsRoot || '');
                 setNote('');
-                setDaily({ ...b, name: 'iMonitoring daily check', task: DAILY_TASK, when: { ...b.when, kind: 'daily', time: '08:00' } });
+                setDaily({ ...b, name: 'iMonitoring daily check', task: DAILY_TASK, sameChat: true, when: { ...b.when, kind: 'daily', time: '08:00' } });
               }}
             >
               Add a daily check

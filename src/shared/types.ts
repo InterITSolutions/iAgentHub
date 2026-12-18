@@ -387,6 +387,8 @@ export interface Prefs {
   claudeChrome?: boolean;
   /** iAgentHub answers Claude's "trust this folder" question with Yes (this computer only). */
   claudeTrust?: boolean;
+  /** Which tool calls Gemini runs without asking: ask for everything, read-only ones (default), or all. */
+  geminiApprovals?: 'ask' | 'read' | 'all';
   /** Terminals you see are drawn by the graphics card (WebGL); off: the plain renderer only. Default on. */
   terminalGpu?: boolean;
   overviewIntro?: boolean;
@@ -838,7 +840,16 @@ export interface UsageState {
   /** The same for a Codex (ChatGPT) plan, read from Codex's conversation files. */
   codex?: { fiveHour?: UsageWindow; week?: UsageWindow; plan?: string; at: number };
   /** The same for Gemini in the Antigravity CLI, when it tells it. */
-  gemini?: { fiveHour?: UsageWindow; week?: UsageWindow; plan?: string; at: number };
+  gemini?: {
+    fiveHour?: UsageWindow;
+    week?: UsageWindow;
+    plan?: string;
+    /** The plan shows no limits to its user (Google Workspace: only the administrator sees them). */
+    noLimits?: boolean;
+    /** Tokens used since midnight, from the conversation files. */
+    today?: { input: number; cached: number; output: number; answers: number; day: number };
+    at: number;
+  };
   /** When Claude Code last reported it (0: never). */
   at: number;
   /** The user has a status line of their own, so the app does not add one. */
@@ -962,6 +973,8 @@ export interface Schedule {
   createdBy?: { id: string; name: string };
   /** Continue this chat at that time, with the task as a message, instead of starting a new one. */
   resume?: string;
+  /** Set by the user: each run goes on in the chat of the first run (kept in resume), not in a new chat. */
+  sameChat?: boolean;
   /** How late it may still start when iAgentHub was not running (minutes; 60 when missing). */
   graceMinutes?: number;
   /** It was missed by more than that (iAgentHub was not running): when. Cleared when it runs or the user dismisses it. */
@@ -1024,6 +1037,35 @@ export interface GoogleState {
   setupUrl: string;
   /** The same Google servers in Codex. */
   codex: { available: boolean; checked: boolean; services: GoogleState['services']; error?: string };
+}
+
+/** Voice dictation (Settings → Voice dictation); keys are not part of it. */
+export interface DictationSettings {
+  enabled: boolean;
+  /** Used first: your own speech server (OpenAI-compatible, e.g. Speaches with faster-whisper) or OpenAI. */
+  provider: 'server' | 'openai';
+  /** When the first does not answer (down, unreachable, server error), the other one is used, if it is set up. */
+  fallback: boolean;
+  /** Base address of the server's API, e.g. https://speech.example.com/v1. */
+  serverUrl: string;
+  serverModel: string;
+  openaiModel: string;
+  /** auto: each recording in the language it is spoken in (Serbian, German, English, mixed). */
+  language: 'auto' | 'sr' | 'de' | 'en';
+  /** Names and terms it should know, separated by commas or lines. */
+  words: string;
+  /** type: the text is put where you write, you send it; send: it is sent right away. */
+  mode: 'type' | 'send';
+  hotkey: string;
+}
+
+export interface DictationState extends DictationSettings {
+  hasServerToken: boolean;
+  hasOpenaiKey: boolean;
+  /** Cloudflare Access Client ID and Secret are set for your own server. */
+  hasCfAccess: boolean;
+  /** On and set up enough to turn speech into text. */
+  ready: boolean;
 }
 
 export interface HubApi {
@@ -1192,6 +1234,17 @@ export interface HubApi {
   chatJoin(id: string, agent: AgentKind, size: { cols: number; rows: number }): Promise<string>;
   /** Writes to one agent of a shared chat, or to all of them. */
   chatSay(chatId: string, to: AgentKind | AgentKind[] | 'all', text: string): Promise<void>;
+  dictation(): Promise<DictationState>;
+  /** Asks for the microphone where the system wants that (macOS); false when not allowed. */
+  micAccess(): Promise<boolean>;
+  setDictation(
+    patch: Partial<DictationSettings> & { serverToken?: string | null; openaiKey?: string | null; cfAccessId?: string | null; cfAccessSecret?: string | null },
+  ): Promise<DictationState>;
+  /** A recording as text; fellBack says why the backup was used, when it was. */
+  transcribe(audio: ArrayBuffer, mime: string): Promise<{ text: string; via: 'server' | 'openai'; fellBack?: string }>;
+  /** Puts dictated text into an instance's terminal; send: also sends it. */
+  dictateTo(id: string, text: string, send: boolean): Promise<void>;
+  onDictation(cb: (d: DictationState) => void): () => void;
   /** Takes an instance out of its shared chat. */
   chatLeave(id: string): Promise<void>;
   /** Agents and models a team may use. */

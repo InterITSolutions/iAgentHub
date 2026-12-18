@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, screen, shell } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, screen, shell, systemPreferences } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,7 +30,7 @@ import { UndoStore } from './undo';
 import { UsageTracker } from './usage';
 import { codexLogin, codexState, github, githubLogin, githubLogout, githubPublish, githubUseIdentity, installTool, refreshPath, remoteInfo, secretScan, setVisibility, tools } from './setup';
 import { CODEX_HOME, codexRolloutFiles, findCodexRollout, latestCodexLimits } from './codex';
-import { geminiBrainDir, geminiCommand, geminiConversationDir, geminiHooksState, geminiLogin, geminiState, geminiUsage, installGeminiHooks, uninstallGeminiHooks } from './gemini';
+import { geminiBrainDir, geminiCommand, geminiConversationDir, geminiHooksState, geminiLogin, geminiState, geminiTokensToday, geminiUsage, installGeminiHooks, uninstallGeminiHooks } from './gemini';
 import { HOOK_PORT } from './hooks';
 import { ConvList } from './convlist';
 import { browserState, installChrome, installNode, openExtensionPage, removePlaywright, setupPlaywright } from './browser';
@@ -39,6 +39,8 @@ import { GroupStore } from './groups';
 import { registerStats } from './stats';
 import { PromptStore } from './prompts';
 import { TelegramManager } from './telegram';
+import { Dictation } from './dictation';
+import { asPaste } from '../shared/paste';
 import { IMonitoringManager, type IMonitoringProblems } from './imonitoring';
 import { UpdateChecker } from './updates';
 import { CodexUpdater } from './codexupdate';
@@ -77,6 +79,7 @@ let groups: GroupStore;
 let undo: UndoStore;
 let prompts: PromptStore;
 let telegram: TelegramManager;
+let dictation: Dictation;
 let imon: IMonitoringManager | undefined;
 let updates: UpdateChecker;
 let codexUpdates: CodexUpdater;
@@ -386,6 +389,7 @@ function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Pr
   for (const k of ['notifications', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
   if ('projectsRoot' in c && c.projectsRoot !== undefined && typeof c.projectsRoot !== 'string') delete c.projectsRoot;
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
+  if ('geminiApprovals' in c && !['ask', 'read', 'all'].includes(String(c.geminiApprovals))) delete c.geminiApprovals;
   if ('defaultAgent' in c) c.defaultAgent = asAgent(c.defaultAgent);
   if ('fontSize' in c) {
     const n = Math.round(Number(c.fontSize));
@@ -635,11 +639,16 @@ async function init() {
   };
   manager.claudeChrome = () => !!prefs.data.claudeChrome;
   manager.claudeTrust = () => !!prefs.data.claudeTrust;
+  manager.geminiApprovals = () => prefs.data.geminiApprovals ?? 'read';
 
   refreshPath();
   prompts = new PromptStore(path.join(hubDir, 'prompts.json'));
   groups = new GroupStore(path.join(hubDir, 'groups.json'));
+  dictation = new Dictation(path.join(hubDir, 'dictation.json'));
   telegram = new TelegramManager(path.join(hubDir, 'telegram.json'), {
+    dictationReady: () => dictation.ready(),
+    dictationMode: () => dictation.mode(),
+    transcribe: (audio, mime, name) => dictation.transcribe(audio, mime, name),
     list: () => manager.list(),
     write: (id, data) => manager.write(id, data),
     say: (id, text) => manager.say(id, text),
@@ -1018,6 +1027,18 @@ async function init() {
   };
   setTimeout(geminiLimits, 30_000).unref();
   setInterval(geminiLimits, 5 * 60_000).unref();
+  // Tokens used today, from Gemini's conversation files: often while a Gemini chat runs, once in a while otherwise.
+  let geminiTokensAt = 0;
+  const geminiTokens = () => {
+    const running = manager.list().some((s) => s.agent === 'gemini' && s.alive);
+    if (!geminiInstalled || (!running && Date.now() - geminiTokensAt < 10 * 60_000)) return;
+    geminiTokensAt = Date.now();
+    void geminiTokensToday()
+      .then((t) => usage.reportGeminiTokens(t))
+      .catch(() => {});
+  };
+  setTimeout(geminiTokens, 15_000).unref();
+  setInterval(geminiTokens, 30_000).unref();
   const codexLimits = () => void latestCodexLimits().then((r) => r && usage.reportCodex(r.limits, r.at)).catch(() => {});
   codexLimits();
   setInterval(codexLimits, 90_000).unref();
@@ -1694,7 +1715,7 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin'];
     const clean = cleanPrefs(patch ?? {}, allowed);
     prefs.set(clean);
     if ('openAtLogin' in clean) applyOpenAtLogin();
@@ -1862,6 +1883,27 @@ function registerIpc() {
     if (a === 'codex' && !(await codexState().catch(() => ({ installed: codexInstalled }))).installed) throw new Error('Codex is not installed yet. Install it in Settings → Claude, Codex and Gemini.');
     if (a === 'gemini' && !geminiCommand()) throw new Error('Gemini (the Antigravity CLI) is not installed yet. Install it in Settings → Claude, Codex and Gemini.');
     return chats.join(String(id), a, size ?? { cols: 140, rows: 38 });
+  });
+  ipcMain.handle('hub:dictation', () => dictation.state());
+  // macOS asks the user once whether iAgentHub may use the microphone; elsewhere the system settings decide.
+  ipcMain.handle('hub:micAccess', async () => (process.platform === 'darwin' ? systemPreferences.askForMediaAccess('microphone') : true));
+  ipcMain.handle('hub:setDictation', (_e, patch: Parameters<Dictation['set']>[0]) => {
+    const st = dictation.set(patch && typeof patch === 'object' ? patch : {});
+    send('hub:dictation', st);
+    return st;
+  });
+  ipcMain.handle('hub:transcribe', async (_e, audio: ArrayBuffer | Uint8Array, mime: string) => {
+    const buf = Buffer.from(audio instanceof ArrayBuffer ? new Uint8Array(audio) : audio);
+    return dictation.transcribe(buf, String(mime || 'audio/webm'), /ogg/.test(String(mime)) ? 'speech.ogg' : /mp4|m4a/.test(String(mime)) ? 'speech.m4a' : 'speech.webm');
+  });
+  ipcMain.handle('hub:dictateTo', async (_e, id: string, text: string, sendIt: boolean) => {
+    const s = manager.list().find((x) => x.id === String(id) && x.managed && x.alive);
+    const t = String(text ?? '').trim();
+    if (!s) throw new Error('That chat is not running.');
+    if (!t) return;
+    if (manager.atShell(s.id)) throw new Error('The agent is not running in this chat any more, so the text was not put in: it would run as a command. Start it again with Continue.');
+    if (!sendIt) return manager.write(s.id, asPaste(t));
+    if (!(await manager.say(s.id, t))) throw new Error('The chat did not take it: the text may be in its input. Press Enter there.');
   });
   ipcMain.handle('hub:chatSay', (_e, chatId: string, to: unknown, text: string) =>
     chats.say(

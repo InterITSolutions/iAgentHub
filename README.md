@@ -26,7 +26,7 @@ A desktop app for Windows and Mac that runs several [Claude Code](https://docs.a
 - **Telegram.** A message on your phone when an instance needs you, finishes or stops, with its answer. Reply to it to answer the instance from anywhere; the answer to what you send comes back to the same chat.
 - **Your other computers.** Pair iAgentHub on your other computers, in the same network or over a VPN, and they keep each other up to date: conversations, the instance list, settings and instructions. A conversation open on one computer can be taken over on another.
 - **Today, Board and Statistics.** What was done on a day by project, with commits; all instances by what they are doing; tokens by day, project and agent.
-- **Saved prompts and scheduled tasks.** Messages you send often, one click away. Tasks that start an instance at a set time, for example every weekday at 08:00. A chat can plan one too when you ask it ("post this on Thursday at 15:03"): you approve it in a window that shows the whole task, and at its time that same chat goes on with it, with everything said before. Tasks are kept across updates and restarts; one missed while iAgentHub was not running is shown with **Run now**. Turn on **Start when you sign in to Windows** in Settings → General so they also run after the computer restarts (someone still has to sign in).
+- **Saved prompts and scheduled tasks.** Messages you send often, one click away. Tasks that start an instance at a set time, for example every weekday at 08:00. Turn on **Same chat every time** and each run goes on in the chat of the first run, so it knows what it found before; off, each run starts a new chat. A chat can plan one too when you ask it ("post this on Thursday at 15:03"): you approve it in a window that shows the whole task, and at its time that same chat goes on with it, with everything said before. Tasks are kept across updates and restarts; one missed while iAgentHub was not running is shown with **Run now**. Turn on **Start when you sign in to Windows** in Settings → General so they also run after the computer restarts (someone still has to sign in).
 - **Files and editor.** A panel next to the terminal lists the files Claude created or changed and what Git would commit. Click one to open it in the editor, see Claude's changes side by side, edit and save, or ask Claude about the selected code. Claude can also open a file there when you ask it to.
 - **Image and video preview.** Pictures, videos and sounds an agent makes open in the same place: zoom and move an image, copy it, or play a video. New ones show as thumbnails in Files, and a click on a media path in the terminal opens it.
 - **Images for the agent.** Paste a screenshot with Ctrl+V or drop images and files onto the window, also from a browser. The agent gets them as attachments, and the image shows in the preview.
@@ -65,7 +65,7 @@ Codex has no hooks, so iAgentHub follows its conversation files in `~/.codex/ses
 
 Settings → **Claude, Codex and Gemini** installs Google's Antigravity CLI (`agy`) with Google's own installer and signs it in with your Google account in the browser (Google AI Pro or Ultra for Gemini 4 Neon). The Antigravity CLI keeps the sign-in in your system's keychain and updates itself; iAgentHub never reads the sign-in.
 
-iAgentHub adds its own entry `iagenthub` to the Antigravity hooks (`~/.gemini/config/hooks.json`), next to yours; a copy from before is kept as `hooks.json.before-iagenthub`. Through it come status, task, files that change and Gemini's helper conversations, and the same safety rules as for Claude apply: Server access, iMonitoring, email and Cross-check can stop a call before it runs. The Antigravity CLI has no setting for extra instructions, so iAgentHub's instructions come at the top of a new chat's first message. Title, last answer and Past conversations come from Gemini's own conversation files, which iAgentHub only reads; a chat that opens again continues its Gemini conversation.
+iAgentHub adds its own entry `iagenthub` to the Antigravity hooks (`~/.gemini/config/hooks.json`), next to yours; a copy from before is kept as `hooks.json.before-iagenthub`. Through it come status, task, files that change and Gemini's helper conversations, and the same safety rules as for Claude apply: Server access, iMonitoring, email and Cross-check can stop a call before it runs. iAgentHub's instructions are in a small folder of each Gemini chat's own (an `AGENTS.md` in iAgentHub's data folder, under `gemini-rules`), which the chat gets with `--add-dir`; Gemini reads them at every start, and your first message stays only yours. **Gemini approvals** (Settings → Claude, Codex and Gemini) sets what Gemini runs without asking: **Auto-approve read-only** (the default) lets it read files and run a command that only lists a folder or reads a file, on its own (`Get-ChildItem`, `Get-Content`, `Select-String` and the like), while anything that writes, deletes or does more still asks; **Ask for everything** asks for every command; **Auto-approve all** asks for nothing (iAgentHub's own rules still apply). These come as settings of that chat only (`--settings`), with your own Antigravity rules kept. When Gemini asks whether you trust a folder and **Trust folders without asking** is on, iAgentHub answers Yes only after it has read the question on the screen and seen that it names the chat's own folder; otherwise you answer it. In the plan usage at the top, Gemini shows its 5-hour and weekly limits when your Google plan tells them; with Google Workspace, where only the administrator sees the limits, it shows the tokens Gemini used today, counted from its conversation files. Title, last answer and Past conversations come from Gemini's own conversation files, which iAgentHub only reads; a chat that opens again continues its Gemini conversation.
 
 ## Telegram
 
@@ -78,6 +78,35 @@ Choose which events send a message and whether only while you are away from iAge
 **Approve server access from Telegram** is off by default. Turned on, a server request comes with the whole command and buttons to allow that command, allow 30 minutes, or refuse. The command and the server name and address then go through Telegram, and whoever has your unlocked phone can answer.
 
 What the instance answers to a message you send from Telegram comes back to the same chat, as a reply to your message, even while you are at the computer. So does a question it asks you next, or an error it stops with.
+
+## Voice dictation
+
+Settings → **Voice dictation** lets you speak instead of typing, in any chat and with any agent. Press the microphone at the top (or **Ctrl+Shift+Space**, which you can change), speak, and press it again; **Esc** cancels. What you said goes into the text field you were in, or else into the chat you have open. **Only type it in** leaves it there for you to read and send with Enter; **Send right away** sends it at once. Serbian, German and English are recognised by themselves, also mixed in one sentence, and Serbian is always written in Latin letters. **Words it should know** (names, products, terms) help it spell them right, and **Record 5 seconds** shows what it understood.
+
+The speech is turned into text by one of these, both with the same OpenAI speech API (`POST <address>/audio/transcriptions`):
+
+- **Your own speech server**, so the recording stays with you: for example [Speaches](https://speaches.ai) (faster-whisper) in Docker on a Linux machine with 4–8 cores and 8 GB of memory, no graphics card needed. Give it a long random `API_KEY` and put it behind your HTTPS proxy; in iAgentHub enter its address (`https://your-host/v1`), that key as the token, and a model such as `Systran/faster-whisper-medium` or a large-v3-turbo model. A starting point (take the image version from the Speaches documentation):
+
+  ```yaml
+  services:
+    speaches:
+      image: ghcr.io/speaches-ai/speaches:<version>-cpu
+      restart: unless-stopped
+      ports:
+        - "8000:8000"
+      environment:
+        - API_KEY=<a long random token>
+  ```
+
+- **OpenAI** with your API key (`gpt-transcribe` by default), billed by use on your OpenAI account; the recording goes to OpenAI.
+
+Set up both and choose which is **used first**; with **When it does not answer, use the other one** on, a recording goes to the other one when the first is down, can not be reached, is too slow or answers with a server error, and you see that it did. A wrong token is shown to you, not passed on.
+
+To reach your own server from the internet without opening a port, put it behind a **Cloudflare Tunnel** and protect the host name with **Cloudflare Access** (a Service Auth policy with a service token). Enter the token's Client ID and Secret under your server: iAgentHub sends them with each recording as `CF-Access-Client-Id` and `CF-Access-Client-Secret`, and Cloudflare turns away every request without them before it reaches your server. Let the server's proxy pass on only `POST /v1/audio/transcriptions`.
+
+The token and the key are stored encrypted by your operating system and never shown again. From **Telegram** you can send the bot a voice message: it is turned into text the same way and, depending on the setting, sent to the chat at once or shown as *Heard: …* with **Send** and **Cancel**.
+
+Over Remote Desktop, turn on *Remote audio → Record from this computer* in the Remote Desktop app; the microphone then shows up on the server as Remote Audio. On a Mac, iAgentHub asks once for the microphone.
 
 ## Devices
 
@@ -150,7 +179,7 @@ iAgentHub can read an iMonitoring tenant for Claude and Codex: its devices, alar
 2. In iAgentHub, open Settings → **iMonitoring**. Paste the address of your iMonitoring and the key, choose who may read it (Claude Code, Codex or both), and click **Connect**. iAgentHub checks the key and shows the tenant's name. Connect each tenant with its own key.
 3. Start a new instance and ask it, for example: "What alarms are active in iMonitoring, and what do they mean?"
 4. Optional: under a tenant, **Look into new problems by itself**. iAgentHub then reads iMonitoring every 15 minutes (or as often as you choose). A device at or above the risk score you set, a device at critical risk or a critical alarm opens a chat that looks into it, reading only, in iMonitoring and on the server, and tells you what is wrong and what to do. It offers to plan the fix as a maintenance time, which you approve. Each problem is looked into once.
-5. Optional: **Add a daily check** makes a scheduled task that looks at the alarms every morning. When the cause of an alarm is not clear, it asks you for the server behind it through Server access, here or on Telegram, and only reads there. Its answer comes to Telegram too when Telegram is linked.
+5. Optional: **Add a daily check** makes a scheduled task that looks at the alarms every morning, in the same chat each day. When the cause of an alarm is not clear, it asks you for the server behind it through Server access, here or on Telegram, and only reads there. Its answer comes to Telegram too when Telegram is linked.
 
 How it stays safe:
 
@@ -179,7 +208,7 @@ With Claude Code, sending, forwarding or replying to an email, saving a draft, s
 
 ## Privacy
 
-iAgentHub has no account, no server and no tracking. It talks only to the programs on your computer and to the services you connect yourself: GitHub, Google, Microsoft (through Claude or Codex), iMonitoring, your servers. Its local endpoint listens only on `127.0.0.1` and refuses requests from web pages.
+iAgentHub has no account, no server and no tracking. It talks only to the programs on your computer and to the services you connect yourself: GitHub, Google, Microsoft (through Claude or Codex), iMonitoring, your servers, and for voice dictation your speech server or OpenAI. Its local endpoint listens only on `127.0.0.1` and refuses requests from web pages.
 
 ## Where data is stored
 
@@ -192,6 +221,7 @@ iAgentHub has no account, no server and no tracking. It talks only to the progra
 | Google for Codex | `~/.codex/config.toml`, written only when you add Google to Codex. |
 | Gemini conversations | `~/.gemini/antigravity-cli`, kept by the Antigravity CLI; iAgentHub only reads them. |
 | Gemini hooks | `~/.gemini/config/hooks.json`: iAgentHub adds and removes only its own entry. |
+| Voice dictation | `dictation.json` in `<data folder>/iagenthub`, with the token, the Cloudflare Access service token and the API key encrypted by the operating system. Recordings are not kept. |
 | Paired computers | `devices.json` in the app folder (not the data folder), with the pairing keys encrypted by the operating system. |
 | Undo copies | `undo` in the app folder, only on this computer: files as they were before each request, for up to 30 days and 500 MB. |
 | No project conversations | `<data folder>/No project` |
@@ -217,6 +247,7 @@ On first start the app adds `http` hooks to `~/.claude/settings.json` that repor
 | Overview | Ctrl+Shift+O | ⌘+Shift+O |
 | Instances, Groups, Teams, Projects | Ctrl+Shift+1 … Ctrl+Shift+4 | ⌘+Shift+1 … ⌘+Shift+4 |
 | Paste an image into the agent | Ctrl+V | Ctrl+V |
+| Voice dictation, start and stop | Ctrl+Shift+Space | Ctrl+Shift+Space |
 | Settings | Ctrl+, | ⌘+, |
 | Instance 1 to 9 | Ctrl+1 … Ctrl+9 | ⌘1 … ⌘9 |
 

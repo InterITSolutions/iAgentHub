@@ -94,7 +94,17 @@ export class UsageTracker extends EventEmitter {
       at: this.data.at,
       ownStatusLine: this.userHasStatusLine(),
       codex: c ? { fiveHour: keep(c.fiveHour), week: keep(c.week), plan: c.plan, at: c.at } : undefined,
-      gemini: this.gemini ? { fiveHour: keep(this.gemini.fiveHour), week: keep(this.gemini.week), plan: this.gemini.plan, at: this.gemini.at } : undefined,
+      gemini: this.gemini
+        ? {
+            fiveHour: keep(this.gemini.fiveHour),
+            week: keep(this.gemini.week),
+            plan: this.gemini.plan,
+            noLimits: this.gemini.noLimits,
+            // Only today's count: after midnight it starts again.
+            today: this.gemini.today && this.gemini.today.day === new Date().setHours(0, 0, 0, 0) ? this.gemini.today : undefined,
+            at: this.gemini.at,
+          }
+        : undefined,
     };
   }
 
@@ -109,14 +119,22 @@ export class UsageTracker extends EventEmitter {
     if (changed) this.emit('changed', this.state());
   }
 
-  private gemini?: { fiveHour?: UsageWindow; week?: UsageWindow; plan?: string; at: number };
+  private gemini?: UsageState['gemini'];
 
   /** What agy usage tells about the Google plan. */
-  reportGemini(limits: { fiveHour?: UsageWindow; week?: UsageWindow; plan?: string }, at = Date.now()) {
-    const next = { fiveHour: limits.fiveHour, week: limits.week, plan: limits.plan ?? this.gemini?.plan, at };
-    const changed = JSON.stringify([next.fiveHour, next.week, next.plan]) !== JSON.stringify([this.gemini?.fiveHour, this.gemini?.week, this.gemini?.plan]);
+  reportGemini(limits: { fiveHour?: UsageWindow; week?: UsageWindow; plan?: string; noLimits?: boolean }, at = Date.now()) {
+    const next = { ...this.gemini, fiveHour: limits.fiveHour, week: limits.week, plan: limits.plan ?? this.gemini?.plan, noLimits: limits.noLimits, at };
+    const changed = JSON.stringify([next.fiveHour, next.week, next.plan, next.noLimits]) !== JSON.stringify([this.gemini?.fiveHour, this.gemini?.week, this.gemini?.plan, this.gemini?.noLimits]);
     this.gemini = next;
     if (changed) this.emit('changed', this.state());
+  }
+
+  /** Tokens Gemini used today; nothing is shown until it has answered once today. */
+  reportGeminiTokens(today: { input: number; cached: number; output: number; answers: number; day: number }) {
+    if (!today.answers && !this.gemini?.today) return;
+    if (JSON.stringify(today) === JSON.stringify(this.gemini?.today)) return;
+    this.gemini = { ...this.gemini, today, at: this.gemini?.at ?? 0 };
+    this.emit('changed', this.state());
   }
 
   /** Takes Claude Code's status report and returns the text for its status line. */

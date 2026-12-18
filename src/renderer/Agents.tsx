@@ -293,8 +293,36 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
         </li>
         <li>Title, last answer and Past conversations come from Gemini's own conversation files. iAgentHub never reads or changes the sign-in.</li>
         <li>Shared chats, teams, chats that open chats, tasks at a set time and a separate working copy with Git work the same as for Claude and Codex.</li>
-        <li>The Antigravity CLI has no setting for extra instructions, so iAgentHub's instructions come at the top of a new chat's first message.</li>
+        <li>iAgentHub's instructions are in a small folder of each chat's own (an AGENTS.md), which Gemini reads at every start; your first message stays only yours.</li>
       </ul>
+      <div className="set-row">
+        <div className="set-text">
+          <div className="set-title">Gemini approvals</div>
+          <div className="set-desc">
+            {(prefs.geminiApprovals ?? 'read') === 'ask'
+              ? 'Gemini asks before every command, also one that only lists a folder or reads a file.'
+              : (prefs.geminiApprovals ?? 'read') === 'read'
+                ? 'Reading needs no click: its own file reading, and a command that only lists a folder or reads a file (Get-ChildItem, Get-Content, Select-String and the like) on its own. Anything that writes, deletes or runs something else, and any command line that does more than read, still asks.'
+                : 'Gemini runs every tool and command without asking, also ones that change or delete files. iAgentHub\'s own rules (Server access, iMonitoring, email, Cross-check, its settings) still stop what they cover. Use it only in folders you can restore.'}
+          </div>
+        </div>
+        <div className="set-ctl">
+          <div className="segmented" role="radiogroup" aria-label="Gemini approvals">
+            {(
+              [
+                ['ask', 'Ask for everything'],
+                ['read', 'Auto-approve read-only'],
+                ['all', 'Auto-approve all'],
+              ] as const
+            ).map(([v, l]) => (
+              <button key={v} type="button" role="radio" aria-checked={(prefs.geminiApprovals ?? 'read') === v} className={(prefs.geminiApprovals ?? 'read') === v ? 'on' : ''} onClick={() => onPrefs({ geminiApprovals: v })}>
+                {l}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <p className="set-desc">Applies to Gemini chats started from now on; one that runs now keeps what it started with.</p>
 
       <h3 className="setup-h">Cross-check</h3>
       <div className="set-row">

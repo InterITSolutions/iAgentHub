@@ -48,9 +48,28 @@ export interface TelegramHandlers {
   atShell(id: string): boolean;
   /** What was done today, as text. */
   today(): Promise<string>;
+  /** Voice dictation is on and set up (Settings → Voice dictation). */
+  dictationReady(): boolean;
+  /** type: a voice message is shown as text with a Send button; send: it is sent right away. */
+  dictationMode(): 'type' | 'send';
+  transcribe(audio: Buffer, mime: string, name: string): Promise<{ text: string; via: 'server' | 'openai'; fellBack?: string }>;
 }
 
-const API = 'https://api.telegram.org';
+type TgFile = { file_id: string; mime_type?: string; duration?: number; file_size?: number };
+type TgMessage = {
+  message_id: number;
+  text?: string;
+  voice?: TgFile;
+  audio?: TgFile;
+  chat: { id: number; type: string; first_name?: string; username?: string };
+  reply_to_message?: { message_id: number };
+};
+/** A voice message turned into text keeps waiting for its Send button this long. */
+const HEARD_TTL = 30 * 60_000;
+
+/** Tests point it at a stand-in on this computer; nothing else is taken. */
+const TEST_API = process.env.IAGENTHUB_TEST_TELEGRAM_API ?? '';
+const API = /^http:\/\/127\.0\.0\.1:\d+$/.test(TEST_API) ? TEST_API : 'https://api.telegram.org';
 const TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
 /** A linked chat can type into the terminals, so the link code is long, random and short-lived. */
 const LINK_TTL = 30 * 60_000;
@@ -313,6 +332,8 @@ export class TelegramManager extends EventEmitter {
 
   /** Requests shown in the chat: which message, and its text. */
   private asked = new Map<string, { messageId: number; text: string; entities: unknown[] }>();
+  /** Voice messages turned into text that wait for Send: key → the message as if it had been typed. */
+  private heard = new Map<string, { m: TgMessage; at: number; messageId?: number }>();
 
   /** A server request, with buttons, when the user allowed that. */
   async askApproval(r: AccessRequest, appFocused: boolean) {
@@ -366,6 +387,18 @@ export class TelegramManager extends EventEmitter {
     const answer = (text: string) => this.call(token, 'answerCallbackQuery', { callback_query_id: q.id, text }).catch(() => {});
     // Only the linked private chat, only the person it belongs to, only on the message this request was sent as.
     if (!this.data.chatId || q.from?.id !== this.data.chatId || q.message?.chat?.id !== this.data.chatId) return answer('Not allowed.');
+    const v = /^v:([0-9a-f]{12}):(send|cancel)$/.exec(q.data ?? '');
+    if (v) {
+      const h = this.heard.get(v[1]);
+      if (!h || h.messageId !== q.message?.message_id || Date.now() - h.at > HEARD_TTL) return answer('This no longer waits.');
+      this.heard.delete(v[1]);
+      const text = h.m.text ?? '';
+      const done = v[2] === 'send' ? 'Sent.' : 'Not sent.';
+      void this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: h.messageId, text: `Heard: ${text}\n\n${done}`.slice(0, 4000) }).catch(() => {});
+      await answer(done);
+      if (v[2] === 'send') await this.onMessage(token, h.m);
+      return;
+    }
     const m = /^a:([0-9a-f-]{36}):(once|30m|deny)$/.exec(q.data ?? '');
     const shown = m ? this.asked.get(m[1]) : undefined;
     if (!m || !shown || shown.messageId !== q.message?.message_id) return answer('This request no longer waits.');
@@ -401,7 +434,7 @@ export class TelegramManager extends EventEmitter {
       try {
         const ups = (await this.call(token, 'getUpdates', { offset: this.offset, timeout: 25, allowed_updates: ['message', 'callback_query'] }, AbortSignal.any([this.stopPoll.signal, AbortSignal.timeout(40_000)]))) as {
           update_id: number;
-          message?: { message_id: number; text?: string; chat: { id: number; type: string; first_name?: string; username?: string }; reply_to_message?: { message_id: number } };
+          message?: TgMessage;
           callback_query?: { id: string; data?: string; from?: { id: number }; message?: { message_id: number; chat?: { id: number } } };
         }[];
         for (const u of ups) {
@@ -424,7 +457,7 @@ export class TelegramManager extends EventEmitter {
     }
   }
 
-  private async onMessage(token: string, m: { message_id: number; text?: string; chat: { id: number; type: string; first_name?: string; username?: string }; reply_to_message?: { message_id: number } }) {
+  private async onMessage(token: string, m: TgMessage): Promise<void> {
     const text = (m.text ?? '').trim();
     // Linking: the first private chat that sends the code becomes the one we talk to.
     if (!this.data.chatId) {
@@ -445,6 +478,44 @@ export class TelegramManager extends EventEmitter {
     }
     // Nobody else may talk to the instances.
     if (m.chat.id !== this.data.chatId) return;
+    // A voice message: turned into text (Settings → Voice dictation), then sent or shown with a Send button.
+    const voice = m.voice ?? m.audio;
+    if (!text && voice) {
+      if (this.data.allowReplies === false) return this.send('Answering from Telegram is turned off in iAgentHub → Settings → Telegram.');
+      if (!this.h.dictationReady()) return this.send('To send voice messages, set up Voice dictation in iAgentHub → Settings → Voice dictation.');
+      let heard = '';
+      let note = '';
+      try {
+        const t = await this.hear(token, voice);
+        heard = t.text;
+        if (t.fellBack) note = `\n\n(Through ${t.via === 'openai' ? 'OpenAI' : 'your speech server'}: ${t.fellBack})`;
+      } catch (e) {
+        return this.send(`The voice message could not be turned into text: ${(e as Error).message}`);
+      }
+      if (!heard) return this.send('Nothing could be heard in that voice message.');
+      const typed: TgMessage = { ...m, voice: undefined, audio: undefined, text: heard };
+      if (this.h.dictationMode() === 'send') {
+        await this.send(`Heard: ${heard}${note}`);
+        return this.onMessage(token, typed);
+      }
+      for (const [k, h] of this.heard) if (Date.now() - h.at > HEARD_TTL) this.heard.delete(k);
+      const key = randomBytes(6).toString('hex');
+      const entry: { m: TgMessage; at: number; messageId?: number } = { m: typed, at: Date.now() };
+      this.heard.set(key, entry);
+      try {
+        const r = (await this.call(token, 'sendMessage', {
+          chat_id: this.data.chatId,
+          text: `Heard: ${heard}${note}`.slice(0, 4000),
+          reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true },
+          reply_markup: { inline_keyboard: [[{ text: 'Send', callback_data: `v:${key}:send` }, { text: 'Cancel', callback_data: `v:${key}:cancel` }]] },
+        })) as { message_id?: number };
+        entry.messageId = r.message_id;
+      } catch (e) {
+        this.heard.delete(key);
+        this.lastError = (e as Error).message;
+      }
+      return;
+    }
     if (/^\/list\b/i.test(text) || /^\/start\b/i.test(text)) return this.sendList();
     if (/^\/today\b/i.test(text)) return this.send(await this.h.today().catch(() => 'Today could not be put together.'));
     if (/^\/help\b/i.test(text))
@@ -491,6 +562,19 @@ export class TelegramManager extends EventEmitter {
     this.awaiting.set(s.id, { messageId: m.message_id, at: Date.now() });
     await this.send(`Sent to ${this.h.name(s)}. The answer comes here.`);
     void token;
+  }
+
+  /** A voice message from Telegram as text. */
+  private async hear(token: string, f: TgFile): Promise<{ text: string; via: 'server' | 'openai'; fellBack?: string }> {
+    if ((f.file_size ?? 0) > 20 * 1024 * 1024) throw new Error('it is too long.');
+    const info = (await this.call(token, 'getFile', { file_id: f.file_id })) as { file_path?: string };
+    if (!info.file_path) throw new Error('Telegram did not give the file.');
+    const r = await fetch(`${API}/file/bot${token}/${info.file_path}`, { signal: AbortSignal.timeout(60_000) });
+    if (!r.ok) throw new Error(`Telegram answered ${r.status}.`);
+    const audio = Buffer.from(await r.arrayBuffer());
+    const mime = f.mime_type || 'audio/ogg';
+    const ext = /ogg|opus/.test(mime) ? 'ogg' : /mpeg|mp3/.test(mime) ? 'mp3' : /mp4|m4a|aac/.test(mime) ? 'm4a' : /wav/.test(mime) ? 'wav' : 'ogg';
+    return this.h.transcribe(audio, mime, `voice.${ext}`);
   }
 
   private async sendList() {

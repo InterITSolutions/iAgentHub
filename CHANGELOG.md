@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.6.45 (18 Dec 2026)
+
+- Voice dictation (Settings → Voice dictation): speak instead of typing, in any chat and with Claude, Codex or Gemini. Press the microphone at the top or Ctrl+Shift+Space, speak, press it again; Esc cancels. Serbian, German and English are recognised by themselves, also mixed in one sentence, and Serbian is always written in Latin letters. Choose Only type it in (you read it and press Enter) or Send right away
+- Speech to text through your own speech server (any server with the OpenAI speech API, for example Speaches with Whisper, with its address and token) or through OpenAI with your API key (gpt-transcribe, billed by use). The token and key are kept encrypted by the system. Words it should know (names, products) help it spell them right; Record 5 seconds shows what it understood
+- A backup for speech to text: choose what is used first (your server or OpenAI) and turn on When it does not answer, use the other one. When the first is down, can not be reached, is too slow or answers with a server error, the other one writes it and you see that it did; a wrong token is shown to you, not passed on. Your own server can sit behind Cloudflare Access: its service token (Client ID and Secret) is kept encrypted and sent with each recording
+- Telegram: send a voice message to the bot. It is turned into text the same way; with Only type it in you get Heard: … with Send and Cancel, with Send right away it goes to the chat at once and you see what was heard
+
+## 1.6.44 (18 Dec 2026)
+
+- Gemini chats no longer start with a long block of iAgentHub instructions as your first message. The instructions are now in a small folder of the chat's own that Gemini reads at every start, also when a chat is continued; your first message is only yours
+- Gemini in the plan usage at the top: with Google Workspace, where Google shows the limits only to your administrator, you see the tokens Gemini used today (new input, from the cache and written), counted from its conversation files. Plans that tell their limits still show the 5-hour and weekly share
+- Gemini approvals in Settings → Claude, Codex and Gemini. Auto-approve read-only (the default): Gemini reads files and lists folders without a click, also with a command that only reads (Get-ChildItem, Get-Content, Select-String and the like); anything that writes, deletes or does more still asks. Or Ask for everything, or Auto-approve all
+- Gemini's "Do you trust the contents of this project?" question at the start is answered with Yes when Trust folders without asking is on, after iAgentHub has read the question and seen that it names the chat's own folder. Before, iAgentHub did not see Gemini's choice marker and left the question to you; when it can not see which choice is marked, it now presses nothing
+- Scheduled tasks: Same chat every time. Each run goes on in the chat of the first run, so it knows what it found before, also after that chat was closed; off, each run starts a new chat. The iMonitoring daily check uses it when you add it
+
 ## 1.6.43 (17 Dec 2026)
 
 - Shared chat: the buttons above the message box are just Claude, Codex and Gemini, without a +. Clicking an agent that is not in the chat yet brings it in and chooses it

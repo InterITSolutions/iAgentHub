@@ -51,6 +51,13 @@ function Row({ label, w, who = 'Claude' }: { label: string; w?: UsageWindow; who
 }
 
 /** Plan usage in the top bar: the 5-hour limit, the weekly limit and when each starts again. */
+/** 1234 → 1.2k, 2345678 → 2.3M. */
+function tokens(n: number): string {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(n >= 1e4 ? 0 : 1)}k`;
+  return String(n);
+}
+
 export function UsageMeter() {
   const [u, setU] = useState<UsageState | null>(null);
   const [open, setOpen] = useState(false);
@@ -104,8 +111,12 @@ export function UsageMeter() {
   const cxExtra = hasClaude && hasCodex && cxMain ? ` · Codex ${Math.round(cxMain.used)}%` : '';
   // Gemini's share, when another plan is shown first.
   const gmMain = [gm?.fiveHour, gm?.week].filter((w): w is UsageWindow => !!w).sort((a, b) => b.used - a.used)[0];
-  const gmExtra = (hasClaude || hasCodex) && gmMain ? ` · Gemini ${Math.round(gmMain.used)}%` : '';
+  // Plans that show no limits (Google Workspace): the tokens Gemini used today instead.
+  const gmTok = gm?.today;
+  const gmTotal = gmTok ? gmTok.input + gmTok.cached + gmTok.output : 0;
+  const gmExtra = !(hasClaude || hasCodex) ? '' : gmMain ? ` · Gemini ${Math.round(gmMain.used)}%` : gmTok ? ` · Gemini ${tokens(gmTotal)} today` : '';
   if (!hasClaude && !hasCodex && gmMain) label = gmMain.used >= 100 ? `Gemini limit reached · back in ${until(gmMain.resetsAt)}` : `Gemini ${Math.round(gmMain.used)}%`;
+  else if (!hasClaude && !hasCodex && gmTok) label = `Gemini ${tokens(gmTotal)} tokens today`;
   const shown = main ?? gmMain;
 
   return (
@@ -139,6 +150,25 @@ export function UsageMeter() {
               {gm.fiveHour && <Row label="Current 5-hour window" w={gm.fiveHour} who="Gemini" />}
               {gm.week && <Row label="This week" w={gm.week} who="Gemini" />}
               <p className="set-desc">The Antigravity CLI tells this when asked (last {ago(gm.at)}); iAgentHub asks every few minutes while a Gemini chat runs.</p>
+            </>
+          )}
+          {gmTok && (
+            <>
+              <div className="us-title us-title-2">Gemini today{!hasGemini && gm?.plan ? ` (${gm.plan})` : ''}</div>
+              <div className="us-tokens">
+                <span>
+                  <b>{tokens(gmTotal)} tokens</b> in {gmTok.answers} {gmTok.answers === 1 ? 'answer' : 'answers'}
+                </span>
+                <span className="muted">
+                  {tokens(gmTok.input)} new input · {tokens(gmTok.cached)} from the cache · {tokens(gmTok.output)} written
+                </span>
+              </div>
+              <p className="set-desc">
+                {gm?.noLimits && !hasGemini
+                  ? 'Your Google plan does not show its limits here. With Google Workspace your administrator sees them in the Google Admin console. '
+                  : ''}
+                Counted from Gemini's conversation files on this computer since midnight.
+              </p>
             </>
           )}
           <p className="set-desc">

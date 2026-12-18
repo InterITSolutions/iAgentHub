@@ -116,7 +116,9 @@ export class ScheduleManager extends EventEmitter {
     };
     const by = input.createdBy;
     if (by && typeof by.id === 'string' && by.id) s.createdBy = { id: by.id.slice(0, 80), name: String(by.name ?? '').slice(0, 80) };
-    if (typeof input.resume === 'string' && input.resume) s.resume = input.resume.slice(0, 80);
+    // A task the user set to go on in the same chat keeps that chat; turned off, the next run starts a new one.
+    if (input.sameChat && input.when?.kind !== 'once' && !by) s.sameChat = true;
+    if (typeof input.resume === 'string' && input.resume && (by || s.sameChat)) s.resume = input.resume.slice(0, 80);
     const grace = clampGrace(input.graceMinutes);
     if (grace) s.graceMinutes = grace;
     return s;
@@ -225,6 +227,8 @@ export class ScheduleManager extends EventEmitter {
     try {
       const id = this.run(s);
       s.lastResult = 'Started';
+      // The first run's chat (or a new one, when that chat was gone) is where the next run goes on.
+      if (s.sameChat && id) s.resume = id;
       this.emit('started', s, id);
     } catch (e) {
       s.lastResult = `Did not start: ${(e as Error).message}`;

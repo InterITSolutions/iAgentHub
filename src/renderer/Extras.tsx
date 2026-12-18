@@ -418,6 +418,7 @@ export function SchedulesPanel({ prefs }: { prefs: Prefs }) {
                 <div className="set-desc">
                   {whenText(s)} · {folderName(s.cwd)}
                   {s.worktree ? ' · own working copy' : ''}
+                  {s.sameChat ? ' · same chat each time' : ''}
                   {runsOn(s) ? ` · runs on ${runsOn(s)}` : ''}
                 </div>
                 {s.createdBy && (
@@ -570,6 +571,15 @@ export function ScheduleEditor({
           <small>Works on a new branch (needs Git), so it does not touch what you are working on.</small>
         </span>
       </label>
+      {s.when.kind !== 'once' && !s.createdBy && (
+        <label className="check">
+          <input type="checkbox" checked={!!s.sameChat} onChange={(e) => onChange({ ...s, sameChat: e.target.checked, resume: e.target.checked ? s.resume : undefined })} />
+          <span>
+            Same chat every time
+            <small>Each run goes on in the chat of the first run, so it knows what it found before. Off: each run starts a new chat.</small>
+          </span>
+        </label>
+      )}
       <label className="field">
         <span>Name in the list</span>
         <input value={s.name} onChange={(e) => onChange({ ...s, name: e.target.value })} placeholder="Leave empty to use the first words of the task" />

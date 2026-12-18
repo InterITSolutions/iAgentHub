@@ -13,7 +13,7 @@ import { isNetworkPath } from './media';
 import { PROJECTS_DIR } from './paths';
 import { asPaste } from '../shared/paste';
 import { codexCommand } from './setup';
-import { findGeminiTranscript, geminiBrainDir, geminiCommand, geminiFirstMessage, geminiPersonText, geminiTurns, readGeminiInfo, rememberGeminiFolder } from './gemini';
+import { findGeminiTranscript, geminiBrainDir, geminiCommand, geminiFirstMessage, geminiPersonText, geminiTurns, readGeminiInfo, rememberGeminiFolder, writeGeminiSessionSettings, type GeminiApprovals } from './gemini';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 import { withCompact } from './compact';
 import { findTranscript, readTranscriptInfo, UsageTracker } from './transcripts';
@@ -202,27 +202,40 @@ function buildCodexLaunch(
   return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: prompt, sysEnv: sys, exe: found?.file, trustEnv: trust, addDirEnv: addDir };
 }
 
+/** Whether a screen names this folder (agy's "Accessing workspace: <folder>"), also when the line was wrapped. */
+function sameFolderShown(screen: string, dir: string): boolean {
+  const norm = (s: string) => s.replace(/\s+/g, '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const m = /Accessing\s*workspace:?([\s\S]{0,600}?)Do\s*you\s*trust/i.exec(screen);
+  return !!m && norm(m[1]) === norm(dir);
+}
+
 /** The mark iAgentHub's instructions carry, so a continued chat can tell whether it has the current ones. */
 function instructionsMark(body: string): string {
   return `[iAgentHub instructions ${createHash('sha256').update(body).digest('hex').slice(0, 10)}]`;
 }
 
 /**
- * Gemini runs in the Antigravity CLI (agy), which has no setting for extra instructions: they come first in its
- * first message (-i starts it with that message), with their mark. agy is called by its full path: its installer
- * does not always put it on the PATH of programs that are already running.
+ * Gemini runs in the Antigravity CLI (agy). It reads the AGENTS.md of every folder in its workspace, so iAgentHub's
+ * instructions are in a folder of their own for each chat, added with --add-dir (rulesDir). Only when that folder
+ * can not be written do they come first in its first message. -i starts it with a message. agy is called by its
+ * full path: its installer does not always put it on the PATH of programs that are already running.
  */
 function buildGeminiLaunch(
   geminiArgs: string[],
   first: string | undefined,
   addDir?: string,
-): { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; addDirEnv?: string } {
+  rulesDir?: string,
+  approvals?: { settings?: string; skip?: boolean },
+): { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; addDirEnv?: string; rulesEnv?: string; settingsEnv?: string } {
   const found = geminiCommand();
   const direct = !!found && !found.shell;
   if (process.platform === 'win32') {
     const pwsh = findOnPath('pwsh.exe');
     let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; try { ' + (direct ? '& $env:IAGENTHUB_GEMINI_EXE' : 'agy');
     if (addDir) cmd += ' --add-dir $env:IAGENTHUB_ADD_DIR';
+    if (rulesDir) cmd += ' --add-dir $env:IAGENTHUB_RULES_DIR';
+    if (approvals?.settings) cmd += ' --settings $env:IAGENTHUB_GEMINI_SETTINGS';
+    if (approvals?.skip) cmd += ' --dangerously-skip-permissions';
     if (geminiArgs.length) cmd += ' ' + geminiArgs.join(' ');
     let promptEnv: string | undefined;
     if (first) {
@@ -231,15 +244,20 @@ function buildGeminiLaunch(
     }
     cmd += PS_ENDED;
     const addDirEnv = addDir ? (pwsh ? addDir : escapeForLegacyPowerShell(addDir)) : undefined;
-    return { file: pwsh ?? 'powershell.exe', args: ['-NoLogo', '-NoExit', '-Command', cmd], promptEnv, sysEnv: '', exe: direct ? found!.file : undefined, addDirEnv };
+    const rulesEnv = rulesDir ? (pwsh ? rulesDir : escapeForLegacyPowerShell(rulesDir)) : undefined;
+    const settingsEnv = approvals?.settings ? (pwsh ? approvals.settings : escapeForLegacyPowerShell(approvals.settings)) : undefined;
+    return { file: pwsh ?? 'powershell.exe', args: ['-NoLogo', '-NoExit', '-Command', cmd], promptEnv, sysEnv: '', exe: direct ? found!.file : undefined, addDirEnv, rulesEnv, settingsEnv };
   }
   const sh = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
   let cmd = direct ? '"$IAGENTHUB_GEMINI_EXE"' : 'agy';
   if (addDir) cmd += ' --add-dir "$IAGENTHUB_ADD_DIR"';
+  if (rulesDir) cmd += ' --add-dir "$IAGENTHUB_RULES_DIR"';
+  if (approvals?.settings) cmd += ' --settings "$IAGENTHUB_GEMINI_SETTINGS"';
+  if (approvals?.skip) cmd += ' --dangerously-skip-permissions';
   if (geminiArgs.length) cmd += ' ' + geminiArgs.join(' ');
   if (first) cmd += ' -i "$IAGENTHUB_PROMPT"';
   cmd += `${SH_ENDED}; exec '${sh}' -l -i`;
-  return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: first, sysEnv: '', exe: direct ? found!.file : undefined, addDirEnv: addDir };
+  return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: first, sysEnv: '', exe: direct ? found!.file : undefined, addDirEnv: addDir, rulesEnv: rulesDir, settingsEnv: approvals?.settings };
 }
 
 /**
@@ -568,6 +586,8 @@ export class SessionManager extends EventEmitter {
   claudeChrome: () => boolean = () => false;
   /** Whether iAgentHub answers Claude's "trust this folder" question with Yes. */
   claudeTrust: () => boolean = () => false;
+  /** Which tool calls Gemini runs without asking. */
+  geminiApprovals: () => GeminiApprovals = () => 'read';
   /** Extra instructions for a team's manager. */
   managerPrompt: () => string = () => '';
   /** How to open another chat with a task; set by the app. */
@@ -583,6 +603,7 @@ export class SessionManager extends EventEmitter {
     super();
     this.load();
     setInterval(() => this.pruneExternal(), 60_000).unref();
+    setTimeout(() => this.pruneGeminiRules(), 60_000).unref();
   }
 
   // ---------- state ----------
@@ -884,12 +905,19 @@ export class SessionManager extends EventEmitter {
     const opens = (opener ? this.openChatsPrompt() : '') + (e.meta.reviewerOf ? '' : this.crossCheckPrompt(agent) + this.schedulesPrompt());
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
     const trustDirs = codex && this.claudeTrust() ? [...new Set([this.runDir(e.meta), path.resolve(e.meta.cwd)])] : [];
-    // Gemini: iAgentHub's instructions go into the first message of a new conversation; a continued one is told
-    // the current ones when it does not have them yet (geminiInstructionsUpToDate).
+    // Gemini: iAgentHub's instructions are in a folder of the chat's own that agy reads at every start, also when a
+    // conversation is continued. Without that folder they go into the first message of a new conversation, and a
+    // continued one is told the current ones when it does not have them yet (geminiInstructionsUpToDate).
     const geminiBody = gemini ? CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : '') + (monitoring ? IMON_PROMPT : '') + this.codexMail() + opens + (manager ? ` ${this.managerPrompt()}` : '') : '';
     const geminiFresh = gemini && !claudeArgs.includes('--conversation');
-    const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string } = gemini
-      ? buildGeminiLaunch(claudeArgs, geminiFresh ? geminiFirstMessage(geminiBody, instructionsMark(geminiBody), prompt) : undefined, gitDirOf(e.meta))
+    const rulesDir = gemini ? this.geminiRules(e, geminiBody) : undefined;
+    // Approvals as the user set them: the read-only rules come in a settings file of this chat only.
+    const approvalMode = gemini ? this.geminiApprovals() : 'ask';
+    const settingsFile = rulesDir ? path.join(rulesDir, 'iagenthub-settings.json') : undefined;
+    const approvals = gemini ? { settings: settingsFile && writeGeminiSessionSettings(settingsFile, approvalMode) ? settingsFile : undefined, skip: approvalMode === 'all' } : undefined;
+    const geminiFirst = !geminiFresh ? undefined : rulesDir ? prompt || undefined : geminiFirstMessage(geminiBody, instructionsMark(geminiBody), prompt);
+    const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string; rulesEnv?: string; settingsEnv?: string } = gemini
+      ? buildGeminiLaunch(claudeArgs, geminiFirst, gitDirOf(e.meta), rulesDir, approvals)
       : codex
       ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined, (monitoring ? IMON_PROMPT : '') + this.codexMail() + opens)
       : buildLaunch(this.claudeChrome() ? [...claudeArgs, '--chrome'] : claudeArgs, prompt, manager ? this.managerPrompt() : '', (monitoring ? IMON_PROMPT : '') + opens);
@@ -914,6 +942,10 @@ export class SessionManager extends EventEmitter {
     else delete env.IAGENTHUB_TRUST;
     if (spec.addDirEnv) env.IAGENTHUB_ADD_DIR = spec.addDirEnv;
     else delete env.IAGENTHUB_ADD_DIR;
+    if (spec.rulesEnv) env.IAGENTHUB_RULES_DIR = spec.rulesEnv;
+    else delete env.IAGENTHUB_RULES_DIR;
+    if (spec.settingsEnv) env.IAGENTHUB_GEMINI_SETTINGS = spec.settingsEnv;
+    else delete env.IAGENTHUB_GEMINI_SETTINGS;
     let proc: pty.IPty;
     try {
       proc = pty.spawn(spec.file, spec.args, {
@@ -937,13 +969,13 @@ export class SessionManager extends EventEmitter {
     e.draft = false;
     e.hubDraft = false;
     // Gemini's first message holds iAgentHub's instructions: typed again if agy drops it at its trust question.
-    e.startPrompt = codex ? undefined : gemini ? (geminiFresh ? geminiFirstMessage(geminiBody, instructionsMark(geminiBody), prompt) : undefined) : prompt || undefined;
+    e.startPrompt = codex ? undefined : gemini ? geminiFirst : prompt || undefined;
     e.geminiPrompts = 0;
     e.geminiInput = undefined;
     e.geminiAsk = false;
     e.geminiTool = undefined;
     clearTimeout(e.geminiAskTimer);
-    if (geminiFresh) e.meta.hubMark = instructionsMark(geminiBody);
+    if (geminiFresh || rulesDir) e.meta.hubMark = instructionsMark(geminiBody);
     e.reported = false;
     e.agentEnded = false;
     e.endedAt = undefined;
@@ -974,7 +1006,7 @@ export class SessionManager extends EventEmitter {
       if (e.proc === proc && e.meta.status === 'starting') this.setStatus(e, 'idle');
     }, 6000);
     if (codex) this.followCodex(e, claudeArgs[0] === 'resume');
-    if (gemini && !geminiFresh) this.geminiInstructionsUpToDate(e, geminiBody);
+    if (gemini && !geminiFresh && !rulesDir) this.geminiInstructionsUpToDate(e, geminiBody);
     // Also when Codex runs through cmd.exe (installed with npm), which can not be given the instructions on its command line.
     if (codex && (claudeArgs[0] === 'resume' || !spec.args.join(' ').includes('IAGENTHUB_SYSTEM'))) this.codexInstructionsUpToDate(e, spec.sysEnv);
   }
@@ -1014,6 +1046,38 @@ export class SessionManager extends EventEmitter {
    * Gemini keeps the instructions of a chat's first message. A chat continued after iAgentHub's instructions changed
    * gets the current ones once, as a message from iAgentHub; the mark of what it has is kept with the chat.
    */
+  /** Where the Gemini chats' instruction folders are kept, one per chat. */
+  private geminiRulesRoot() {
+    return path.join(path.dirname(this.storeFile), 'gemini-rules');
+  }
+
+  /** Writes iAgentHub's current instructions into the chat's own folder for agy; undefined when that is not possible. */
+  private geminiRules(e: Entry, body: string): string | undefined {
+    const dir = path.join(this.geminiRulesRoot(), e.meta.id);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'AGENTS.md'),
+        `# iAgentHub\n\nThese are iAgentHub's instructions for this chat. This folder only holds them: do not change, add or delete anything in it.\n\n${body}\n`,
+      );
+      return dir;
+    } catch (err) {
+      console.error('[gemini] instructions folder', err);
+      return undefined;
+    }
+  }
+
+  /** Instruction folders of chats that are no longer in the list. */
+  private pruneGeminiRules() {
+    let ids: string[] = [];
+    try {
+      ids = fs.readdirSync(this.geminiRulesRoot());
+    } catch {
+      return;
+    }
+    for (const id of ids) if (!this.entries.has(id)) fs.rm(path.join(this.geminiRulesRoot(), id), { recursive: true, force: true }, () => {});
+  }
+
   private geminiInstructionsUpToDate(e: Entry, body: string) {
     const mark = instructionsMark(body);
     if (e.meta.hubMark === mark || !e.meta.claudeSessionId) return;
@@ -1233,14 +1297,18 @@ export class SessionManager extends EventEmitter {
   private claudeScreen(e: Entry, d: string) {
     // Before the first hook, the folder-trust question is the one thing Claude can wait on; hooks don't report it.
     // Only the question itself: Claude also writes "if you trust this folder" in notes that ask nothing.
-    if (!e.sawHook && !e.trustWaiting && !e.trustAnswered && (e.meta.status === 'starting' || e.meta.status === 'idle') && TRUST_QUESTION.test(stripAnsi(e.buffer.slice(-6000) + d))) {
+    // agy may report its start through a hook before it asks, so for Gemini the hook does not end the watch.
+    const gemini = agentOf(e.meta) === 'gemini';
+    if ((!e.sawHook || gemini) && !e.trustWaiting && !e.trustAnswered && (e.meta.status === 'starting' || e.meta.status === 'idle') && TRUST_QUESTION.test(stripAnsi(e.buffer.slice(-6000) + d))) {
       clearTimeout(e.startTimer);
       // Answered with Yes (the choice it shows first), as the user set: only the question Claude shows when it starts,
       // whole (its first line, the choice below it) and in this run's output; not when the window is too short to show it.
       const screen = stripAnsi(e.buffer.slice(-3000) + d);
       const head = screen.search(TRUST_HEAD);
       const choice = screen.search(TRUST_CHOICE);
-      if (this.claudeTrust() && Date.now() - (e.spawnedAt ?? 0) < TRUST_AUTO_MS && head >= 0 && choice > head) {
+      // agy names the folder it asks about: answered only for this chat's own folder.
+      const forThisFolder = !gemini || sameFolderShown(screen, this.runDir(e.meta));
+      if (this.claudeTrust() && Date.now() - (e.spawnedAt ?? 0) < TRUST_AUTO_MS && head >= 0 && choice > head && forThisFolder) {
         e.trustAnswered = true;
         this.answerTrust(e);
         return;
@@ -1260,8 +1328,11 @@ export class SessionManager extends EventEmitter {
     let moves = 0;
     const chosen = () => {
       const scr = stripAnsi(e.buffer.slice(-2500));
-      // The pointer of the chosen line: Claude's, or one of those other terminal programs (agy) use.
+      // The pointer of the chosen line: Claude's, or one of those other terminal programs use.
       const i = Math.max(...['\u276f', '\u203a', '\u25b6', '\u25b8', '\u279c'].map((c) => scr.lastIndexOf(c)));
+      // agy marks it with a plain ">" at the start of the line ("> Yes, I trust this folder").
+      const plain = [...scr.matchAll(/(?:^|[\r\n])[ \t]*>[ \t]+([^\r\n]{1,40})/g)].pop();
+      if (plain && (plain.index ?? -1) > i) return plain[1];
       return i >= 0 ? scr.slice(i + 1, i + 40) : '';
     };
     // The screen is read only when Claude has drawn it again after the last key and then stayed quiet for a moment.
@@ -1292,7 +1363,8 @@ export class SessionManager extends EventEmitter {
         }, 6000);
         return;
       }
-      if (moves >= 3) return leave();
+      // No pointer to be seen at all: nothing is moved, the user answers it.
+      if (moves >= 3 || !chosen().trim()) return leave();
       moves++;
       keyAt = e.offset;
       proc.write('\x1b[B');
@@ -1582,6 +1654,7 @@ export class SessionManager extends EventEmitter {
     e.proc = undefined;
     clearInterval(e.codexTimer);
     this.entries.delete(id);
+    fs.rm(path.join(this.geminiRulesRoot(), id), { recursive: true, force: true }, () => {});
     this.changed();
   }
 

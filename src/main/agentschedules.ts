@@ -129,6 +129,11 @@ export function listForChat(list: Schedule[]): string {
 
 /** The message a chat gets when its own task's time has come (resume). */
 export function dueMessage(s: Schedule): string {
+  if (s.sameChat && !s.createdBy)
+    return (
+      `Scheduled task "${s.name}", which the user set in iAgentHub to run in this same chat each time: its time (${s.when.time}) has come again. ` +
+      `Do it now. What this chat found before is still here: say also what changed since the last time. The task:\n\n${s.task}`
+    );
   return (
     `Scheduled task "${s.name}", which you planned with iAgentHub and the user approved: its time (${s.when.time}) has come. ` +
     `Do it now. The task, as it was planned:\n\n${s.task}`
@@ -137,6 +142,7 @@ export function dueMessage(s: Schedule): string {
 
 /** A scheduled task that was to continue a chat, started in a new one: it says so. */
 export function withoutContext(s: Schedule, why: string): string {
+  if (s.sameChat && !s.createdBy) return `This scheduled task ("${s.name}") runs in the same chat each time, but ${why}, so this chat starts it again from here on.\n\n${s.task}`;
   return `This scheduled task ("${s.name}") was planned to continue an earlier chat, but ${why}, so it starts here without that conversation. Work from the task alone, and say what you could not know.\n\n${s.task}`;
 }
 

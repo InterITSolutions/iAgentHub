@@ -196,3 +196,6 @@
 .imonitor-table td { padding: 5px 8px 5px 0; color: var(--text-2); border-bottom: 1px solid var(--line); vertical-align: top; }
 .imonitor-table td code { font-family: 'JetBrains Mono', monospace; font-size: 11px; word-break: break-all; }
 .imonitor-table tr.bad td:last-child { color: var(--error); }
+.us-tokens { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 2px; font-size: 12.5px; }
+.us-tokens b { color: var(--gemini); font-weight: 600; }
+.us-tokens .muted { font-size: 11.5px; }

@@ -10,6 +10,7 @@ import { errorText, hub, isMac } from './api';
 import { GitModal } from './GitPanel';
 import { AccessPrompt, useAccess } from './Access';
 import { UsageMeter } from './Usage';
+import { DictationControl } from './Dictation';
 import { EditorPane, FilesPanel, joinPath } from './Files';
 import { MediaPane, mediaKind } from './Media';
 import { SetupModal } from './Setup';
@@ -1308,6 +1309,15 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
         </div>
         <div className="drag-space" />
         <UsageMeter />
+        <DictationControl
+          sessions={sessions}
+          selectedId={selectedId}
+          onError={setToast}
+          onSetup={() => {
+            setSettingsSection('dictation');
+            setModal('settings');
+          }}
+        />
         <button
           className="tb-btn tb-icon"
           onClick={() => void hub.windowOpen('app', selectedId ? [selectedId] : []).catch((e) => setToast(errorText(e)))}

@@ -654,15 +654,57 @@ export async function findNewGeminiConversation(cwd: string, since: number, take
   return null;
 }
 
+// ---------- approvals ----------
+
+/** Which tool calls Gemini runs without asking (Settings → Claude, Codex and Gemini). */
+export type GeminiApprovals = 'ask' | 'read' | 'all';
+
+/**
+ * Commands that only read, allowed without asking under "Auto-approve read-only". agy matches a Windows command line
+ * whole against the pattern, so a line that does more (; & | > ` $( ) { } or another cmdlet) still asks: one cmdlet
+ * that lists or reads files, optionally piped into cmdlets that only pick or format what it found.
+ */
+const SAFE_ARGS = '( [^;&|<>\\x60$(){}\\r\\n]*)?';
+export const GEMINI_READ_RULES = [
+  'read_file(*)',
+  `command(regex:(Get-ChildItem|gci|dir|ls|Get-Content|gc|cat|type|Get-Item|Test-Path|Resolve-Path|Get-Location|pwd|Select-String)${SAFE_ARGS}( \\| (Select-Object|Sort-Object|Measure-Object|Format-Table|Format-List|Select-String|Out-String)${SAFE_ARGS})*)`,
+];
+
+/**
+ * Settings for one Gemini chat (agy --settings, never saved by agy): the user's own permission rules, plus the
+ * read-only ones. Written as a file next to the chat's instructions; null when nothing is to be added.
+ */
+export function writeGeminiSessionSettings(file: string, mode: GeminiApprovals): boolean {
+  if (mode !== 'read') return false;
+  let own: { allow?: unknown; ask?: unknown; deny?: unknown } = {};
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(GEMINI_CLI_DIR, 'settings.json'), 'utf8')) as { permissions?: typeof own };
+    if (j.permissions && typeof j.permissions === 'object') own = j.permissions;
+  } catch {
+    /* none yet */
+  }
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const permissions = { allow: [...new Set([...list(own.allow), ...GEMINI_READ_RULES])], ask: list(own.ask), deny: list(own.deny) };
+  try {
+    fs.writeFileSync(file, JSON.stringify({ permissions }, null, 2));
+    return true;
+  } catch (e) {
+    console.error('[gemini] session settings', e);
+    return false;
+  }
+}
+
 // ---------- plan usage ----------
 
 /**
  * agy usage --json: the 5-hour and the weekly limit of each group of models. Its fields are not described, so they
  * are found by what they hold: a share used (or left) and a time it resets.
  */
-export async function geminiUsage(): Promise<{ fiveHour?: UsageWindow; week?: UsageWindow; plan?: string } | null> {
+export async function geminiUsage(): Promise<{ fiveHour?: UsageWindow; week?: UsageWindow; plan?: string; noLimits?: boolean } | null> {
   const r = await runGemini(['usage', '--json'], 25_000);
   if (r.code !== 0) return null;
+  // Plans whose limits only an administrator sees (Google Workspace) list groups without any buckets.
+  const noLimits = /"buckets"\s*:\s*\[\s*\]/.test(r.out) && !/"buckets"\s*:\s*\[\s*\{/.test(r.out);
   let j: unknown;
   try {
     j = JSON.parse(r.out.slice(r.out.indexOf('{') >= 0 && (r.out.indexOf('[') < 0 || r.out.indexOf('{') < r.out.indexOf('[')) ? r.out.indexOf('{') : r.out.indexOf('[')));
@@ -696,5 +738,53 @@ export async function geminiUsage(): Promise<{ fiveHour?: UsageWindow; week?: Us
     for (const [k, x] of Object.entries(o)) walk(x, `${trail} ${k}`, depth + 1);
   };
   walk(j, '', 0);
-  return out.fiveHour || out.week ? out : null;
+  return out.fiveHour || out.week ? out : noLimits ? { noLimits: true } : null;
+}
+
+export interface GeminiTokens {
+  /** New input, input read from the cache, and the answers, summed over every answer since midnight. */
+  input: number;
+  cached: number;
+  output: number;
+  answers: number;
+  /** Midnight of the day these are for. */
+  day: number;
+}
+
+/** Tokens Gemini used today, from the conversation files: each answer there carries its token counts. */
+export async function geminiTokensToday(): Promise<GeminiTokens> {
+  const d = new Date();
+  const day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const out: GeminiTokens = { input: 0, cached: 0, output: 0, answers: 0, day };
+  let dirs: string[] = [];
+  try {
+    dirs = await fsp.readdir(BRAIN);
+  } catch {
+    return out;
+  }
+  for (const id of dirs) {
+    const file = path.join(BRAIN, id, '.system_generated', 'logs', 'transcript.jsonl');
+    try {
+      if ((await fsp.stat(file)).mtimeMs < day) continue;
+      for (const line of (await fsp.readFile(file, 'utf8')).split('\n')) {
+        if (!line.includes('_tokens"')) continue;
+        let j: Record<string, unknown>;
+        try {
+          j = JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        const at = typeof j.created_at === 'string' ? Date.parse(j.created_at) : NaN;
+        if (Number.isFinite(at) && at < day) continue;
+        const n = (k: string) => (typeof j[k] === 'number' && Number.isFinite(j[k]) ? (j[k] as number) : 0);
+        out.input += n('input_tokens');
+        out.cached += n('cache_read_tokens');
+        out.output += n('output_tokens') + n('thinking_tokens');
+        out.answers++;
+      }
+    } catch {
+      /* gone, or being written */
+    }
+  }
+  return out;
 }
