@@ -1,7 +1,7 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
-    version: '1.6.57',
+    version: '1.6.58',
     date: '19 Dec 2026',
     items: [
       "Telegram voice messages: say \"send\" after the chat, for example \"chat 4, send, fix the login bug\" (also \"pošalji\", \"senden\"), and it goes to that chat at once, without the Heard step and its Send button. The answer says what was sent. With voice messages set to send right away, the extra Heard message is gone too",

@@ -106,7 +106,7 @@
     ; again when it starts. Versions before 1.2.1 do not know this; the usual closing takes over then.
     ; The worker (Settings → General → Run when nobody is signed in) is stopped too, so the files can be replaced;
     ; its startup task stays and runs the new version at the next start (or when the window asks for it).
-    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -C "$n = 'iAgentHub-Worker-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; schtasks.exe /End /TN $n 2>&1 | Out-Null"`
+    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -C "schtasks.exe /End /TN ('iAgentHub-Worker-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) 2>&1 | Out-Null"`
     ${if} $hubRunning == "1"
       ${VersionCompare} "$hubOld" "1.2.1" $1
       ${if} $1 != 2
@@ -161,8 +161,8 @@
 ; An update also runs the old uninstaller: then the task is only stopped and kept.
 !macro customUnInstall
   ${ifNot} ${isUpdated}
-    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -C "$$n = 'iAgentHub-Worker-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; schtasks.exe /End /TN $$n 2>&1 | Out-Null; schtasks.exe /Delete /TN $$n /F 2>&1 | Out-Null"`
+    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -C "schtasks.exe /End /TN ('iAgentHub-Worker-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) 2>&1 | Out-Null; schtasks.exe /Delete /TN ('iAgentHub-Worker-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) /F 2>&1 | Out-Null"`
   ${else}
-    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -C "$$n = 'iAgentHub-Worker-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; schtasks.exe /End /TN $$n 2>&1 | Out-Null"`
+    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -C "schtasks.exe /End /TN ('iAgentHub-Worker-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) 2>&1 | Out-Null"`
   ${endif}
 !macroend

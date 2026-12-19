@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.6.57 (19 Dec 2026)
+## 1.6.58 (19 Dec 2026)
 
 - Telegram voice messages: say "send" after the chat, for example "chat 4, send, fix the login bug" (also "pošalji", "senden"), and it goes to that chat at once, without the Heard step and its Send button. The answer says what was sent. With voice messages set to send right away, the extra Heard message is gone too
 - Run when nobody is signed in (Windows and Linux): Settings → General → Install worker runs iAgentHub as a startup task under your own account on Windows (Windows asks for your password itself, iAgentHub never sees it) or as a systemd user service on Linux. Scheduled tasks, workflows, chats started from your other computers, sync, Telegram and iMonitoring keep working after a restart, before anyone signs in. When you sign in, the window connects to the same running chats; closing it or signing out leaves them running. When something needs your approval and you are away, Telegram tells you (and server access can be approved there when you allowed it); nothing is approved by itself. Remove worker undoes it. A Mac keeps working in the background only while you are signed in
