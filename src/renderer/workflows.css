@@ -204,3 +204,16 @@ button.wf-node:not([aria-pressed]) { cursor: default; }
 .wf-count { font-size: 12px; }
 @media (prefers-reduced-motion: reduce) { .wf-plus { transition: none; } }
 .ag-auto > .wf-node-head .wf-node-icon, .wf-node-icon.ag-auto { color: var(--focus); background: rgba(143, 162, 255, 0.14); }
+.wf-chip.k-data { color: #9ec5ff; border-color: rgba(158, 197, 255, 0.3); }
+.wf-chip.k-save { color: #d7b8ff; border-color: rgba(215, 184, 255, 0.3); }
+.k-data > .wf-node-head .wf-node-icon, .wf-node-icon.k-data { color: #9ec5ff; background: rgba(158, 197, 255, 0.12); }
+.k-save > .wf-node-head .wf-node-icon, .wf-node-icon.k-save { color: #d7b8ff; background: rgba(215, 184, 255, 0.12); }
+.wf-field-hint { font-size: 11px; }
+.wf-check-inline { align-self: end; padding-bottom: 8px; white-space: nowrap; }
+.wf-files { display: flex; flex-direction: column; gap: 6px; }
+.wf-file { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); padding: 4px 8px; border-radius: 6px; background: var(--ink-2, rgba(255, 255, 255, 0.03)); }
+.wf-file > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.wf-log { margin: 6px 0 2px 30px; font-size: 12px; }
+.wf-log > summary { cursor: pointer; color: var(--text-2); }
+.wf-log-label { margin: 8px 0 4px; color: var(--text-3); font-size: 11px; }
+.wf-log pre { margin: 0; max-height: 220px; overflow: auto; padding: 8px 10px; border-radius: 6px; background: rgba(0, 0, 0, 0.25); color: var(--text-2); white-space: pre-wrap; word-break: break-word; font-size: 11.5px; line-height: 1.45; }

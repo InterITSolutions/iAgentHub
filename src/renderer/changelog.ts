@@ -1,6 +1,15 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.65',
+    date: '20 Dec 2026',
+    items: [
+      "Workflows: Get data reads iMonitoring (read-only), a web address (GET) or a file of the project for the next steps; Save writes a result to a file in the project or the project notes",
+      "Workflows: an agent step can get files with its task and answer with JSON; later messages use one field, like {{step 2.status}}, and a Check can test a field: equals, contains, or more or less than a number",
+      "Workflows: each run keeps what every step got and gave, with its time, under What it got and gave; and a Monitoring report example",
+    ],
+  },
+  {
     version: '1.6.64',
     date: '20 Dec 2026',
     items: [

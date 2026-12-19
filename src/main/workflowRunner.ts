@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DeviceManager } from './devices/devices';
-import { agentPrompt, groupEnd } from '../shared/workflowSteps';
+import { agentPrompt, compareText, dataText, fieldOf, groupEnd, JSON_ASK } from '../shared/workflowSteps';
 import type { RemoteChatStart, HubSession, RoutePreview, SavedWorkflow, WorkflowRun } from '../shared/types';
 import { agentChoiceLabel, AGENT_LABEL } from '../shared/agents';
 import type { SessionManager } from './sessions';
@@ -16,6 +16,12 @@ type Host = {
   route(prompt: string, cwd: string): Promise<RoutePreview>;
   ask(workflow: SavedWorkflow, step: number, cwd: string, message: string, current: () => boolean, route?: RoutePreview): Promise<boolean>;
   notice(title: string, body: string, telegram: boolean): void;
+  /** Reads iMonitoring (read-only) for a Get data step. */
+  imon(path: string, tenant: string, label: string): Promise<string>;
+  /** Reads a web address (GET) for a Get data step. */
+  fetchUrl(url: string): Promise<string>;
+  /** Adds a project note for a Save step. */
+  note(cwd: string, text: string, label: string): void;
   approval(id: string): string | undefined;
   quitting(): boolean;
 };
@@ -34,6 +40,24 @@ type Active = {
 const WAIT_MS = 5 * 60_000;
 const LIMIT = 50;
 const reason = (e: unknown) => e instanceof Error ? e.message : 'The step failed.';
+/** What a step got and gave, kept in the run log. */
+const LOG = 4000;
+const clip = (s: string) => s.length > LOG ? s.slice(0, LOG) + `\n… (${(s.length - LOG).toLocaleString('en-US')} more characters)` : s;
+/** Data read for later steps. */
+const DATA_MAX = 200_000;
+const FILE_MAX = 1024 * 1024;
+
+/** A file inside the project, also after links are followed. */
+function projectFile(cwd: string, rel: string) {
+  const root = fs.realpathSync.native(cwd);
+  const file = path.resolve(root, rel);
+  const inside = (p: string) => {
+    const r = path.relative(root, p);
+    return !!r && !r.startsWith('..') && !path.isAbsolute(r);
+  };
+  if (!inside(file)) throw new Error('The file must be inside the project.');
+  return { root, file, inside };
+}
 
 export class WorkflowRunner {
   private active = new Map<string, Active>();
@@ -56,7 +80,10 @@ export class WorkflowRunner {
       id: randomUUID(), workflowId: id, name: w.name, started: Date.now(), cwd,
       status: 'running', current: 1, count: 0,
       steps: w.steps.map((s) => ({
-        label: s.kind === 'agent' ? agentChoiceLabel(s.agent) + (s.sameAs ? ` · chat from step ${s.sameAs}` : '') : s.kind === 'check' ? `Check step ${s.source}` : 'Notify',
+        label: s.kind === 'agent' ? agentChoiceLabel(s.agent) + (s.sameAs ? ` · chat from step ${s.sameAs}` : '')
+          : s.kind === 'check' ? `Check step ${s.source}${s.field ? ' · ' + s.field : ''}`
+          : s.kind === 'data' ? 'Get data · ' + dataText(s)
+          : s.kind === 'save' ? (s.to === 'notes' ? 'Save to project notes' : 'Save to ' + s.path) : 'Notify',
         ...(s.kind === 'agent' ? {
           together: s.together, peerId: s.peerId,
           peerName: s.peerId ? this.host.devices().getState().peers.find((p) => p.id === s.peerId)?.name || 'Unavailable computer' : undefined,
@@ -169,7 +196,10 @@ export class WorkflowRunner {
 
   private complete(a: Active, n: number, answer: string, next = a.end + 1) {
     a.outputs.set(n, answer);
-    a.run.steps[n - 1].status = 'done';
+    const row = a.run.steps[n - 1];
+    row.status = 'done';
+    row.output = clip(answer);
+    row.endedAt = Date.now();
     a.watches.delete(n);
     this.join(a, next);
   }
@@ -211,6 +241,8 @@ export class WorkflowRunner {
       row.visits++;
       row.chatId = undefined;
       row.detail = undefined;
+      row.input = row.output = row.endedAt = undefined;
+      row.startedAt = Date.now();
       if (step.kind === 'agent' && step.agent === 'auto') {
         row.routedAgent = undefined;
         row.autoReason = undefined;
@@ -238,7 +270,10 @@ export class WorkflowRunner {
     if (step.kind === 'check') {
       const answer = a.outputs.get(step.source);
       if (answer === undefined) throw new Error(`Step ${step.source} has no answer. Check the jumps.`);
-      const match = answer.toLowerCase().includes(step.text.toLowerCase()) !== step.negate;
+      const value = step.field ? fieldOf(answer, step.field) : answer;
+      if (value === undefined) throw new Error(`The answer of step ${step.source} has no JSON field ${step.field}.`);
+      row.input = clip(value);
+      const match = compareText(value, step);
       const action = match ? step.yes : step.no;
       row.detail = match ? 'Matched' : 'Did not match';
       if (action === 'stop') {
@@ -259,14 +294,45 @@ export class WorkflowRunner {
       return this.complete(a, n, answer, action === 'next' ? n + 1 : action);
     }
 
+    if (step.kind === 'data') {
+      row.input = dataText(step);
+      this.record(a);
+      const visit = row.visits;
+      const data = await this.read(step, run.cwd, `${w.name.slice(0, 60)} · Step ${n}`);
+      if (row.visits !== visit || !this.live(a)) return;
+      row.detail = `${data.length.toLocaleString('en-US')} characters read`;
+      return this.complete(a, n, data.length > DATA_MAX ? data.slice(0, DATA_MAX) : data);
+    }
     const message = expand(step.message, run.cwd, a.outputs, n);
+    row.input = clip(message);
     if (step.kind === 'notify') {
       row.detail = message;
       this.host.notice(w.name, message, true);
       return this.complete(a, n, message);
     }
+    if (step.kind === 'save') {
+      if (step.to === 'notes') {
+        this.host.note(run.cwd, message, `Workflow ${w.name.slice(0, 60)}`);
+        row.detail = 'Added to the project notes';
+      } else {
+        const { root, file, inside } = projectFile(run.cwd, step.path);
+        // A folder on the way may be a link out of the project: the nearest one that exists decides.
+        let dir = path.dirname(file);
+        while (!fs.existsSync(dir) && dir !== root) dir = path.dirname(dir);
+        const real = fs.realpathSync.native(dir);
+        if (real !== root && !inside(real)) throw new Error('The file must be inside the project.');
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('The file is a link. Save to a plain file in the project.');
+        if (step.append) fs.appendFileSync(file, (fs.existsSync(file) && fs.statSync(file).size ? '\n' : '') + message + '\n', 'utf8');
+        else fs.writeFileSync(file, message + '\n', 'utf8');
+        row.detail = (step.append ? 'Added to ' : 'Written to ') + step.path;
+      }
+      return this.complete(a, n, message);
+    }
     // A task beginning with an option or slash command must still reach the agent as text.
-    const prompt = agentPrompt(message);
+    const files = step.files?.length ? '\n\nFiles for this task:\n' + step.files.map((f) => '- ' + f).join('\n') : '';
+    const prompt = agentPrompt(message) + files + (step.json ? '\n\n' + JSON_ASK : '');
+    row.input = clip(prompt);
     if (prompt.length > 20_000) throw new Error('The task exceeds 20,000 characters.');
     let agent = step.agent;
     let route: RoutePreview | undefined;
@@ -321,6 +387,18 @@ export class WorkflowRunner {
     a.watches.set(n, watch);
     const sent = await sessions.say(id, prompt);
     if (a.watches.get(n) === watch && !sent && !watch.worked) throw new Error('The chat could not take the message. Check its input before retrying.');
+  }
+
+  /** The data of a Get data step. */
+  private async read(step: { source: 'imon' | 'url' | 'file'; target: string; tenant?: string }, cwd: string, label: string): Promise<string> {
+    if (step.source === 'imon') return this.host.imon(step.target, step.tenant ?? '', label);
+    if (step.source === 'url') return this.host.fetchUrl(step.target);
+    const { file, inside } = projectFile(cwd, step.target);
+    const st = fs.statSync(file, { throwIfNoEntry: false });
+    if (!st?.isFile()) throw new Error(`There is no file ${step.target} in the project.`);
+    if (!inside(fs.realpathSync.native(file))) throw new Error('The file must be inside the project.');
+    if (st.size > FILE_MAX) throw new Error(`${step.target} is larger than 1 MB.`);
+    return fs.readFileSync(file, 'utf8');
   }
 
   private remote(peerId: string, id: string) {

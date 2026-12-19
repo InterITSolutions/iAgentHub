@@ -44,6 +44,7 @@ const api: HubApi = {
   resize: (id, cols, rows) => ipcRenderer.send('hub:resize', id, cols, rows),
   setSelected: (id) => ipcRenderer.send('hub:selected', id),
   pickFolder: (p, title) => ipcRenderer.invoke('hub:pickFolder', p, title),
+  pickFiles: (p, title) => ipcRenderer.invoke('hub:pickFiles', p, title),
   history: () => ipcRenderer.invoke('hub:history'),
   hooks: () => ipcRenderer.invoke('hub:hooks'),
   installHooks: () => ipcRenderer.invoke('hub:hooksInstall'),

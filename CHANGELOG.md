@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.65 (20 Dec 2026)
+
+- Workflows: Get data reads iMonitoring (read-only), a web address (GET) or a file of the project for the next steps; Save writes a result to a file in the project or the project notes
+- Workflows: an agent step can get files with its task and answer with JSON; later messages use one field, like {{step 2.status}}, and a Check can test a field: equals, contains, or more or less than a number
+- Workflows: each run keeps what every step got and gave, with its time, under What it got and gave; and a Monitoring report example
+
 ## 1.6.64 (20 Dec 2026)
 
 - A chat you started from another computer asks you there: opening another chat and planning a task show on the computer you started it from, when it may answer the questions of those chats (Settings → Devices). A time for server changes and server access requests go there only when that computer may also use the servers here. Otherwise, or when it is not reachable, it asks here as before

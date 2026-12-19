@@ -1122,10 +1122,32 @@ export interface ProjectNotesGroup {
 
 /** Step numbers start at 1, just as shown in the editor. */
 export type WorkflowAction = 'next' | 'stop' | number;
+/** How a Check compares: the answer (or one of its JSON fields) contains, equals, or is more or less than a number. */
+export type WorkflowCompare = 'contains' | 'equals' | 'more' | 'less';
 export type WorkflowStep =
-  | { kind: 'agent'; agent: AgentChoice; model: string; sameAs?: number; peerId?: string; together?: boolean; message: string; ask: boolean }
-  | { kind: 'check'; source: number; text: string; negate: boolean; yes: WorkflowAction; no: WorkflowAction; maxJumps: number }
-  | { kind: 'notify'; message: string };
+  | {
+      kind: 'agent'; agent: AgentChoice; model: string; sameAs?: number; peerId?: string; together?: boolean; message: string; ask: boolean;
+      /** Files the agent is given with the task (their paths, it reads them itself). */
+      files?: string[];
+      /** Asks the agent to end its answer with JSON, whose fields later steps use: {{step 2.status}}. */
+      json?: boolean;
+    }
+  | {
+      kind: 'check'; source: number; text: string; negate: boolean; yes: WorkflowAction; no: WorkflowAction; maxJumps: number;
+      /** A field of the answer when it is JSON, e.g. "status" or "items.0.name". Empty: the whole answer. */
+      field?: string;
+      /** Missing: contains (negate: does not contain). */
+      compare?: WorkflowCompare;
+    }
+  | { kind: 'notify'; message: string }
+  | {
+      /** Reads data for the next steps: iMonitoring (read-only), a web address (GET) or a file of the project. */
+      kind: 'data'; source: 'imon' | 'url' | 'file'; target: string; tenant?: string;
+    }
+  | {
+      /** Keeps a result: a file in the project, or a project note. */
+      kind: 'save'; to: 'file' | 'notes'; path: string; message: string; append?: boolean;
+    };
 
 export interface Workflow {
   id: string;
@@ -1152,6 +1174,11 @@ export interface WorkflowStepRun {
   peerName?: string;
   chatId?: string;
   detail?: string;
+  /** What the step got and gave, shortened, with when it ran: the run log. */
+  input?: string;
+  output?: string;
+  startedAt?: number;
+  endedAt?: number;
 }
 
 export interface WorkflowRun {
@@ -1370,6 +1397,7 @@ export interface HubApi {
   resize(id: string, cols: number, rows: number): void;
   setSelected(id: string | null): void;
   pickFolder(defaultPath?: string, title?: string): Promise<string | null>;
+  pickFiles(defaultPath?: string, title?: string): Promise<string[]>;
   history(): Promise<HistoryItem[]>;
   hooks(): Promise<HooksState>;
   installHooks(): Promise<HooksState>;

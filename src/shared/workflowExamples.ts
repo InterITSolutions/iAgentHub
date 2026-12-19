@@ -24,6 +24,17 @@ export const WORKFLOW_EXAMPLES: { name: string; desc: string; steps: WorkflowSte
     ],
   },
   {
+    name: 'Monitoring report',
+    desc: 'Reads the active alarms from iMonitoring, Claude sorts out what needs attention, the report is saved in the project, and you are told when something does.',
+    steps: [
+      { kind: 'data', source: 'imon', target: '/v1/alarms?status=active' },
+      { kind: 'agent', agent: 'claude', model: '', ask: false, json: true, message: 'These are the active alarms from iMonitoring:\n{{previous}}\n\nGroup them by device and say which need attention first and why. Change nothing on any machine. In the JSON, put "count" (how many need attention) and "summary" (two or three lines).' },
+      { kind: 'save', to: 'file', path: 'reports/alarms.md', append: true, message: '{{step 2}}' },
+      { kind: 'check', source: 2, field: 'count', compare: 'more', text: '0', negate: false, yes: 'next', no: 'stop', maxJumps: 3 },
+      { kind: 'notify', message: '{{step 2.count}} alarms need attention:\n{{step 2.summary}}' },
+    ],
+  },
+  {
     name: 'Run the tests',
     desc: 'An agent runs the tests and tells you what failed. Good for a scheduled task every night.',
     steps: [

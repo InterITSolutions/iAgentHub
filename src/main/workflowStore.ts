@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { SavedWorkflow, Workflow, WorkflowAction, WorkflowRun, WorkflowState, WorkflowStep } from '../shared/types';
-import { groupProblem, templateTokens } from '../shared/workflowSteps';
+import { FIELD_RE, fieldOf, groupProblem, hasResult, templateTokens } from '../shared/workflowSteps';
 import { AGENT_KINDS } from '../shared/agents';
 import { isNetworkPath } from './media';
 import { UUID_RE } from './devices/syncdata';
@@ -22,10 +22,12 @@ function text(s: string, max: number, label: string) {
 /** One pass only. Text inside an answer is never interpreted as a template. */
 export function expand(message: string, cwd: string, outputs: Map<number, string>, step: number) {
   let length = 0;
-  const result = message.replace(templateTokens, (_, key: string, n?: string) => {
+  const result = message.replace(templateTokens, (_, key: string, n?: string, field?: string) => {
     const source = n ? Number(n) : step - 1;
-    const value = key.toLowerCase() === 'project' ? cwd : outputs.get(source);
-    if (value === undefined) throw new Error(`Step ${step} needs an answer from step ${source}, which has not run.`);
+    const whole = key.toLowerCase() === 'project' ? cwd : outputs.get(source);
+    if (whole === undefined) throw new Error(`Step ${step} needs an answer from step ${source}, which has not run.`);
+    const value = field && key.toLowerCase() !== 'project' ? fieldOf(whole, field.slice(1)) : whole;
+    if (value === undefined) throw new Error(`Step ${step}: the result of step ${source} has no JSON field ${field!.slice(1)}.`);
     // Bound replacements before allocating the final text. Check the whole message below.
     length += value.length;
     if (length > 20_000) throw new Error(`Step ${step} exceeds 20,000 characters after filling in the message.`);
@@ -52,21 +54,48 @@ export function cleanWorkflow(w: Workflow, id: string): Workflow {
       return prev;
     };
     if (step?.kind === 'check') {
-      earlier(step.source);
+      if (!Number.isInteger(step.source) || !hasResult(steps[step.source - 1])) throw fail('Choose an earlier agent or data step.');
       const action = (a: WorkflowAction) => a === 'next' || a === 'stop' ? a : numberIn(a, w.steps.length, `Step ${n}: Choose a jump target.`);
+      const field = typeof step.field === 'string' ? step.field.trim() : '';
+      if (field && (field.length > 200 || !FIELD_RE.test(field))) throw fail('A field is a name like status or items.0.name.');
+      const compare = step.compare === 'equals' || step.compare === 'more' || step.compare === 'less' ? step.compare : undefined;
+      if (compare && step.negate === true) throw fail('Invalid rule.');
+      if ((compare === 'more' || compare === 'less') && !Number.isFinite(Number(String(step.text).trim()))) throw fail('Compare with a number.');
       steps.push({
         kind: 'check', source: step.source, text: text(step.text, 20_000, `Step ${n} check`), negate: step.negate === true,
         yes: action(step.yes), no: action(step.no), maxJumps: numberIn(step.maxJumps ?? 3, 50, `Step ${n}: Use 1 to 50 jumps.`),
+        ...(field ? { field } : {}), ...(compare ? { compare } : {}),
       });
       continue;
     }
-    if (step?.kind !== 'agent' && step?.kind !== 'notify') throw fail('Unknown step.');
+    if (step?.kind === 'data') {
+      const source = step.source === 'imon' || step.source === 'url' || step.source === 'file' ? step.source : null;
+      if (!source) throw fail('Choose where to read from.');
+      const target = text(step.target, 2000, `Step ${n} ${source === 'imon' ? 'path' : source === 'url' ? 'address' : 'file'}`);
+      if (source === 'imon' && !/^\/v1\/[\w\-./]*(\?[\w\-.=&%:,]*)?$/.test(target)) throw fail('An iMonitoring path starts with /v1/, e.g. /v1/alarms?status=active.');
+      if (source === 'url' && !/^https?:\/\/[^\s]+$/i.test(target)) throw fail('Use a web address that starts with http:// or https://.');
+      if (source === 'file' && (/^(?:[a-z]:)?[\\/]/i.test(target) || target.split(/[\\/]/).includes('..'))) throw fail('Use a file inside the project, e.g. reports/today.json.');
+      const tenant = source === 'imon' && typeof step.tenant === 'string' && step.tenant.trim() ? text(step.tenant, 200, `Step ${n} tenant`) : undefined;
+      steps.push({ kind: 'data', source, target, ...(tenant ? { tenant } : {}) });
+      continue;
+    }
+    if (step?.kind !== 'agent' && step?.kind !== 'notify' && step?.kind !== 'save') throw fail('Unknown step.');
     const message = text(step.message, 20_000, `Step ${n} message`);
-    for (const m of message.matchAll(/\{\{(previous|step\s+(\d+))\}\}/gi)) {
+    for (const m of message.matchAll(/\{\{(previous|step\s+(\d+))((?:\.[\w-]+)*)\}\}/gi)) {
       if (m[2] ? +m[2] < 1 || +m[2] >= n : n === 1) throw fail('Messages can only use earlier results.');
     }
     if (step.kind === 'notify') steps.push({ kind: 'notify', message });
-    else {
+    else if (step.kind === 'save') {
+      const to = step.to === 'notes' ? 'notes' : step.to === 'file' ? 'file' : null;
+      if (!to) throw fail('Choose where to save.');
+      const file = to === 'file' ? text(step.path, 500, `Step ${n} file`) : '';
+      if (to === 'file' && (/^(?:[a-z]:)?[\\/]/i.test(file) || file.split(/[\\/]/).includes('..') || /[<>:"|?*]/.test(file.replace(/^[a-z]:/i, ''))))
+        throw fail('Use a file inside the project, e.g. reports/today.md.');
+      // Not where Git or an agent reads settings or hooks from: a saved result must never become something that runs.
+      if (to === 'file' && file.split(/[\\/]/).some((p) => /^\.(?:git|claude|codex|gemini|vscode|husky|github)$/i.test(p.trim())))
+        throw fail('Save to a folder of the project itself, not to .git or settings folders of tools.');
+      steps.push({ kind: 'save', to, path: file, message, ...(to === 'file' && step.append === true ? { append: true } : {}) });
+    } else {
       const sameAs = step.sameAs;
       const { agent, model } = sameAs === undefined ? step : earlier(sameAs);
       if ((agent !== 'auto' && !AGENT_KINDS.includes(agent)) || typeof model !== 'string' || (model && !/^[a-z0-9][a-z0-9._:-]{0,79}$/i.test(model)))
@@ -75,7 +104,12 @@ export function cleanWorkflow(w: Workflow, id: string): Workflow {
       if (agent === 'auto' && (peerId || model)) throw fail('Auto uses a local chat and its default model.');
       if (peerId !== undefined && (typeof peerId !== 'string' || !UUID_RE.test(peerId))) throw fail('Choose a paired computer.');
       if (together !== undefined && typeof together !== 'boolean') throw fail('Invalid parallel step.');
-      steps.push({ kind: 'agent', agent, model, sameAs, message, ask: step.ask === true, peerId, together: together || undefined });
+      const files = Array.isArray(step.files) ? step.files.slice(0, 20).map((f) => text(f, 4096, `Step ${n} file`)) : [];
+      if (files.some((f) => !/^(?:[a-z]:[\\/]|\/)/i.test(f) || isNetworkPath(f))) throw fail('Attach local files by their full path.');
+      steps.push({
+        kind: 'agent', agent, model, sameAs, message, ask: step.ask === true, peerId, together: together || undefined,
+        ...(files.length ? { files } : {}), ...(step.json === true ? { json: true } : {}),
+      });
     }
   }
   const problem = groupProblem(steps);
@@ -182,7 +216,8 @@ export class WorkflowStore extends EventEmitter {
   syncItems() {
     // Older readers must not turn a remote step into a local one or drop a group.
     return { items: Object.fromEntries([...this.definitions].map(([id, definition]) => {
-      const extended = definition.steps.some((s) => s.kind === 'agent' && (s.peerId || s.together || s.agent === 'auto'));
+      const extended = definition.steps.some((s) => (s.kind === 'agent' && (s.peerId || s.together || s.agent === 'auto' || s.files || s.json)) ||
+        s.kind === 'data' || s.kind === 'save' || (s.kind === 'check' && (s.field || s.compare)));
       return [id, extended ? { definitionV2: definition } : { definition }];
     })) };
   }

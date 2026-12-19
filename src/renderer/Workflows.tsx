@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { agentChoiceLabel, AGENT_KINDS, AGENT_LABEL } from '../shared/agents';
 import type { DevicePeer, AgentChoice, AgentKind, SavedWorkflow, TeamModel, Workflow, WorkflowAction, WorkflowRun, WorkflowState, WorkflowStep, WorkflowStepRun } from '../shared/types';
 import { WORKFLOW_EXAMPLES as EXAMPLES } from '../shared/workflowExamples';
-import { groupStart, groupEnd, groupProblem, previewStep, reorderSteps, together } from '../shared/workflowSteps';
+import { dataText, groupStart, groupEnd, groupProblem, hasResult, previewStep, reorderSteps, ruleText, together } from '../shared/workflowSteps';
 import { errorText, hub } from './api';
 import { ConfirmButton } from './ui';
 import { dateLabel } from './util';
@@ -11,7 +11,11 @@ import './workflows.css';
 const Peers = createContext<DevicePeer[]>([]);
 const computer = (peers: DevicePeer[], id?: string) => id ? peers.find((p) => p.id === id)?.name || 'Unavailable computer' : 'This computer';
 const agentStep = (agent: AgentKind): WorkflowStep => ({ kind: 'agent', agent, model: '', ask: false, message: '' });
-const labels = { agent: 'Agent', check: 'Check', notify: 'Notify' };
+const labels = { agent: 'Agent', check: 'Check', notify: 'Notify', data: 'Get data', save: 'Save' };
+const ICON = { agent: 'a', check: '◇', notify: '✉', data: '⇣', save: '⇓' };
+/** The text of a step that has one (agent, notify, save). */
+const textOf = (s: WorkflowStep) => 'message' in s ? s.message : '';
+const DATA_PLACEHOLDER = { imon: '/v1/alarms?status=active', url: 'https://example.com/api/status', file: 'reports/input.json' };
 const active = (r: WorkflowRun) => r.status === 'running' || r.status === 'paused';
 
 /** One line under each kind of step, the same in the guide and on the step cards. */
@@ -19,6 +23,8 @@ const HINT = {
   agent: 'An agent does this task in a chat you can open; the next step waits for its answer.',
   check: 'Reads the answer of an earlier agent step and decides what comes next: go on, stop, or go back to a step.',
   notify: 'Tells you, in iAgentHub and on Telegram when it is linked. It can pass on an answer.',
+  data: 'Reads data for the next steps: from iMonitoring, a web address or a file of the project. An agent can then work with it.',
+  save: 'Keeps a result: writes it to a file in the project or adds it to the project notes.',
 };
 
 const RUN_LABEL: Record<WorkflowRun['status'], string> = { running: 'Running', paused: 'Paused', stopped: 'Stopped', done: 'Done' };
@@ -75,8 +81,8 @@ function StepChain({ steps, runs }: { steps: WorkflowStep[]; runs?: WorkflowStep
         const agent = agentOf(steps, i);
         const status = runs?.[i]?.status;
         const title = s.kind === 'check'
-          ? `If step ${s.source} ${s.negate ? 'does not contain' : 'contains'} "${s.text}": ${target(s.yes)}, otherwise ${target(s.no)}`
-          : s.message.slice(0, 200);
+          ? `If step ${s.source}${s.field ? ' ' + s.field : ''} ${ruleText(s)} "${s.text}": ${target(s.yes)}, otherwise ${target(s.no)}`
+          : s.kind === 'data' ? dataText(s) : textOf(s).slice(0, 200);
         return (
           <li key={i} className={`wf-chip ${together(s) ? 'wf-linked' : ''} k-${s.kind} ${agent ? 'ag-' + agent : ''} ${status ? 'st-' + status : ''}`} title={title}>
             <b>{i + 1}</b>
@@ -102,6 +108,8 @@ function StepFields({ step, steps, index, models, change }: {
   const input = useRef<HTMLTextAreaElement>(null);
   const first = groupStart(steps, index);
   const agents = steps.slice(0, index).flatMap((s, i) => s.kind === 'agent' ? [i + 1] : []);
+  const results = steps.slice(0, index).flatMap((s, i) => hasResult(s) ? [i + 1] : []);
+  const resultOptions = results.map((n) => <option key={n} value={n}>Step {n} · {steps[n - 1].kind === 'data' ? 'Get data' : agentChoiceLabel(agentOf(steps, n - 1) ?? 'claude')}</option>);
   const agentOptions = agents.map((n) => <option key={n} value={n}>Step {n} · {agentChoiceLabel(agentOf(steps, n - 1) ?? 'claude')}</option>);
   if (step.kind === 'check') {
     const branch = (label: string, key: 'yes' | 'no') => (
@@ -125,20 +133,30 @@ function StepFields({ step, steps, index, models, change }: {
           <label className="field">
             <span>Answer from</span>
             <select value={step.source} onChange={(e) => change({ ...step, source: Number(e.target.value) })}>
-              {!agents.includes(step.source) && <option value={step.source} disabled>Choose an earlier agent</option>}
-              {agentOptions}
+              {!results.includes(step.source) && <option value={step.source} disabled>Choose an earlier step</option>}
+              {resultOptions}
             </select>
+          </label>
+          <label className="field">
+            <span>JSON field · optional</span>
+            <input maxLength={200} value={step.field ?? ''} placeholder="whole answer" onChange={(e) => change({ ...step, field: e.target.value.trim() || undefined })} />
           </label>
           <label className="field">
             <span>Rule</span>
-            <select value={step.negate ? 'no' : 'yes'} onChange={(e) => change({ ...step, negate: e.target.value === 'no' })}>
-              <option value="yes">Contains</option>
-              <option value="no">Does not contain</option>
+            <select value={step.compare ?? (step.negate ? 'not' : 'contains')} onChange={(e) => {
+              const v = e.target.value;
+              change({ ...step, negate: v === 'not', compare: v === 'equals' || v === 'more' || v === 'less' ? v : undefined });
+            }}>
+              <option value="contains">Contains</option>
+              <option value="not">Does not contain</option>
+              <option value="equals">Equals</option>
+              <option value="more">Is more than</option>
+              <option value="less">Is less than</option>
             </select>
           </label>
           <label className="field">
-            <span>Text · ignores case</span>
-            <input maxLength={20000} value={step.text} placeholder="e.g. Needs changes" onChange={(e) => change({ ...step, text: e.target.value })} />
+            <span>{step.compare === 'more' || step.compare === 'less' ? 'Number' : 'Text · ignores case'}</span>
+            <input maxLength={20000} value={step.text} placeholder={step.compare === 'more' || step.compare === 'less' ? 'e.g. 0' : 'e.g. Needs changes'} onChange={(e) => change({ ...step, text: e.target.value })} />
           </label>
         </div>
         <div className="wf-fields">
@@ -150,8 +168,41 @@ function StepFields({ step, steps, index, models, change }: {
           </label>
         </div>
         <p className="wf-sentence">
-          If the answer of step {step.source || '…'} {step.negate ? 'does not contain' : 'contains'} <q>{step.text.trim() || '…'}</q>: {target(step.yes)}.
+          If {step.field ? <>the field <code>{step.field}</code> of </> : null}the answer of step {step.source || '…'} {ruleText(step)} <q>{step.text.trim() || '…'}</q>: {target(step.yes)}.
           Otherwise: {target(step.no)}. {typeof step.yes === 'number' || typeof step.no === 'number' ? `A jump is allowed ${step.maxJumps || 3} times, then the run stops.` : ''}
+        </p>
+      </>
+    );
+  }
+  if (step.kind === 'data') {
+    return (
+      <>
+        <div className="wf-fields">
+          <label className="field">
+            <span>Read from</span>
+            <select value={step.source} onChange={(e) => {
+              const source = e.target.value as 'imon' | 'url' | 'file';
+              change({ kind: 'data', source, target: DATA_PLACEHOLDER[source] });
+            }}>
+              <option value="imon">iMonitoring</option>
+              <option value="url">Web address (GET)</option>
+              <option value="file">File in the project</option>
+            </select>
+          </label>
+          <label className="field wf-grow">
+            <span>{step.source === 'imon' ? 'Path' : step.source === 'url' ? 'Address' : 'File'}</span>
+            <input maxLength={2000} value={step.target} placeholder={DATA_PLACEHOLDER[step.source]} onChange={(e) => change({ ...step, target: e.target.value })} />
+          </label>
+          {step.source === 'imon' && (
+            <label className="field">
+              <span>Tenant · if more than one</span>
+              <input maxLength={200} value={step.tenant ?? ''} onChange={(e) => change({ ...step, tenant: e.target.value || undefined })} />
+            </label>
+          )}
+        </div>
+        <p className="wf-sentence">
+          {step.source === 'imon' ? 'Read-only, with the key from Settings → iMonitoring. ' : step.source === 'url' ? 'A plain GET without keys, at most 1 MB. ' : 'At most 1 MB, only inside the project. '}
+          Later steps use it as <code>{`{{step ${index + 1}}}`}</code>, or one JSON field of it as <code>{`{{step ${index + 1}.count}}`}</code>.
         </p>
       </>
     );
@@ -214,6 +265,29 @@ function StepFields({ step, steps, index, models, change }: {
           )}
         </div>
       )}
+      {step.kind === 'save' && (
+        <div className="wf-fields">
+          <label className="field">
+            <span>Save to</span>
+            <select value={step.to} onChange={(e) => change({ ...step, to: e.target.value === 'notes' ? 'notes' : 'file', path: e.target.value === 'notes' ? '' : step.path || 'reports/result.md', append: undefined })}>
+              <option value="file">A file in the project</option>
+              <option value="notes">Project notes</option>
+            </select>
+          </label>
+          {step.to === 'file' && (
+            <>
+              <label className="field wf-grow">
+                <span>File</span>
+                <input maxLength={500} value={step.path} placeholder="reports/result.md" onChange={(e) => change({ ...step, path: e.target.value })} />
+              </label>
+              <label className="check wf-check-inline">
+                <input type="checkbox" checked={!!step.append} onChange={(e) => change({ ...step, append: e.target.checked || undefined })} />
+                <span>Add to the end</span>
+              </label>
+            </>
+          )}
+        </div>
+      )}
       {step.kind === 'agent' && steps[index - 1]?.kind === 'agent' && (
         <label className="check">
           <input type="checkbox" checked={!!step.together} onChange={(e) => change({ ...step, together: e.target.checked })} />
@@ -221,8 +295,8 @@ function StepFields({ step, steps, index, models, change }: {
         </label>
       )}
       <label className="field">
-        <span>{step.kind === 'agent' ? 'Message' : 'Notification · also sent to linked, enabled Telegram'}</span>
-        <textarea rows={3} ref={input} value={step.message} maxLength={20000} placeholder={step.kind === 'agent' ? 'What should the agent do in this step?' : 'What should the notification say?'} onChange={(e) => change({ ...step, message: e.target.value })} />
+        <span>{step.kind === 'agent' ? 'Message' : step.kind === 'save' ? 'What to save' : 'Notification · also sent to linked, enabled Telegram'}</span>
+        <textarea rows={3} ref={input} value={step.message} maxLength={20000} placeholder={step.kind === 'agent' ? 'What should the agent do in this step?' : step.kind === 'save' ? 'e.g. {{previous}}' : 'What should the notification say?'} onChange={(e) => change({ ...step, message: e.target.value })} />
       </label>
       <div className="wf-line wf-insert">
         <span className="muted">Insert</span>
@@ -233,8 +307,33 @@ function StepFields({ step, steps, index, models, change }: {
             <option value="" disabled>Step result…</option>
             {steps.slice(0, first).map((_, i) => <option key={i} value={i + 1}>Step {i + 1}</option>)}
           </select>
+          <span className="muted wf-field-hint">A JSON field: <code>{'{{step 2.status}}'}</code></span>
         </>}
       </div>
+      {step.kind === 'agent' && (
+        <div className="wf-files">
+          <div className="wf-line">
+            <span className="muted">Files for this task</span>
+            <button className="chip" disabled={(step.files?.length ?? 0) >= 20} onClick={async () => {
+              const picked = await hub.pickFiles(undefined, 'Files for this step');
+              if (picked.length) change({ ...step, files: [...new Set([...(step.files ?? []), ...picked])].slice(0, 20) });
+            }}>Add files…</button>
+          </div>
+          {step.files?.map((f) => (
+            <div className="wf-file" key={f}>
+              <span title={f}>{f}</span>
+              <button className="link-btn" aria-label={`Remove ${f}`} onClick={() => {
+                const files = step.files!.filter((x) => x !== f);
+                change({ ...step, files: files.length ? files : undefined });
+              }}>Remove</button>
+            </div>
+          ))}
+          <label className="check">
+            <input type="checkbox" checked={!!step.json} onChange={(e) => change({ ...step, json: e.target.checked || undefined })} />
+            <span>Answer with JSON, so later steps and checks can use its fields</span>
+          </label>
+        </div>
+      )}
       {step.kind === 'agent' && (
         <label className="check">
           <input type="checkbox" checked={step.ask} onChange={(e) => change({ ...step, ask: e.target.checked })} />
@@ -258,10 +357,14 @@ function Node({ steps, i, selected, select, status }: {
   const ag = agentOf(steps, i);
   const title = s.kind === 'agent' && ag ? agentChoiceLabel(ag) : labels[s.kind];
   const meta = s.kind === 'agent'
-    ? [s.sameAs !== undefined ? `chat of step ${s.sameAs}` : s.model || 'default model', s.peerId ? computer(peers, s.peerId) : '', s.ask ? 'asks first' : ''].filter(Boolean).join(' · ')
-    : s.kind === 'check' ? `answer of step ${s.source || '…'}` : 'in iAgentHub and Telegram';
+    ? [s.sameAs !== undefined ? `chat of step ${s.sameAs}` : s.model || 'default model', s.peerId ? computer(peers, s.peerId) : '', s.ask ? 'asks first' : '',
+      s.files?.length ? `${s.files.length} file${s.files.length === 1 ? '' : 's'}` : '', s.json ? 'JSON' : ''].filter(Boolean).join(' · ')
+    : s.kind === 'check' ? `${s.field ? s.field + ' of ' : ''}answer of step ${s.source || '…'}`
+    : s.kind === 'data' ? (s.source === 'imon' ? 'iMonitoring' : s.source === 'url' ? 'web address' : 'project file')
+    : s.kind === 'save' ? (s.to === 'notes' ? 'project notes' : s.path || 'file') : 'in iAgentHub and Telegram';
   const body = s.kind === 'check'
-    ? `${s.negate ? 'Does not contain' : 'Contains'} "${s.text.trim() || '…'}"`
+    ? `${ruleText(s)[0].toUpperCase() + ruleText(s).slice(1)} "${s.text.trim() || '…'}"`
+    : s.kind === 'data' ? s.target.trim() || 'Nothing to read yet'
     : s.message.trim() || (s.kind === 'agent' ? 'No task yet' : 'No message yet');
   return (
     <button
@@ -272,12 +375,12 @@ function Node({ steps, i, selected, select, status }: {
       aria-label={`Step ${i + 1}: ${title}`}
     >
       <span className="wf-node-head">
-        <span className="wf-node-icon" aria-hidden>{s.kind === 'check' ? '◇' : s.kind === 'notify' ? '✉' : (ag ?? 'a')[0].toUpperCase()}</span>
+        <span className="wf-node-icon" aria-hidden>{s.kind === 'agent' ? (ag ?? 'a')[0].toUpperCase() : ICON[s.kind]}</span>
         <span className="wf-node-title">{title}</span>
         <span className="wf-node-n">{i + 1}</span>
       </span>
       <span className="wf-node-meta">{meta}</span>
-      <span className={`wf-node-body ${s.kind !== 'check' && !s.message.trim() ? 'wf-empty' : ''}`}>{body}</span>
+      <span className={`wf-node-body ${s.kind !== 'check' && !(s.kind === 'data' ? s.target : textOf(s)).trim() ? 'wf-empty' : ''}`}>{body}</span>
       {s.kind === 'check' && (
         <span className="wf-node-branches">
           <span className="yes">Yes: {target(s.yes)}</span>
@@ -298,7 +401,7 @@ function Canvas({ steps, selected, select, insert, runs }: {
   runs?: WorkflowStepRun[];
 }) {
   const [menu, setMenu] = useState<number | null>(null);
-  const source = (at: number) => steps.slice(0, at).some((s) => s.kind === 'agent');
+  const source = (at: number) => steps.slice(0, at).some(hasResult);
   const full = steps.length >= 20;
   const link = (at: number, last = false) => (
     <div className={`wf-link ${last ? 'last' : ''}`}>
@@ -308,7 +411,9 @@ function Canvas({ steps, selected, select, insert, runs }: {
           {menu === at && (
             <span className="wf-plus-menu" role="menu">
               <button role="menuitem" type="button" onClick={() => { setMenu(null); insert(at, 'agent'); }}><b>Agent</b><span>An agent does a task</span></button>
-              <button role="menuitem" type="button" disabled={!source(at)} title={source(at) ? undefined : 'Add an agent step before it first'} onClick={() => { setMenu(null); insert(at, 'check'); }}><b>Check</b><span>Decide by an answer</span></button>
+              <button role="menuitem" type="button" disabled={!source(at)} title={source(at) ? undefined : 'Add an agent or Get data step before it first'} onClick={() => { setMenu(null); insert(at, 'check'); }}><b>Check</b><span>Decide by an answer</span></button>
+              <button role="menuitem" type="button" onClick={() => { setMenu(null); insert(at, 'data'); }}><b>Get data</b><span>iMonitoring, a web address or a file</span></button>
+              <button role="menuitem" type="button" onClick={() => { setMenu(null); insert(at, 'save'); }}><b>Save</b><span>To a file or the project notes</span></button>
               <button role="menuitem" type="button" onClick={() => { setMenu(null); insert(at, 'notify'); }}><b>Notify</b><span>Tell me</span></button>
             </span>
           )}
@@ -357,7 +462,9 @@ function Editor({ value, change, save, cancel, agent, busy, error }: {
   const fresh = (kind: WorkflowStep['kind'], at: number): WorkflowStep => {
     if (kind === 'agent') return agentStep(agent);
     if (kind === 'notify') return { kind: 'notify', message: '' };
-    const source = steps.slice(0, at).reduce((n, s, i) => s.kind === 'agent' ? i + 1 : n, 0);
+    if (kind === 'data') return { kind: 'data', source: 'imon', target: DATA_PLACEHOLDER.imon };
+    if (kind === 'save') return { kind: 'save', to: 'file', path: 'reports/result.md', message: at ? '{{previous}}' : '' };
+    const source = steps.slice(0, at).reduce((n, s, i) => hasResult(s) ? i + 1 : n, 0);
     return { kind: 'check', source, text: '', negate: false, yes: 'next', no: 'stop', maxJumps: 3 };
   };
   /** A new step at a place: added at the end, then moved there, so every step number in the others follows. */
@@ -399,7 +506,7 @@ function Editor({ value, change, save, cancel, agent, busy, error }: {
           {step ? (
             <>
               <div className="wf-line wf-inspector-head">
-                <span className={`wf-node-icon k-${step.kind} ${ag ? 'ag-' + ag : ''}`} aria-hidden>{step.kind === 'check' ? '◇' : step.kind === 'notify' ? '✉' : (ag ?? 'a')[0].toUpperCase()}</span>
+                <span className={`wf-node-icon k-${step.kind} ${ag ? 'ag-' + ag : ''}`} aria-hidden>{step.kind === 'agent' ? (ag ?? 'a')[0].toUpperCase() : ICON[step.kind]}</span>
                 <div className="wf-grow">
                   <strong>Step {i + 1} · {step.kind === 'agent' && ag ? agentChoiceLabel(ag) : labels[step.kind]}</strong>
                   <div className="wf-hint">{HINT[step.kind]}</div>
@@ -488,12 +595,27 @@ function RunPanel({ run, steps, action, open, busy }: {
                 {s.chatId && <button className="link-btn" onClick={() => open(s.chatId!, s.peerId)}>Open chat</button>}
               </div>
               {s.detail && <div className="wf-detail">{s.detail}</div>}
+              {(s.input || s.output) && (
+                <details className="wf-log">
+                  <summary>
+                    What it got and gave
+                    {s.startedAt && <span className="muted"> · {new Date(s.startedAt).toLocaleTimeString('en-GB')}{s.endedAt ? ` · ${duration(s.endedAt - s.startedAt)}` : ''}</span>}
+                  </summary>
+                  {s.input && <><div className="wf-log-label">{steps[i]?.kind === 'check' ? 'Checked value' : steps[i]?.kind === 'data' ? 'Read from' : 'Input'}</div><pre>{s.input}</pre></>}
+                  {s.output && steps[i]?.kind !== 'notify' && steps[i]?.kind !== 'save' && <><div className="wf-log-label">Result</div><pre>{s.output}</pre></>}
+                </details>
+              )}
             </li>
           );
         })}
       </ol>
     </details>
   );
+}
+
+function duration(ms: number) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
 }
 
 function Examples({ pick }: { pick: (w: Workflow) => void }) {
@@ -518,10 +640,12 @@ function Guide({ open }: { open: boolean }) {
       <dl>
         <dt><span className="wf-chip k-agent">Agent</span></dt><dd>Gives a task to Claude, Codex or Gemini and waits until it has answered. Each one is an ordinary chat you can open: your instructions, project notes, Server access and Cross-check work as in any chat.</dd>
         <dt><span className="wf-chip k-check">Check</span></dt><dd>{HINT.check} Ask the agent to end its answer with words you can check, like "Looks good" or "Needs changes".</dd>
+        <dt><span className="wf-chip k-data">Get data</span></dt><dd>{HINT.data} Read-only: iMonitoring with its key from Settings, a web address with a plain GET, a file only from the project.</dd>
+        <dt><span className="wf-chip k-save">Save</span></dt><dd>{HINT.save}</dd>
         <dt><span className="wf-chip k-notify">Notify</span></dt><dd>{HINT.notify}</dd>
       </dl>
       <p>Start adjacent agent steps together for independent work. The next step waits for all their answers. A jump must go to the first step of a group. Use Run on to choose a paired computer that allows chats from here. Each computer uses its own project mapping and approvals.</p>
-      <p>In a message, <code>{'{{previous}}'}</code> is the answer of the step before, <code>{'{{step 2}}'}</code> the answer of step 2 and <code>{'{{project}}'}</code> the project folder. When a chat needs you, stops or is closed, the run pauses and says why; look at the chat, then Resume.</p>
+      <p>In a message, <code>{'{{previous}}'}</code> is the answer of the step before, <code>{'{{step 2}}'}</code> the answer of step 2 and <code>{'{{project}}'}</code> the project folder. When an answer is JSON (turn on Answer with JSON), <code>{'{{step 2.status}}'}</code> is one of its fields, and a Check can test a field: equals, contains, more or less than a number. Each run keeps what every step got and gave: open a run and a step. When a chat needs you, stops or is closed, the run pauses and says why; look at the chat, then Resume.</p>
     </details>
   );
 }
