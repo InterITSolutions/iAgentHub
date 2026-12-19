@@ -169,6 +169,11 @@ export function DictationControl({
       const el = target.el;
       window.setTimeout(() => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true })), 80);
     }
+    // The box of a chat on another computer sends with Enter.
+    if (send && target.el.closest('.rc-box')) {
+      const el = target.el;
+      window.setTimeout(() => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })), 80);
+    }
   };
 
   const start = async () => {
@@ -179,7 +184,8 @@ export function DictationControl({
       return;
     }
     // Where the text goes is decided now, not when you stop talking.
-    const field = writableField(document.activeElement);
+    // A chat on another computer open in the main area: its message box, never a chat hidden under it.
+    const field = writableField(document.activeElement) ?? writableField(document.querySelector('.rc-pane .rc-box textarea'));
     const chat = live.current.sessions.find((s) => s.id === live.current.selectedId);
     let target: Target;
     if (field) target = { kind: 'field', el: field, label: field.getAttribute('aria-label') || field.placeholder?.slice(0, 40) || 'this field' };
@@ -240,6 +246,15 @@ export function DictationControl({
     else if (phaseRef.current.at === 'idle') void start();
   };
 
+  // A microphone elsewhere in the window (the box of a chat on another computer) asks for the same.
+  const toggleRef = useRef(toggle);
+  toggleRef.current = toggle;
+  useEffect(() => {
+    const on = () => toggleRef.current();
+    window.addEventListener('hub-dictate', on);
+    return () => window.removeEventListener('hub-dictate', on);
+  }, []);
+
   // The shortcut works everywhere in the window, also while a terminal has the keys; Esc stops without sending.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -268,6 +283,8 @@ export function DictationControl({
   return (
     <>
       <button
+        // Keeps the cursor in the field you were writing in, so the text goes there.
+        onMouseDown={(e) => e.preventDefault()}
         className={`tb-btn tb-icon dict-btn ${recording ? 'on' : ''} ${phase.at === 'working' ? 'busy' : ''} ${d.ready ? '' : 'unset'}`}
         onClick={toggle}
         title={!d.ready ? 'Voice dictation: set it up in Settings' : recording ? `Stop and ${d.mode === 'send' ? 'send' : 'write it in'} (${d.hotkey}); Esc cancels` : `Dictate (${d.hotkey})`}

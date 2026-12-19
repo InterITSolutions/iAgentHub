@@ -79,3 +79,6 @@
 .rc-hint { max-width: 820px; margin: 6px auto 0; display: flex; justify-content: space-between; gap: 12px; font-size: 11px; color: var(--text-3); }
 .rc-hint .form-error { margin: 0; }
 .set-desc.dev-main { color: #a9c8ff; }
+.rc-mic { flex: none; width: 30px; height: 30px; border-radius: 50%; border: none; background: transparent; color: var(--text-3); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.rc-mic:hover { color: var(--text); background: var(--ink-3); }
+.rc-mic:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus); }

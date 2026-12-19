@@ -197,6 +197,21 @@ export function RemoteChatPane({ chat, onClose }: { chat?: RemoteChat; onClose: 
               }
             }}
           />
+          <button
+            className="rc-mic"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              box.current?.focus();
+              window.dispatchEvent(new Event('hub-dictate'));
+            }}
+            aria-label="Dictate"
+            title="Dictate: speak, then click again; the text goes into this box"
+          >
+            <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+              <rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+              <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2.2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+          </button>
           <button className="rc-send" disabled={busy || !draft.trim()} onClick={() => void act('say')} aria-label="Send" title="Send (Enter)">
             <svg width="14" height="14" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
           </button>

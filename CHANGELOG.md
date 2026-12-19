@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.61 (19 Dec 2026)
+
+- Voice dictation in a chat on another computer: the microphone in its message box (or the one in the title bar, or the shortcut) puts what you say into that box, and with Send right away it is sent. Before, the text could go to a chat of this computer hidden under it
+- The microphone in the title bar keeps the cursor where you were writing, so the text goes into that field
+
 ## 1.6.60 (19 Dec 2026)
 
 - Your main computer for all the others: in Settings → Devices on the computer with Remote Desktop Manager and iMonitoring, turn on Let (the other computer) use the server access and iMonitoring of this computer. On that other computer, for example a Mac, turn on Use the server access and iMonitoring of (the main computer). Its chats then run server commands and read iMonitoring through it, with the servers ticked there for each agent. Passwords and the iMonitoring key never leave it. Each request is approved as always, on the Mac, on the main computer or in Telegram
