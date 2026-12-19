@@ -58,7 +58,7 @@ import { branchInfo, mergeBranch, removeCopy } from './team';
 import { managerPrompt, TeamManager } from './teams';
 import { OpenChats, fromChatPrompt, openChatsPrompt, type Ask } from './openchats';
 import { ChatManager, conversationFile, recentTurns, turnsText } from './chats';
-import { agentChoiceLabel, AGENT_LABEL, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
+import { agentChoiceLabel, AGENT_KINDS, AGENT_LABEL, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
 import type { AccessMaintSnapshot, AgentKind, AgentRole, IMonitoringWatch, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
 import { defaultDataDir, defaultProjectsRoot } from './paths';
@@ -71,7 +71,7 @@ import { StorageManager } from './storage';
 import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, searchTranscripts, warmCodexHistory } from './transcripts';
 import { CLAUDE_DIR, PROJECTS_DIR } from './paths';
 import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, registerMediaScheme, saveForAgent } from './media';
-import { DeviceManager, type Collection } from './devices/devices';
+import { DeviceManager, type Collection, type ControlChat } from './devices/devices';
 import type { MailSignature as Signature, SyncOptions } from '../shared/types';
 
 import { askDesktop, installQuestions, routeAccess } from './workerApprovals';
@@ -136,7 +136,7 @@ let geminiInstalled = false;
 
 /** iAgentHub's entry in agy's hooks.json, when agy is installed and the user did not turn hooks off. */
 function keepGeminiHooks() {
-  if (prefs.data.hooksDisabled || !geminiCommand()) return;
+  if (prefs.data.hooksDisabled || !geminiCommand() || !ownHookPort()) return;
   const st = geminiHooksState(HOOK_PORT);
   if (st.installed || st.error) return;
   try {
@@ -144,6 +144,13 @@ function keepGeminiHooks() {
   } catch (e) {
     console.error('[gemini] hooks install failed', e);
   }
+}
+/**
+ * The agents' settings are the user's, shared by every iAgentHub: only one on the usual port keeps its hooks there by
+ * itself. One started on another port (a test, a second copy) never changes them.
+ */
+function ownHookPort() {
+  return HOOK_PORT === 47821;
 }
 let locationFile = '';
 let selectedId: string | null = null;
@@ -994,9 +1001,9 @@ async function init() {
   manager = new SessionManager(path.join(hubDir, 'sessions.json'));
   onHostGone((code) => console.error('[terminals] the terminal process ended by itself, code', code));
   // An agent gets the key for servers only when at least one server is allowed for it.
-  manager.mayUseServers = (agent) => access.usable(agent);
+  manager.mayUseServers = (agent) => access.usable(agent) || !!devices?.servedBy('access', agent);
   // Told about iMonitoring only when the user allowed at least one tenant for this agent.
-  manager.mayUseMonitoring = (agent) => imon?.usable(agent) ?? false;
+  manager.mayUseMonitoring = (agent) => (imon?.usable(agent) ?? false) || !!devices?.servedBy('imon', agent);
   manager.codexMail = () => (google ? codexMailPrompt(google.signature()) : '');
   manager.managerPrompt = managerPrompt;
   manager.openChatsPrompt = openChatsPrompt;
@@ -1023,17 +1030,26 @@ async function init() {
     dictationReady: () => dictation.ready(),
     dictationMode: () => dictation.mode(),
     transcribe: (audio, mime, name, seconds) => dictation.transcribe(audio, mime, name, { seconds, from: 'telegram' }),
-    list: () => manager.list(),
-    write: (id, data) => manager.write(id, data),
-    say: (id, text) => manager.say(id, text),
-    name: (s) => displayName(s),
+    // Chats of other computers that let this computer's Telegram see them come after the ones here.
+    list: () => [...manager.list(), ...(devices?.controlledChats() ?? []).map((x) => controlSession(x.peerId, x.peerName, x.chat))],
+    write: (id, data) => {
+      const r = controlId(id);
+      if (r) void devices.controlType(r.peerId, r.id, data, false);
+      else manager.write(id, data);
+    },
+    say: (id, text) => {
+      const r = controlId(id);
+      return r ? devices.controlType(r.peerId, r.id, text, true) : manager.say(id, text);
+    },
+    name: (s) => (controlId(s.id) ? s.name || 'Chat' : displayName(s)),
+    where: (s) => (controlId(s.id) ? s.openOn : undefined),
     decide: (id, choice) => {
       if (!access.isPending(id)) return false;
       access.decide(id, choice);
       return true;
     },
     waits: (id) => access.isPending(id),
-    atShell: (id) => manager.atShell(id),
+    atShell: (id) => (controlId(id) ? !!devices.controlledChats().find((x) => `rc:${x.peerId}:${x.chat.id}` === id)?.chat.atShell : manager.atShell(id)),
     today: async () => dailyText(await dailyOf(localDay(new Date()))),
   });
   telegram.on('changed', (t: TelegramState) => send('hub:telegram', t));
@@ -1182,6 +1198,7 @@ async function init() {
   manager.openElsewhere = (id) => devices.openOn(id);
   schedules.device = devices.id;
   devices.on('changed', (st) => send('hub:devices', st));
+  wireMainComputer();
   devices.on('remote-chats', () => {
     runner.onRemoteChats();
     updateTray();
@@ -1333,6 +1350,8 @@ async function init() {
   else delete process.env.IAGENTHUB_SETTINGS;
   access.on('changed', (st: AccessState) => {
     accessWaiting = new Set(st.pending.map((r) => r.hubId));
+    devices?.sendServices();
+    devices?.sendPending();
     devices.chatsChanged();
     updateTray();
     send('hub:access', st);
@@ -1440,7 +1459,7 @@ async function init() {
   };
   Object.assign(hooks, handlers);
 
-  if (!prefs.data.hooksDisabled) {
+  if (!prefs.data.hooksDisabled && ownHookPort()) {
     const st = getHooksState();
     if (!st.installed && !st.error) {
       try {
@@ -1453,7 +1472,7 @@ async function init() {
 
   let changedTimer: NodeJS.Timeout | undefined;
   manager.on('changed', () => {
-    access.keepOnly(new Set(manager.list().filter((x) => x.managed && x.alive).map((x) => x.id)));
+    keepApprovals();
     if (changedTimer) return;
     changedTimer = setTimeout(() => {
       changedTimer = undefined;
@@ -1462,6 +1481,8 @@ async function init() {
       // Other computers learn right away which conversations are open here.
       devices.sendPresence();
       devices.chatsChanged();
+      devices.pushControl();
+      devices.pushAlive();
     }, 60);
   });
   // A closed instance goes to the other computers now, not at the next sync.
@@ -1745,10 +1766,124 @@ function serverAgents(): AgentKind[] {
   return Array.isArray(a) ? knownAgents(a) : ['claude'];
 }
 
+// ---------- a main computer: servers, monitoring and Telegram for the user's other computers ----------
+
+/** A chat on another computer, as this computer's Telegram lists it. */
+function controlSession(peerId: string, peerName: string, c: ControlChat): HubSession {
+  const now = Date.now();
+  return {
+    id: `rc:${peerId}:${c.id}`, claudeSessionId: c.id, agent: c.agent, cwd: c.cwd, name: c.name, status: c.status,
+    managed: true, alive: true, statusSince: now, createdAt: now, updatedAt: now, openOn: peerName,
+  } as HubSession;
+}
+
+function controlId(id: string): { peerId: string; id: string } | undefined {
+  const m = /^rc:([^:]+):(.+)$/.exec(id);
+  return m ? { peerId: m[1], id: m[2] } : undefined;
+}
+
+function controlChatOf(s: HubSession): ControlChat {
+  return { id: s.id, name: displayName(s), agent: asAgent(s.agent), status: s.status, cwd: s.worktreePath || s.cwd, atShell: manager.atShell(s.id) };
+}
+
+/** Approvals end when their chat closes: chats here, and chats of other computers whose server requests run here. */
+function keepApprovals() {
+  access.keepOnly(new Set([...manager.list().filter((x) => x.managed && x.alive).map((x) => x.id), ...(devices?.servedChats() ?? [])]));
+}
+
+function wireMainComputer() {
+  devices.serve = {
+    offers: () => ({ access: AGENT_KINDS.filter((a) => access.usable(a)), imon: imon ? AGENT_KINDS.filter((a) => imon!.usable(a)) : [] }),
+    pending: (peerId) => access.pendingFor(`peer:${peerId}:`),
+    decide: (peerId, requestId, choice) => {
+      if (!access.requestHub(requestId)?.startsWith(`peer:${peerId}:`)) throw new Error('That request is not waiting any more.');
+      if (!['once', '30m', '2h', '8h', 'deny'].includes(choice)) throw new Error('Unknown answer.');
+      access.decide(requestId, choice as AccessChoice);
+    },
+    call: async (peerId, peerName, what, a) => {
+      const agent = asAgent(a.agent);
+      const hubId = `peer:${peerId}:${String(a.hubId)}`;
+      const instance = `${String(a.instance || 'Chat').slice(0, 80)} (${peerName})`;
+      const str = (k: string, n = 200_000) => String(a[k] ?? '').slice(0, n);
+      if (what === 'imon') {
+        if (!imon) return { status: 503, text: 'iAgentHub is still starting.' };
+        return imon.handle({ route: str('route', 500), query: str('query', 4000), tenant: str('tenant', 200), agent, instance });
+      }
+      if (!access.usable(agent)) return { status: 403, text: `No server is allowed for ${AGENT_NAME[agent]} on ${peerName === '' ? 'this computer' : 'the computer with the servers'}.` };
+      const route = str('route', 200);
+      const entry = str('entry', 300);
+      const timeout = Number(a.timeout) || undefined;
+      const full = a.full === true;
+      if (route === '/access/list') return access.list(hubId, agent);
+      if (route === '/access/ssh' || route === '/access/ps') return access.run(hubId, instance, route === '/access/ssh' ? 'ssh' : 'ps', entry, { command: str('command'), timeout, full }, agent);
+      if (route === '/access/api') return access.run(hubId, instance, 'api', entry, { method: str('method', 10) || 'GET', path: str('path', 2000), body: str('body') || undefined, timeout, full }, agent);
+      return { status: 400, text: 'A maintenance time is asked from a chat on the computer that has the servers.' };
+    },
+  };
+  devices.control = {
+    list: () => manager.list().filter((s) => s.managed && s.alive).map(controlChatOf),
+    alive: () => manager.list().filter((s) => s.managed && s.alive).map((s) => s.id),
+    write: (id, data) => manager.write(id, data),
+    say: (id, text) => manager.say(id, text),
+  };
+  // Server requests from chats here that wait on the main computer: shown here too.
+  devices.on('svc-pending', (peerId: string, list: AccessRequest[]) => {
+    const name = devices.getState().peers.find((p) => p.id === peerId)?.name ?? 'the other computer';
+    const mine: AccessRequest[] = [];
+    for (const r of list) {
+      const local = String(r.hubId ?? '').split(':').slice(2).join(':');
+      const s = manager.list().find((x) => x.id === local && x.managed && x.alive);
+      if (s && typeof r.id === 'string') mine.push({ ...r, hubId: s.id, instance: displayName(s), entryName: `${r.entryName} (through ${name})` });
+    }
+    access.mirror(`via:${peerId}`, mine, (remoteId, choice) => {
+      void devices.decideService(peerId, remoteId, choice).catch((e) => showNotice('Server access', `The answer did not reach ${name}: ${(e as Error).message}`));
+    });
+  });
+  devices.on('services', (peerId: string) => {
+    const p = devices.getState().peers.find((x) => x.id === peerId);
+    if (!p?.online || !p.servesHere.access) access.mirror(`via:${peerId}`, [], () => {});
+    keepApprovals();
+  });
+  devices.on('services-off', () => keepApprovals());
+  devices.on('control-event', (peerId: string, c: ControlChat, kind: 'waiting' | 'done' | 'error', title: string, body: string) => {
+    const name = devices.getState().peers.find((p) => p.id === peerId)?.name ?? 'other computer';
+    telegram.notify(controlSession(peerId, name, c), kind, `${title} (on ${name})`, body, anyFocused());
+  });
+  imon?.on('changed', () => devices.sendServices());
+  devices.sendServices();
+}
+
+/** A chat here asks for a server or for iMonitoring of the main computer: the request runs there. */
+async function viaMain(what: 'access' | 'imon', s: HubSession, args: Record<string, unknown>): Promise<{ status: number; text: string } | undefined> {
+  const via = devices?.servedBy(what, asAgent(s.agent));
+  if (!via) return undefined;
+  const r = await devices.callService(via.id, { ...args, what, agent: asAgent(s.agent), hubId: s.id, instance: displayName(s) });
+  if (what === 'access' && args.route === '/access/list' && r.status === 200) return { ...r, text: `These servers are on ${via.name}; requests run there. Approvals show here and on ${via.name}.\n${r.text}` };
+  return r;
+}
+
 /** Claude asking to use a server. Only instances this app started may ask. */
 async function handleAccess(c: AccessCall): Promise<{ status: number; text: string }> {
   const s = manager.list().find((x) => x.id === c.hubId && x.managed && x.alive);
   const token = String(c.headers['x-iagenthub-token'] ?? '').trim();
+  // No servers for this agent here, but the main computer lets chats here use its own.
+  if (s && !access.usable(s.agent ?? 'claude') && manager.tokenMatches(s.id, token) && devices?.servedBy('access', asAgent(s.agent))) {
+    const h = (k: string) => {
+      const v = c.headers[k];
+      return String((Array.isArray(v) ? v[0] : v) ?? '').trim();
+    };
+    const r = await viaMain('access', s, {
+      route: c.route,
+      entry: h('x-entry') || c.query.get('entry') || '',
+      timeout: Number(h('x-timeout') || c.query.get('timeout') || 0) || undefined,
+      full: /^full$/i.test(h('x-account')),
+      command: c.body,
+      method: h('x-method') || c.query.get('method') || 'GET',
+      path: h('x-path') || c.query.get('path') || '',
+      body: c.body || undefined,
+    });
+    if (r) return r;
+  }
   if (s && !access.usable(s.agent ?? 'claude'))
     return { status: 403, text: `No server is allowed for ${AGENT_NAME[asAgent(s.agent)]}. The user can allow one in iAgentHub → Settings → Server access.` };
   if (!s || !manager.tokenMatches(s.id, token)) return { status: 403, text: 'Only instances started in iAgentHub can use servers. Send the headers X-iAgentHub-Id with $env:IAGENTHUB_ID and X-iAgentHub-Token with $env:IAGENTHUB_TOKEN.' };
@@ -2005,7 +2140,7 @@ async function handleMonitoring(c: AccessCall): Promise<{ status: number; text: 
   const s = manager.list().find((x) => x.id === c.hubId && x.managed && x.alive);
   const token = String(c.headers['x-iagenthub-token'] ?? '').trim();
   const agent = s?.agent ?? 'claude';
-  if (s && !imon.usable(agent)) return imon.handle({ route: c.route, query: '', tenant: '', agent, instance: displayName(s) });
+  if (s && !imon.usable(agent) && !devices?.servedBy('imon', agent)) return imon.handle({ route: c.route, query: '', tenant: '', agent, instance: displayName(s) });
   if (!s || !manager.tokenMatches(s.id, token))
     return {
       status: 403,
@@ -2017,6 +2152,11 @@ async function handleMonitoring(c: AccessCall): Promise<{ status: number; text: 
   const tenant = String((Array.isArray(v) ? v[0] : v) ?? c.query.get('tenant') ?? '').trim();
   const q = new URLSearchParams(c.query);
   q.delete('tenant');
+  // No iMonitoring here, but the main computer lets chats here read its own.
+  if (!imon.usable(agent)) {
+    const r = await viaMain('imon', s, { route: c.route, query: q.toString(), tenant });
+    if (r) return r;
+  }
   return imon.handle({ route: c.route, query: q.toString(), tenant, agent, instance: displayName(s) });
 }
 
@@ -2258,6 +2398,8 @@ function onStatus(s: HubSession, prev: string) {
   } else return;
   // The phone gets the full answer; its own setting decides whether it is sent while the app is in front.
   if (s.managed) telegram.notify(s, kind, title, kind === 'done' ? s.lastAssistant?.trim() || body : body, anyFocused());
+  // Also to the computers whose Telegram may see the chats here.
+  if (s.managed) devices?.pushControlEvent(controlChatOf(s), kind, title, kind === 'done' ? s.lastAssistant?.trim() || body : body);
   // Not when you see it: in front in the main window, or in the window it was moved to while that one is in front.
   const movedTo = extras.get(detachedMap()[s.id] ?? -1)?.win;
   if (movedTo ? movedTo.isFocused() : (worker ? runtime.focused : win?.isFocused()) && selectedId === s.id) return;
@@ -2778,6 +2920,8 @@ function registerIpc() {
   ipcMain.handle('hub:devices', () => devices.getState());
   ipcMain.handle('hub:devicesAllowChats', (_e, peerId: string, allow: boolean) => devices.allowChats(peerId, allow));
   ipcMain.handle('hub:devicesAllowAnswers', (_e, peerId: string, allow: boolean) => devices.allowAnswers(peerId, allow));
+  ipcMain.handle('hub:devicesAllowServices', (_e, peerId: string, allow: boolean) => devices.allowServices(String(peerId), allow === true));
+  ipcMain.handle('hub:devicesAllowControl', (_e, peerId: string, allow: boolean) => devices.allowControl(String(peerId), allow === true));
   ipcMain.handle('hub:remoteChatAnswer', (_e, peerId: string, id: string, question: string, choice: number) =>
     devices.answerChat(peerId, id, question, choice),
   );

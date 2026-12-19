@@ -1,8 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { RemoteChat, RemoteChatAction } from '../shared/types';
 import { AgentBadge } from './Agents';
 import { errorText, hub } from './api';
-import { Modal } from './Modals';
 import { ConfirmButton } from './ui';
 import './remoteChat.css';
 
@@ -12,9 +11,9 @@ function status(chat: RemoteChat) {
   return chat.reason ? `${label} · ${chat.reason}` : label;
 }
 
-export function RemoteRow({ chat, onOpen }: { chat: RemoteChat; onOpen: () => void }) {
+export function RemoteRow({ chat, onOpen, selected }: { chat: RemoteChat; onOpen: () => void; selected?: boolean }) {
   return (
-    <button className={`row s-${chat.status}`} onClick={onOpen} title={status(chat)}>
+    <button className={`row s-${chat.status} ${selected ? 'selected' : ''}`} onClick={onOpen} title={status(chat)}>
       <span className="signal" aria-hidden="true" />
       <span className="row-body">
         <span className="row-top">
@@ -28,10 +27,50 @@ export function RemoteRow({ chat, onOpen }: { chat: RemoteChat; onOpen: () => vo
   );
 }
 
-export function RemoteChatModal({ chat, onClose }: { chat?: RemoteChat; onClose: () => void }) {
+type Msg = { from: 'you' | 'agent'; text: string; at: number };
+/** What was said in each chat on another computer while this window is open: what you sent and each answer that came. */
+const threads = new Map<string, Msg[]>();
+
+function useThread(chat?: RemoteChat) {
+  const key = chat ? chat.peerId + ':' + chat.id : '';
+  const [, bump] = useState(0);
+  const list = key ? threads.get(key) ?? threads.set(key, []).get(key)! : [];
+  useEffect(() => {
+    if (!key || !chat?.answer) return;
+    const t = threads.get(key)!;
+    const lastAgent = [...t].reverse().find((m) => m.from === 'agent');
+    if (lastAgent?.text === chat.answer) return;
+    t.push({ from: 'agent', text: chat.answer, at: Date.now() });
+    bump((n) => n + 1);
+  }, [key, chat?.answer]);
+  const add = (text: string) => {
+    if (!key) return;
+    threads.get(key)!.push({ from: 'you', text, at: Date.now() });
+    bump((n) => n + 1);
+  };
+  return { list, add };
+}
+
+const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+/** A chat that runs on another computer, in the main area like any chat: what was said, and a box to write the next message. */
+export function RemoteChatPane({ chat, onClose }: { chat?: RemoteChat; onClose: () => void }) {
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const thread = useThread(chat);
+  const end = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: 'end' });
+  }, [thread.list.length, chat?.status, chat?.question?.id]);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(220, el.scrollHeight) + 'px';
+  }, [draft]);
 
   const answer = async (choice: number) => {
     if (!chat?.question || busy) return;
@@ -46,78 +85,127 @@ export function RemoteChatModal({ chat, onClose }: { chat?: RemoteChat; onClose:
 
   const act = async (action: RemoteChatAction) => {
     if (!chat || busy) return;
+    const text = draft.trim();
+    if (action === 'say' && !text) return;
     setBusy(true);
     setError('');
     try {
-      await hub.remoteChatAction(chat.peerId, chat.id, action, action === 'say' ? draft : undefined);
-      if (action === 'say') setDraft('');
+      await hub.remoteChatAction(chat.peerId, chat.id, action, action === 'say' ? text : undefined);
+      if (action === 'say') {
+        thread.add(text);
+        setDraft('');
+      }
       if (action === 'close') onClose();
     } catch (e) {
       setError(errorText(e));
     } finally {
       setBusy(false);
+      if (action === 'say') box.current?.focus();
     }
   };
 
+  if (!chat)
+    return (
+      <section className="rc-pane">
+        <header className="rc-head">
+          <div className="rc-title"><strong>Chat on another computer</strong></div>
+          <button className="icon-btn subtle" onClick={onClose} aria-label="Close" title="Back">×</button>
+        </header>
+        <div className="rc-thread"><p className="rc-gone">This chat is not available any more. It may have closed, or the other computer is not reachable right now.</p></div>
+      </section>
+    );
+
+  const working = chat.status === 'working' || chat.status === 'starting';
+  const needs = chat.status === 'waiting' || chat.hostApproval;
   return (
-    <Modal title={chat ? chat.name : 'Remote chat'} onClose={onClose} wide>
-      <div className="form remote-chat">
-        {!chat ? (
-          <p>Chat unavailable. It may have closed, lost its connection or stopped sharing.</p>
-        ) : (
-          <>
-            <div className="folder-row">
-              <AgentBadge agent={chat.agent} />
-              <strong>Running on {chat.peerName}</strong>
-            </div>
-            <div role="status" className={chat.status === 'waiting' || chat.status === 'error' ? 'warn' : 'set-desc'}>
-              {status(chat)}
-              {chat.status === 'waiting' && !chat.hostApproval && !chat.question && <div>Answer on {chat.peerName}. Queued messages cannot approve requests.</div>}
-            </div>
-            {chat.question && !chat.hostApproval && (
-              <div key={chat.question.id} className="field remote-choices">
-                <span>Agent question on {chat.peerName}</span>
-                <div className="remote-answer">{chat.question.text}</div>
+    <section className="rc-pane">
+      <header className="rc-head">
+        <div className="rc-title">
+          <AgentBadge agent={chat.agent} />
+          <strong className="truncate">{chat.name}</strong>
+          <span className={`rc-where s-${chat.status}`}>
+            <span className="rc-dot" aria-hidden="true" />
+            Running on {chat.peerName}
+          </span>
+        </div>
+        <div className="rc-actions">
+          <button className="btn ghost small" disabled={busy || chat.status !== 'working'} onClick={() => void act('stop')}>Stop step</button>
+          <ConfirmButton label="Close chat" confirmLabel={`Close on ${chat.peerName}?`} danger disabled={busy} onConfirm={() => void act('close')} />
+          <button className="icon-btn subtle rc-x" onClick={onClose} aria-label="Back to your chats" title="Back to your chats">
+            <svg width="11" height="11" viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+          </button>
+        </div>
+      </header>
+
+      <div className="rc-thread" role="log" aria-live="polite">
+        <div className="rc-inner">
+          {!thread.list.length && <p className="rc-gone">No answer yet. Write below; it runs on {chat.peerName} and the answers show here.</p>}
+          {thread.list.map((m, i) =>
+            m.from === 'you' ? (
+              <div key={i} className="rc-msg you">
+                <div className="rc-bubble">{m.text}</div>
+                <span className="rc-meta">You · {clock(m.at)}</span>
+              </div>
+            ) : (
+              <div key={i} className="rc-msg agent">
+                <span className="rc-meta"><AgentBadge agent={chat.agent} compact /> {clock(m.at)}</span>
+                <div className="rc-text">{m.text}</div>
+              </div>
+            ),
+          )}
+          {chat.hostApproval && (
+            <div className="rc-card warn">It waits for an approval on {chat.peerName}. Answer it there, or in Telegram if that is set up.</div>
+          )}
+          {chat.question && !chat.hostApproval && (
+            <div key={chat.question.id} className="rc-card ask">
+              <div className="rc-q">{chat.question.text}</div>
+              <div className="rc-choices">
                 {chat.question.choices.map((label, i) => (
                   <button type="button" className="btn" disabled={busy} key={i} onClick={() => void answer(i + 1)}>
-                    {i + 1}. {label}
+                    <span className="rc-n">{i + 1}</span>{label}
                   </button>
                 ))}
               </div>
-            )}
-            {!chat.hostApproval && (
-              <div className="field">
-                <span>Last answer</span>
-                <div className="remote-answer">{chat.answer || 'No answer yet.'}</div>
-              </div>
-            )}
-            <label className="field">
-              <span>Message{chat.queued > 0 && ` · ${chat.queued} queued`}{chat.paused && ' · Queue paused'}</span>
-              <textarea
-                autoFocus
-                rows={3}
-                maxLength={20000}
-                placeholder="Sent when the agent is ready"
-                value={draft}
-                disabled={busy}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && draft.trim()) {
-                    e.preventDefault();
-                    void act('say');
-                  }
-                }}
-              />
-            </label>
-            <div className="form-actions">
-              <ConfirmButton label="Close chat" confirmLabel={`Close on ${chat.peerName}?`} danger disabled={busy} onConfirm={() => void act('close')} />
-              <button className="btn ghost" disabled={busy || chat.status !== 'working'} onClick={() => void act('stop')}>Stop step</button>
-              <button className="btn primary" disabled={busy || !draft.trim()} onClick={() => void act('say')}>Queue message</button>
             </div>
-          </>
-        )}
-        {error && <p className="form-error">{error}</p>}
+          )}
+          {chat.status === 'waiting' && !chat.hostApproval && !chat.question && (
+            <div className="rc-card warn">{chat.reason || 'It needs an answer.'} Answer it on {chat.peerName}: a message from here waits in its queue.</div>
+          )}
+          {working && (
+            <div className="rc-working"><span className="rc-pulse" aria-hidden="true" />{chat.reason || 'Working…'}</div>
+          )}
+          {chat.status === 'error' && <div className="rc-card err">{chat.reason || 'It stopped with an error.'}</div>}
+          <div ref={end} />
+        </div>
       </div>
-    </Modal>
+
+      <footer className="rc-compose">
+        <div className="rc-box">
+          <textarea
+            ref={box}
+            autoFocus
+            rows={1}
+            maxLength={20000}
+            placeholder={`Message to ${chat.name} on ${chat.peerName}`}
+            value={draft}
+            disabled={busy}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void act('say');
+              }
+            }}
+          />
+          <button className="rc-send" disabled={busy || !draft.trim()} onClick={() => void act('say')} aria-label="Send" title="Send (Enter)">
+            <svg width="14" height="14" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          </button>
+        </div>
+        <div className="rc-hint">
+          {error ? <span className="form-error">{error}</span> : <span>{needs ? 'It needs you first; your message waits in its queue.' : working ? 'Sent when it is ready.' : 'Enter sends, Shift+Enter makes a new line.'}</span>}
+          {chat.queued > 0 && <span>{chat.queued} queued{chat.paused ? ', queue paused' : ''}</span>}
+        </div>
+      </footer>
+    </section>
   );
 }

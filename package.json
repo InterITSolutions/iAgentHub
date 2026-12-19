@@ -1,7 +1,7 @@
 {
   "name": "iagenthub",
   "productName": "iAgentHub",
-  "version": "1.6.58",
+  "version": "1.6.59",
   "description": "Run and follow several Claude Code instances side by side. Unofficial; not affiliated with Anthropic.",
   "license": "PolyForm-Shield-1.0.0",
   "main": "out/main/main.js",
@@ -34,6 +34,12 @@
     "asarUnpack": [
       "node_modules/@lydell/**"
     ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true
+    },
     "npmRebuild": false,
     "win": {
       "icon": "build/icon.png",

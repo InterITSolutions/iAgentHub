@@ -445,6 +445,35 @@ function PeerRow({ p, busy, act, prefs, onPrefs }: { p: DevicePeer; busy: string
             <div className="set-desc">This includes trusting folders and allowing agent commands. Server access, Cross-check and other iAgentHub approvals stay here.</div>
           </>
         )}
+        <div className="folder-row">
+          <Toggle
+            checked={!!p.allowServices}
+            label={`Let ${p.name} use the server access and iMonitoring of this computer`}
+            onChange={(v) => void act('allowServices', () => hub.devicesAllowServices(p.id, v))}
+          />
+          <span>Let {p.name} use the server access and iMonitoring of this computer</span>
+        </div>
+        <div className="set-desc">
+          For a computer without Remote Desktop Manager or an iMonitoring key: its agents ask here, with the servers ticked here for each agent. The password and the key never leave this computer. Each request is approved as always: on {p.name}, here or in Telegram.
+        </div>
+        <div className="folder-row">
+          <Toggle
+            checked={!!p.allowControl}
+            label={`Let the Telegram of ${p.name} see the chats here and type into them`}
+            onChange={(v) => void act('allowControl', () => hub.devicesAllowControl(p.id, v))}
+          />
+          <span>Let the Telegram of {p.name} see the chats here and type into them</span>
+        </div>
+        <div className="set-desc">One bot for all your computers: the chats here show in its list, and their answers and questions come there.</div>
+        {p.online && (p.servesHere?.access || p.servesHere?.imon || p.controlHere) && (
+          <div className="set-desc dev-main">
+            {[
+              p.servesHere?.access && `Agents here use the servers of ${p.name}`,
+              p.servesHere?.imon && `read iMonitoring through ${p.name}`,
+              p.controlHere && `the chats of ${p.name} show in the Telegram here`,
+            ].filter(Boolean).join('; ')}.
+          </div>
+        )}
         {p.allowChats && prefs && onPrefs && (!prefs.background || !prefs.openAtLogin) && (
           <div className="dev-ready">
             <div>

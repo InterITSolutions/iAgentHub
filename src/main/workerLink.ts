@@ -2,6 +2,7 @@ import http from 'node:http';
 import type { Socket } from 'node:net';
 import { accept, connect, type Channel } from './devices/channel';
 import { HOOK_PORT } from './hooks';
+import { peerCheck } from './workerPeer';
 
 type Handler = (...args: any[]) => unknown;
 export type Handlers = Map<string, Handler>;
@@ -77,14 +78,20 @@ export function desktopAcceptor(version: string, secret: Buffer, attach: (channe
   return (socket: Socket) => {
     if (pending >= 4) return socket.destroy();
     pending++;
-    void accept(socket, identity('worker', version),
+    // Only iAgentHub itself may attach: any program of this account could unseal the key.
+    void peerCheck.peer(socket.localPort ?? 0, socket.remotePort ?? 0).then((ok) => {
+      if (!ok) throw new Error('Not iAgentHub.');
+      return accept(socket, identity('worker', version),
       (h) => h.mode === 'peer' && h.id === identity('desktop', version).id ? secret : null,
-      () => {}).then(({ channel }) => attach(channel), () => socket.destroy()).finally(() => pending--);
+      () => {});
+    }).then(({ channel }) => attach(channel), () => socket.destroy()).finally(() => pending--);
   };
 }
 
-export function connectDesktop(version: string, secret: Buffer): Promise<Channel> {
+export async function connectDesktop(version: string, secret: Buffer): Promise<Channel> {
   const host = '127.0.0.1';
+  // The worker's port must belong to iAgentHub, or another program could pose as the worker.
+  if (!(await peerCheck.listener(HOOK_PORT))) throw new Error('The program on the worker port is not iAgentHub.');
   return new Promise((resolve, reject) => {
     const req = http.request({ host, port: HOOK_PORT, path: '/worker-window', agent: false,
       headers: { Connection: 'Upgrade', Upgrade: 'iagenthub-desktop' } });

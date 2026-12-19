@@ -914,7 +914,7 @@ export class AccessManager extends EventEmitter {
   /** Approvals end when their instance closes. */
   keepOnly(alive: Set<string>) {
     const gone = this.grants.filter((g) => !alive.has(g.hubId));
-    const waiting = this.pending.filter((p) => !alive.has(p.hubId) && p.hubId !== 'dev-test');
+    const waiting = this.pending.filter((p) => !alive.has(p.hubId) && p.hubId !== 'dev-test' && !this.mirrors.has(p.id));
     if (!gone.length && !waiting.length) return;
     this.grants = this.grants.filter((g) => alive.has(g.hubId));
     for (const p of waiting) this.decide(p.id, 'deny');
@@ -938,10 +938,60 @@ export class AccessManager extends EventEmitter {
     return this.state();
   }
 
+  // ---------- through another computer ----------
+
+  /** Requests shown here that wait on another computer (a main computer with the servers): the answer goes there. */
+  private mirrors = new Map<string, (choice: AccessChoice) => void>();
+
+  /**
+   * The requests of chats here that wait on another computer, shown here as if they were this computer's own; `source`
+   * names that computer. An answer here is sent there; one answered there leaves this list.
+   */
+  mirror(source: string, list: AccessRequest[], forward: (remoteId: string, choice: AccessChoice) => void) {
+    const pre = source + ':';
+    const want = new Map(list.map((r) => [pre + r.id, r]));
+    let changed = false;
+    for (const p of this.pending.filter((x) => x.id.startsWith(pre) && !want.has(x.id))) {
+      this.pending = this.pending.filter((x) => x !== p);
+      this.mirrors.delete(p.id);
+      this.emit('answered', p.id, 'Answered on the other computer.');
+      changed = true;
+    }
+    for (const [id, r] of want) {
+      if (this.pending.some((x) => x.id === id)) continue;
+      const p: Pending = { ...r, id, waiters: [], match: id };
+      this.pending.push(p);
+      this.mirrors.set(id, (choice) => forward(r.id, choice));
+      this.emit('request', p);
+      changed = true;
+    }
+    if (changed) this.changed();
+  }
+
+  /** Requests of another computer's chats (their ids here start with `prefix`) that wait here. */
+  pendingFor(prefix: string): AccessRequest[] {
+    return this.pending.filter((p) => p.hubId.startsWith(prefix)).map(({ waiters: _w, match: _m, ...r }) => r);
+  }
+
+  /** The chat a waiting request is from. */
+  requestHub(id: string): string | undefined {
+    return this.pending.find((p) => p.id === id)?.hubId;
+  }
+
   /** keep: for a server that was not on the list, also put it on the list for the agent that asked (the default). */
   decide(requestId: string, choice: AccessChoice, keep = true): AccessState {
     const p = this.pending.find((x) => x.id === requestId);
     if (!p) return this.state();
+    const forward = this.mirrors.get(requestId);
+    if (forward) {
+      // Waits on the computer with the servers: it decides there, with the same rules.
+      this.mirrors.delete(requestId);
+      this.pending = this.pending.filter((x) => x.id !== requestId);
+      this.emit('answered', requestId, choice);
+      forward(choice);
+      this.changed();
+      return this.state();
+    }
     this.pending = this.pending.filter((x) => x.id !== requestId);
     if (p.unlisted && choice !== 'deny' && keep && p.agent) this.addToList(p.entryId, p.agent, p.instance, p.entryName);
     this.emit('answered', requestId, choice);

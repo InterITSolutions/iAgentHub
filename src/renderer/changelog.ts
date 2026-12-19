@@ -1,6 +1,20 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.59',
+    date: '19 Dec 2026',
+    items: [
+      "Your main computer for all the others: in Settings → Devices on the computer with Remote Desktop Manager and iMonitoring, turn on Let (the other computer) use the server access and iMonitoring of this computer. Chats on that other computer, for example a Mac, then run server commands and read iMonitoring through it, with the servers ticked there for each agent. Passwords and the iMonitoring key never leave it. Each request is approved as always, on the Mac, on the main computer or in Telegram",
+      "One Telegram bot for all your computers: on the Mac, turn on Let the Telegram of (the main computer) see the chats here and type into them. Its /list then shows the Mac's chats too, marked with the computer, \"chat 3 …\" and replies type into them, and their answers and questions come to the same bot",
+      "A chat on another computer now opens in the main area like any chat: the answers and what you sent, one after the other, and a box at the bottom where Enter sends. Questions with choices and approvals show in the conversation",
+      "Chats another computer started here show \"from Mac\" (its name) in the list, and the Remote filter next to Active shows only those",
+      "Starting a chat on another computer uses the folder you linked in Settings → Devices, also in a project without Git: iDrac on the Mac linked to E:\\…\\iDrac on the Windows computer runs there",
+      "Run when nobody is signed in: the worker only lets iAgentHub itself attach. It checks which program is on the other end of the local connection, so another program of your account can not pose as the window and answer approvals; the window checks the worker the same way. iAgentHub can no longer be started as plain Node.js or with a debugger (Electron fuses), so its key can not be read that way",
+      "Fewer short freezes: the list of network adapters is read once every few seconds instead of on every change",
+      "A test copy of iAgentHub on another port no longer changes the hooks in the Claude and Gemini settings",
+    ],
+  },
+  {
     version: '1.6.58',
     date: '19 Dec 2026',
     items: [

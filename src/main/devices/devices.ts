@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { safeStorage } from 'electron';
 import { chatFolder, chatInput, chatView, localPath, message, type ChatHost } from './remoteChats';
-import type { DevicePeer, DevicesState, RemoteChat, RemoteChatAction, RemoteChatStart, RemoteChatView, SyncOptions } from '../../shared/types';
+import type { AccessRequest, AgentKind, DevicePeer, DevicesState, HubSession, RemoteChat, RemoteChatAction, RemoteChatStart, RemoteChatView, SyncOptions } from '../../shared/types';
 import { CODEX_HOME } from '../codex';
 import { accept, connect, type Channel, type Hello, type Me } from './channel';
 import {
@@ -108,7 +108,31 @@ export interface DevicesHost {
   collections: Record<string, Collection>;
 }
 
+/** What a computer offers another: the agents that may use its server access and iMonitoring through it. */
+export type Serves = { access: AgentKind[]; imon: AgentKind[] };
+const NO_SERVES: Serves = { access: [], imon: [] };
+const AGENT_RE = /^(claude|codex|gemini)$/;
+const servesOf = (v: unknown): Serves => {
+  const o = (v ?? {}) as Record<string, unknown>;
+  const list = (x: unknown) => (Array.isArray(x) ? [...new Set(x.map(String).filter((a) => AGENT_RE.test(a)))] as AgentKind[] : []);
+  return { access: list(o.access), imon: list(o.imon) };
+};
+/** A chat on a computer that lets another computer's Telegram see and type into it. */
+export type ControlChat = { id: string; name: string; agent: AgentKind; status: HubSession['status']; cwd: string; atShell: boolean };
+const controlChat = (v: unknown): ControlChat | null => {
+  const o = (v ?? {}) as Record<string, unknown>;
+  if (typeof o.id !== 'string' || !UUID_RE.test(o.id)) return null;
+  const st = ['starting', 'working', 'waiting', 'idle', 'error', 'exited'].includes(String(o.status)) ? (o.status as HubSession['status']) : 'idle';
+  return { id: o.id, name: String(o.name ?? '').slice(0, 120), agent: AGENT_RE.test(String(o.agent)) ? (o.agent as AgentKind) : 'claude', status: st, cwd: String(o.cwd ?? '').slice(0, 500), atShell: o.atShell === true };
+};
+/** How long a server command through another computer may take: waiting for approval plus the command itself. */
+const SERVICE_TIMEOUT = 15 * 60_000;
+
 interface PeerRec {
+  /** This computer's server access and iMonitoring may be used by that one (its agents ask; approvals as always). */
+  allowServices?: boolean;
+  /** That computer's Telegram may see the chats here and type into them. */
+  allowControl?: boolean;
   allowChats?: boolean;
   allowAnswers?: boolean;
   id: string;
@@ -147,6 +171,17 @@ interface Live {
   open: Set<string>;
   pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>;
   lastSeen: number;
+  /** What that computer offers this one. */
+  serves: Serves;
+  /** That computer lets this one's Telegram see and type into its chats; and those chats. */
+  control: boolean;
+  controlChats: ControlChat[];
+  /** Chats there that still run and used this computer's services (their approvals end with them). */
+  served: Set<string>;
+  /** What was last told to that computer, so the same is not sent again. */
+  sentServices?: string;
+  sentPending?: string;
+  sentControl?: string;
 }
 
 interface Manifest {
@@ -208,7 +243,14 @@ function splitAddr(a: string): { host: string; port: number } | null {
   return { host: s, port: PORT };
 }
 
+/** Asking Windows for its network adapters can take long, and the window asks often: kept for a few seconds. */
+let ipCache: { at: number; list: { address: string; broadcast: string }[] } | undefined;
 function localIPv4(): { address: string; broadcast: string }[] {
+  if (ipCache && Date.now() - ipCache.at < 15_000) return ipCache.list;
+  ipCache = { at: Date.now(), list: readIPv4() };
+  return ipCache.list;
+}
+function readIPv4(): { address: string; broadcast: string }[] {
   const out: { address: string; broadcast: string }[] = [];
   for (const list of Object.values(os.networkInterfaces())) {
     for (const i of list ?? []) {
@@ -386,6 +428,10 @@ export class DeviceManager extends EventEmitter {
           platform: p.platform,
           allowChats: p.allowChats === true,
           allowAnswers: p.allowChats === true && p.allowAnswers === true,
+          allowServices: p.allowServices === true,
+          allowControl: p.allowControl === true,
+          servesHere: { access: !!l && !l.ch.isClosed && l.serves.access.length > 0, imon: !!l && !l.ch.isClosed && l.serves.imon.length > 0 },
+          controlHere: !!l && !l.ch.isClosed && l.control,
           online: !!l && !l.ch.isClosed,
           address: l?.ch.address ?? p.lastAddr,
           addresses: p.addresses,
@@ -448,6 +494,30 @@ export class DeviceManager extends EventEmitter {
       throw e;
     }
     if (!p.allowChats) this.clearRuns(peerId);
+    this.changed();
+    return this.getState();
+  }
+
+  /** Lets that computer's agents use the server access and iMonitoring of this one. */
+  allowServices(peerId: string, allow: boolean) {
+    const p = this.peer(peerId);
+    if (!p) throw new Error('This computer is not paired any more.');
+    p.allowServices = allow === true;
+    this.save(true);
+    if (!p.allowServices) this.emit('services-off', peerId);
+    this.sendServices();
+    this.changed();
+    return this.getState();
+  }
+
+  /** Lets that computer's Telegram see the chats here and type into them. */
+  allowControl(peerId: string, allow: boolean) {
+    const p = this.peer(peerId);
+    if (!p) throw new Error('This computer is not paired any more.');
+    p.allowControl = allow === true;
+    this.save(true);
+    this.sendServices();
+    this.pushControl(true);
     this.changed();
     return this.getState();
   }
@@ -538,7 +608,11 @@ export class DeviceManager extends EventEmitter {
     const start = chatInput({ ...input });
     if (!localPath(start.cwd) || !isDir(start.cwd)) throw new Error('Choose an existing project folder on this computer.');
     const origin = gitRemoteOf(start.cwd);
-    const { id } = await this.chatRequest<{ id: string }>(peerId, 'chat-start', { ...start, delegated, origin: /[?#@]/.test(origin) ? '' : origin });
+    // The folder linked here to one on that computer (Settings → Devices): that one is where it runs there.
+    const links = this.data.mappings[peerId] ?? {};
+    const link = Object.entries(links).filter(([, local]) => under(start.cwd, local)).sort((a, b) => b[1].length - a[1].length)[0];
+    const there = link ? rebase(start.cwd, link[1], link[0]) : '';
+    const { id } = await this.chatRequest<{ id: string }>(peerId, 'chat-start', { ...start, delegated, origin: /[?#@]/.test(origin) ? '' : origin, ...(there ? { there } : {}) });
     if (typeof id !== 'string' || !UUID_RE.test(id)) throw new Error('Invalid chat id.');
     void this.syncWith(peerId).catch(() => {});
     return id;
@@ -911,7 +985,7 @@ export class DeviceManager extends EventEmitter {
       old.ch.removeAllListeners('close');
       old.ch.close();
     }
-    const l: Live = { ch, chats: new Map(), open: new Set(), pending: new Map(), lastSeen: Date.now() };
+    const l: Live = { ch, chats: new Map(), open: new Set(), pending: new Map(), lastSeen: Date.now(), serves: NO_SERVES, control: false, controlChats: [], served: new Set() };
     this.live.set(p.id, l);
     p.name = ch.peer.name || p.name;
     p.platform = ch.peer.platform || p.platform;
@@ -929,10 +1003,14 @@ export class DeviceManager extends EventEmitter {
       }
       l.pending.clear();
       if (l.chats.size) this.emit('remote-chats');
+      if (l.serves.access.length || l.served.size) this.emit('services', p.id);
+      if (l.control) this.emit('control');
       this.changed();
       this.emit('presence');
     });
     ch.send({ t: 'presence', name: this.name, open: this.host.openConversations() });
+    this.sendServices();
+    this.pushControl(true);
     this.changed();
     if (old?.chats.size) this.emit('remote-chats');
     for (const [id, run] of this.chatRuns) {
@@ -1008,6 +1086,40 @@ export class DeviceManager extends EventEmitter {
         this.forget(peerId);
         this.emit('notice', `${this.peer(peerId)?.name ?? 'The other computer'} removed the pairing.`);
         return;
+      case 'services': {
+        l.serves = servesOf(m.serves);
+        l.control = m.control === true;
+        if (!l.control) l.controlChats = [];
+        this.emit('services', peerId);
+        this.emit('control');
+        this.changed();
+        this.pushAlive();
+        return;
+      }
+      case 'svc-pending': {
+        // Server requests from chats here, waiting on that computer: answered here too.
+        this.emit('svc-pending', peerId, l.serves.access.length && Array.isArray(m.list) ? (m.list as AccessRequest[]).slice(0, 50) : []);
+        return;
+      }
+      case 'svc-alive': {
+        if (this.peer(peerId)?.allowServices !== true) return;
+        l.served = new Set((Array.isArray(m.ids) ? (m.ids as unknown[]) : []).map(String).filter((x) => UUID_RE.test(x) || /^[\w-]{1,80}$/.test(x)).slice(0, 500));
+        this.emit('services', peerId);
+        return;
+      }
+      case 'control-chats': {
+        if (!l.control) return;
+        l.controlChats = (Array.isArray(m.list) ? (m.list as unknown[]) : []).map(controlChat).filter((x): x is ControlChat => !!x).slice(0, 100);
+        this.emit('control');
+        return;
+      }
+      case 'control-event': {
+        if (!l.control) return;
+        const c = controlChat(m.chat);
+        const kind = String(m.kind);
+        if (c && ['waiting', 'done', 'error'].includes(kind)) this.emit('control-event', peerId, c, kind, String(m.title ?? '').slice(0, 300), String(m.body ?? '').slice(0, 8000));
+        return;
+      }
       case 'res': {
         const r = l.pending.get(Number(m.rid));
         if (!r) return;
@@ -1034,6 +1146,36 @@ export class DeviceManager extends EventEmitter {
   private async handle(peerId: string, op: string, a: Record<string, unknown>): Promise<unknown> {
     const o = this.data.options;
     switch (op) {
+      case 'svc':
+      case 'svc-decide': {
+        const p = this.peer(peerId);
+        if (!p || p.allowServices !== true || !this.serve)
+          throw new Error(`${this.name} does not let ${p?.name ?? 'this computer'} use its servers and monitoring. Turn it on there in Settings → Devices.`);
+        if (op === 'svc-decide') {
+          this.serve.decide(peerId, String(a.requestId ?? ''), String(a.choice ?? 'deny'));
+          return { ok: true };
+        }
+        const what = a.what === 'imon' ? 'imon' : 'access';
+        const hubId = String(a.hubId ?? '');
+        if (!/^[\w-]{1,80}$/.test(hubId)) throw new Error('Bad chat id.');
+        this.live.get(peerId)?.served.add(hubId);
+        return this.serve.call(peerId, p.name, what, a);
+      }
+      case 'control-write':
+      case 'control-say': {
+        const p = this.peer(peerId);
+        if (!p || p.allowControl !== true || !this.control) throw new Error(`${this.name} does not let ${p?.name ?? 'this computer'} type into its chats.`);
+        const id = String(a.id ?? '');
+        const chat = this.control.list().find((c) => c.id === id);
+        if (!chat) throw new Error('That chat is not running any more.');
+        if (chat.atShell) throw new Error('The agent is not in its terminal any more, so nothing was sent.');
+        const text = String(a.text ?? '').slice(0, 100_000);
+        if (op === 'control-write') {
+          this.control.write(id, text);
+          return { ok: true };
+        }
+        return { ok: await this.control.say(id, text) };
+      }
       case 'chat-start':
       case 'chat-answer':
       case 'chat-say':
@@ -1045,7 +1187,8 @@ export class DeviceManager extends EventEmitter {
         if (op === 'chat-start') {
           const input = chatInput(a);
           const origin = typeof a.origin === 'string' ? a.origin : '';
-          const cwd = chatFolder(input.cwd, origin, this.data.mappings[peerId] ?? {}, this.host.localProjects(), this.host.projectsRoot());
+          const there = typeof a.there === 'string' && a.there.length < 1000 && !/[\x00-\x1f]/.test(a.there) ? a.there : '';
+          const cwd = chatFolder(input.cwd, origin, this.data.mappings[peerId] ?? {}, this.host.localProjects(), this.host.projectsRoot(), there);
           if (!cwd) {
             const key = `${peerId}|${input.cwd}`;
             const pending = this.pendingFolders.get(key) ?? { peerId, cwd: input.cwd, count: 1, claude: 0, codex: 0 };
@@ -1066,7 +1209,7 @@ export class DeviceManager extends EventEmitter {
           const home = fs.realpathSync.native(os.homedir());
           const isHome = process.platform === 'linux' ? real === home : real.toLowerCase() === home.toLowerCase();
           if (!isHome && folderProblem(real)) throw new Error(`${cwd} is not a project folder, so ${this.name} does not start a chat from another computer there.`);
-          const id = this.host.chats.start({ ...input, cwd: real }, a.delegated === true);
+          const id = this.host.chats.start({ ...input, cwd: real }, a.delegated === true, p.name);
           const key = `${peerId}|${input.cwd}`;
           if (this.pendingFolders.get(key)?.chat) {
             this.pendingFolders.delete(key);
@@ -1438,6 +1581,136 @@ export class DeviceManager extends EventEmitter {
   /** Something here changed that the others should get now (an instance closed). */
   poke() {
     for (const l of this.live.values()) l.ch.send({ t: 'poke' });
+  }
+
+  // ---------- a main computer: servers, monitoring and Telegram for the others ----------
+
+  /** This computer's server access and iMonitoring, for computers allowed to use them. Set by the app. */
+  serve: {
+    offers(): Serves;
+    call(peerId: string, peerName: string, what: 'access' | 'imon', a: Record<string, unknown>): Promise<{ status: number; text: string }>;
+    decide(peerId: string, requestId: string, choice: string): void;
+    pending(peerId: string): AccessRequest[];
+  } | null = null;
+  /** The chats here, for a computer whose Telegram may see and type into them. Set by the app. */
+  control: { list(): ControlChat[]; write(id: string, data: string): void; say(id: string, text: string): Promise<boolean>; alive(): string[] } | null = null;
+
+  /** Tells each computer what it may use here, and whether its Telegram may see the chats here. */
+  sendServices() {
+    for (const [peerId, l] of this.live) {
+      const p = this.peer(peerId);
+      if (!p || l.ch.isClosed) continue;
+      const serves = p.allowServices === true && this.serve ? this.serve.offers() : NO_SERVES;
+      const key = JSON.stringify([serves, p.allowControl === true]);
+      if (key === l.sentServices) continue;
+      l.sentServices = key;
+      l.ch.send({ t: 'services', serves, control: p.allowControl === true });
+    }
+  }
+
+  /** Server requests of that computer's chats, waiting here: shown there too, to be answered there. */
+  sendPending() {
+    if (!this.serve) return;
+    for (const [peerId, l] of this.live) {
+      if (this.peer(peerId)?.allowServices !== true || l.ch.isClosed) continue;
+      const list = this.serve.pending(peerId);
+      const key = JSON.stringify(list.map((r) => r.id));
+      if (key === l.sentPending) continue;
+      l.sentPending = key;
+      l.ch.send({ t: 'svc-pending', list });
+    }
+  }
+
+  /** The computer whose servers or monitoring an agent here uses: one that offers them for that agent. */
+  servedBy(what: 'access' | 'imon', agent: AgentKind): { id: string; name: string } | undefined {
+    for (const [peerId, l] of this.live) {
+      if (l.ch.isClosed || !l.serves[what].includes(agent)) continue;
+      const p = this.peer(peerId);
+      if (p) return { id: p.id, name: p.name };
+    }
+    return undefined;
+  }
+
+  /** A server or monitoring request of a chat here, run on the computer that has them. */
+  async callService(peerId: string, args: Record<string, unknown>): Promise<{ status: number; text: string }> {
+    const l = this.live.get(peerId);
+    if (!l || l.ch.isClosed) return { status: 503, text: `${this.peer(peerId)?.name ?? 'The other computer'} is not reachable right now.` };
+    try {
+      const r = await this.request<{ status?: unknown; text?: unknown }>(l, 'svc', args, SERVICE_TIMEOUT);
+      return { status: Number(r?.status) || 500, text: String(r?.text ?? '') };
+    } catch (e) {
+      return { status: 502, text: (e as Error).message };
+    }
+  }
+
+  /** An answer given here to a request that waits on that computer. */
+  async decideService(peerId: string, requestId: string, choice: string): Promise<void> {
+    const l = this.live.get(peerId);
+    if (!l || l.ch.isClosed) throw new Error(`${this.peer(peerId)?.name ?? 'The other computer'} is not reachable right now.`);
+    await this.request(l, 'svc-decide', { requestId, choice });
+  }
+
+  /** The chats here that used another computer's services and still run, so their approvals there end with them. */
+  pushAlive() {
+    if (!this.control) return;
+    const ids = this.control.alive();
+    for (const l of this.live.values()) if (!l.ch.isClosed && l.serves.access.length + l.serves.imon.length) l.ch.send({ t: 'svc-alive', ids });
+  }
+
+  /** Chats of other computers whose server requests run here, still running (by their id here). */
+  servedChats(): string[] {
+    const out: string[] = [];
+    for (const [peerId, l] of this.live) if (!l.ch.isClosed && this.peer(peerId)?.allowServices === true) for (const id of l.served) out.push(`peer:${peerId}:${id}`);
+    return out;
+  }
+
+  private controlTimer?: NodeJS.Timeout;
+  /** The chats here, to the computers whose Telegram may see them. */
+  pushControl(now = false) {
+    if (!now) {
+      if (this.controlTimer) return;
+      this.controlTimer = setTimeout(() => {
+        this.controlTimer = undefined;
+        this.pushControl(true);
+      }, 700);
+      return;
+    }
+    for (const [peerId, l] of this.live) {
+      if (l.ch.isClosed) continue;
+      const list = this.peer(peerId)?.allowControl === true && this.control ? this.control.list() : [];
+      const key = JSON.stringify(list);
+      if (key === l.sentControl) continue;
+      l.sentControl = key;
+      l.ch.send({ t: 'control-chats', list });
+    }
+  }
+
+  /** A chat here needs the user, finished or stopped: told to the computers whose Telegram may see it. */
+  pushControlEvent(chat: ControlChat, kind: 'waiting' | 'done' | 'error', title: string, body: string) {
+    for (const [peerId, l] of this.live) if (!l.ch.isClosed && this.peer(peerId)?.allowControl === true) l.ch.send({ t: 'control-event', chat, kind, title, body: body.slice(0, 8000) });
+  }
+
+  /** Chats of other computers that this computer's Telegram may see. */
+  controlledChats(): { peerId: string; peerName: string; chat: ControlChat }[] {
+    const out: { peerId: string; peerName: string; chat: ControlChat }[] = [];
+    for (const [peerId, l] of this.live) {
+      if (l.ch.isClosed || !l.control) continue;
+      const name = this.peer(peerId)?.name ?? 'other computer';
+      for (const chat of l.controlChats) out.push({ peerId, peerName: name, chat });
+    }
+    return out;
+  }
+
+  /** Types into a chat on another computer (its Telegram permission is checked there). */
+  async controlType(peerId: string, id: string, text: string, say: boolean): Promise<boolean> {
+    const l = this.live.get(peerId);
+    if (!l || l.ch.isClosed || !l.control) return false;
+    try {
+      const r = await this.request<{ ok?: boolean }>(l, say ? 'control-say' : 'control-write', { id, text });
+      return r?.ok === true;
+    } catch {
+      return false;
+    }
   }
 
   /** Which conversations are open here changed. */

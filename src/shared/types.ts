@@ -146,6 +146,8 @@ export interface HubSession {
   subagents?: SubAgentInfo[];
   /** Another instance opened it with a task (asked by the user there); its answers go back to that one. */
   openedBy?: OpenedBy;
+  /** Another computer of the user started it here (Settings → Devices): that computer's name. */
+  startedFrom?: string;
   /** Cross-check: the chat whose changes this one checks (it only reads). */
   reviewerOf?: string;
   /** The role the user started it with (Settings → Agent roles): told to the agent at every start. */
@@ -331,6 +333,14 @@ export interface RemoteChat extends RemoteChatView {
 export interface DevicePeer {
   allowChats: boolean;
   allowAnswers: boolean;
+  /** Its agents may use the server access and iMonitoring of this computer (set here). */
+  allowServices: boolean;
+  /** Its Telegram may see the chats here and type into them (set here). */
+  allowControl: boolean;
+  /** It lets agents here use its server access / iMonitoring (set there). */
+  servesHere: { access: boolean; imon: boolean };
+  /** It lets this computer's Telegram see its chats (set there). */
+  controlHere: boolean;
   id: string;
   name: string;
   platform: string;
@@ -688,6 +698,8 @@ export interface CreateOptions {
   team?: TeamRef;
   /** Set by iAgentHub for an instance another one opened. */
   openedBy?: OpenedBy;
+  /** Set by iAgentHub for a chat another computer started here. */
+  startedFrom?: string;
   /** Set by iAgentHub for a Cross-check chat: the chat whose changes it checks. */
   reviewerOf?: string;
   /** A saved role (Settings → Agent roles), looked up by the app; the renderer sends only its id. */
@@ -1469,6 +1481,8 @@ export interface HubApi {
   devices(): Promise<DevicesState>;
   devicesAllowChats(peerId: string, allow: boolean): Promise<DevicesState>;
   devicesAllowAnswers(peerId: string, allow: boolean): Promise<DevicesState>;
+  devicesAllowServices(peerId: string, allow: boolean): Promise<DevicesState>;
+  devicesAllowControl(peerId: string, allow: boolean): Promise<DevicesState>;
   remoteChatAnswer(peerId: string, id: string, question: string, choice: number): Promise<void>;
   remoteChats(): Promise<RemoteChat[]>;
   onRemoteChats(cb: (chats: RemoteChat[]) => void): () => void;

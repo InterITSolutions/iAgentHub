@@ -6,8 +6,6 @@ What came out already is in the [changelog](CHANGELOG.md).
 
 ## Next
 
-- **Use your main computer's servers and monitoring from your other computers.** A chat on your Mac runs a server command through the Windows computer that has Remote Desktop Manager, and reads iMonitoring through it, with your approval on the Mac or on Telegram. Passwords and keys never leave that computer.
-- **Telegram for all your computers.** The computer that runs the bot lists and talks to the chats of all your paired computers.
 - **Workflows that start by themselves**: when a new file lands in a folder, when iMonitoring raises an alarm, or after a Git push.
 - **Shareable agent roles**: export and import roles as files, more examples (software architect, QA engineer, MSP engineer, marketing), and allowed tools and MCP servers for each role.
 - **Incident reports**: one chat per incident already collects related alarms. Next it writes a short report of the cause and the fix, ready to send to a customer.

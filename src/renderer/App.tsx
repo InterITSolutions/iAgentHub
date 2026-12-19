@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { RemoteChatModal, RemoteRow } from './RemoteChat';
+import { RemoteChatPane, RemoteRow } from './RemoteChat';
 import type { RemoteChat, AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt, SharedChat, Team } from '../shared/types';
 import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
 import { TeamBar, TeamPlanModal } from './TeamPlan';
@@ -136,6 +136,11 @@ function SessionRow({
         <span className="row-folder">
           <span className="truncate">{folderName(s.worktreePath || s.cwd)}</span>
           {branch && <span className="branch">{branch}</span>}
+          {s.startedFrom && (
+            <span className="from-device" title={`${s.startedFrom} started this chat here. It runs on this computer; its answers go back to ${s.startedFrom}.`}>
+              from {s.startedFrom}
+            </span>
+          )}
           {nest?.from && <span className="opened-from">from {nest.from}</span>}
           {!!nest?.opened && <span className="opened-count" title="Chats it opened, shown under it">{nest.opened} opened</span>}
           {index !== undefined && index < 9 && <kbd>{MOD}{index + 1}</kbd>}
@@ -974,15 +979,20 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   }, [q]);
   // "Active only": closed instances leave the list. A search still finds them, so nothing is lost.
   const activeOnly = !!prefs?.activeOnly && !q;
+  // Only the chats another computer started here.
+  const [fromOthers, setFromOthers] = useState(false);
+  const anyFromOthers = sessions.some((s) => s.managed && s.startedFrom);
+  const onlyFromOthers = fromOthers && anyFromOthers;
   const shows = useCallback(
     (s: HubSession) => {
       if (activeOnly && !s.alive) return false;
+      if (onlyFromOthers && !s.startedFrom) return false;
       if (!q) return true;
       if (said.has(s.id)) return true;
       const hay = [displayName(s), s.name, s.aiTitle, s.firstPrompt, s.lastAssistant, s.summary, s.cwd, s.worktreePath, s.gitBranch, s.group].filter(Boolean).join('\n').toLowerCase();
       return q.split(/\s+/).every((t) => hay.includes(t));
     },
-    [q, said, activeOnly],
+    [q, said, activeOnly, onlyFromOthers],
   );
   const hiddenClosed = activeOnly ? sessions.filter((s) => !s.alive).length : 0;
   const collapsedSaved = useMemo(() => new Set(prefs?.collapsedGroups ?? []), [prefs]);
@@ -1113,6 +1123,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   const select = useCallback(
     (id: string) => {
       // A terminal in a side-by-side view shows that view; any other shows alone. The views stay as they are.
+      setRemote(null);
       setSelectedId(id);
       focusTerminalSoon();
     },
@@ -1461,6 +1472,16 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
               >
                 Active
               </button>
+              {anyFromOthers && (
+                <button
+                  className={`active-only from-filter ${onlyFromOthers ? 'on' : ''}`}
+                  aria-pressed={onlyFromOthers}
+                  title={onlyFromOthers ? 'Showing only chats another computer started here. Click to show all.' : 'Show only chats another computer started here'}
+                  onClick={() => setFromOthers(!onlyFromOthers)}
+                >
+                  Remote
+                </button>
+              )}
             </div>
           )}
           <div className="groups">
@@ -1479,7 +1500,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
             )}
             <Group title="On other computers" count={seenRemote.length}>
               {seenRemote.map((c) => (
-                <RemoteRow key={c.peerId + c.id} chat={c} onOpen={() => setRemote({ peerId: c.peerId, id: c.id })} />
+                <RemoteRow key={c.peerId + c.id} chat={c} selected={remote?.peerId === c.peerId && remote.id === c.id} onOpen={() => setRemote({ peerId: c.peerId, id: c.id })} />
               ))}
             </Group>
             {seenGroups.map((g) => (
@@ -1651,6 +1672,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
         <SideResizer />
 
         <main className="main">
+          {remote && <RemoteChatPane key={remote.peerId + remote.id} chat={currentRemote} onClose={() => setRemote(null)} />}
           {selected && (
             <SessionHeader
               s={selected}
@@ -1937,7 +1959,6 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
             );
           return <DailyModal onSelect={go} onClose={close} />;
         })()}
-      {remote && <RemoteChatModal key={remote.id} chat={currentRemote} onClose={() => setRemote(null)} />}
       {modal === 'new' && (
         <NewSessionModal
           sessions={sessions}

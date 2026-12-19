@@ -7,7 +7,7 @@ import { isNetworkPath } from '../media';
 import { gitRemoteOf, isDir, isWinPath, rebase, under, UUID_RE } from './syncdata';
 
 export interface ChatHost {
-  start(input: RemoteChatStart, delegated: boolean): string;
+  start(input: RemoteChatStart, delegated: boolean, from?: string): string;
   view(id: string, questions?: boolean): RemoteChatView | undefined;
   clearQuestion(id: string): void;
   answer(id: string, question: string, choice: number, allowed: () => boolean): Promise<void>;
@@ -23,10 +23,11 @@ export function sessionChats(
 ): ChatHost {
   const find = (id: string) => sessions.list().find((s) => s.id === id && s.managed && s.alive && s.status !== 'ended');
   return {
-    start(input, delegated) {
+    start(input, delegated, from) {
       checkAgent(input.agent);
       return sessions.create({
         ...input, cols: 140, rows: 38,
+        startedFrom: from ? from.slice(0, 80) : undefined,
         // Child chats get no opener privileges. Never route reports to a peer-supplied local id.
         openedBy: delegated ? { id: 'remote', name: input.name || 'Remote chat' } : undefined,
       });
@@ -70,13 +71,23 @@ export function localPath(folder: string) {
 }
 
 /** Unlike history sync, a matching folder name alone must never choose where to run code. */
-export function chatFolder(remote: string, origin: string, mappings: Record<string, string>, projects: string[], root: string) {
+/**
+ * The folder here for a chat another computer starts in its folder `remote`. `there`: the folder here that the other
+ * computer has linked to its folder (Settings → Devices there), the same link seen from its side.
+ */
+export function chatFolder(remote: string, origin: string, mappings: Record<string, string>, projects: string[], root: string, there = '') {
   const match = Object.keys(mappings).filter((r) => under(remote, r)).sort((a, b) => b.length - a.length)[0];
   if (match) {
     const base = mappings[match];
     const cwd = rebase(remote, match, base);
-    return localPath(base) && under(cwd, base) && isDir(cwd) ? cwd : null;
+    if (localPath(base) && under(cwd, base) && isDir(cwd)) return cwd;
   }
+  // Linked on the other computer: its folder is this one here. With Git, only the same project.
+  if (there && localPath(there) && isDir(there)) {
+    const here = origin && gitRemoteOf(there);
+    if (!here || here === origin) return path.resolve(there);
+  }
+  if (match) return null;
   // The projects here: the ones iAgentHub knows and the folders in the projects folder.
   const candidates = new Set(projects);
   if (localPath(root)) {

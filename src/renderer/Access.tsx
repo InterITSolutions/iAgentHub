@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AccessChoice, AccessEntry, AccessMode, AccessRequest, AccessRoPlan, AccessSource, AccessState, AgentKind, Prefs, Schedule } from '../shared/types';
+import type { AccessChoice, AccessEntry, AccessMode, AccessRequest, AccessRoPlan, AccessSource, AccessState, AgentKind, Prefs, Schedule, DevicesState } from '../shared/types';
 import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
 import { visible } from '../shared/visible';
 import { AgentScope } from './Agents';
@@ -519,6 +519,13 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
   const [log, setLog] = useState<string[]>([]);
   const [, tick] = useState(0);
   const logRef = useRef<HTMLPreElement>(null);
+  // A paired main computer whose servers the agents here use when this one has none.
+  const [mainPc, setMainPc] = useState<string[]>([]);
+  useEffect(() => {
+    const pick = (d: DevicesState) => setMainPc(d.peers.filter((p) => p.online && p.servesHere?.access).map((p) => p.name));
+    void hub.devices().then(pick).catch(() => {});
+    return hub.onDevices(pick);
+  }, []);
 
   useEffect(() => {
     void hub
@@ -695,6 +702,11 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
 
   return (
     <div className="setup access">
+      {mainPc.length > 0 && (
+        <p className="set-desc dev-main">
+          {mainPc.join(', ')} lets the agents here use its servers. When no server is ticked here for an agent, its requests run there, with the servers ticked there; you approve them here, there or in Telegram. Passwords stay there.
+        </p>
+      )}
       <p className="set-desc">
         Claude Code, and Codex if you allow it, can run commands on servers saved in Remote Desktop Manager (or, if you choose, a Devolutions Server or Hub) without seeing their passwords. You choose which servers they may ask for. Each time an instance needs one, iAgentHub
         asks you, and you allow it for one command or for a limited time. iAgentHub takes the sign-in from Remote Desktop Manager and passes it to the connection; the agent only gets the output.

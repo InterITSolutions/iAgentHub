@@ -142,6 +142,8 @@ input, textarea { font: inherit; }
 }
 .nest:has(+ .nest)::after { content: ''; position: absolute; left: 9px; top: 20px; bottom: -2px; border-left: 1px solid rgba(255, 255, 255, 0.2); }
 .opened-from, .opened-count { font-size: 11px; color: var(--text-3); flex: none; white-space: nowrap; }
+.from-device { font-size: 10.5px; flex: none; white-space: nowrap; padding: 0 6px; border-radius: 999px; line-height: 16px; color: #9fc4ff; background: rgba(110, 160, 255, 0.13); border: 1px solid rgba(110, 160, 255, 0.35); }
+.active-only.from-filter.on { background: rgba(110, 160, 255, 0.14); border-color: rgba(110, 160, 255, 0.45); color: #a9c8ff; }
 .opened-count { padding: 0 6px; border-radius: 4px; line-height: 17px; background: rgba(143, 162, 255, 0.12); color: #b9c3ff; }
 .row-status { font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
 

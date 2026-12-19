@@ -40,6 +40,8 @@ export interface TelegramHandlers {
   /** Types the text in and sends it, the way messages lined up in iAgentHub are sent; false when it was not taken. */
   say(id: string, text: string): Promise<boolean>;
   name(s: HubSession): string;
+  /** The other computer a chat runs on, when it is not this one (a computer that lets this Telegram see its chats). */
+  where?(s: HubSession): string | undefined;
   /** Answers a server request that still waits; false when it does not any more. */
   decide(requestId: string, choice: AccessChoice): boolean;
   /** Whether a server request still waits. */
@@ -668,6 +670,9 @@ export class TelegramManager extends EventEmitter {
     const alive = this.h.list().filter((s) => s.managed && s.alive);
     this.listed = alive.map((s) => s.id);
     if (!alive.length) return this.send('No instance is running.');
-    await this.send(alive.map((s, i) => `${i + 1}. ${this.h.name(s)} (${AGENT_LABEL[asAgent(s.agent)]}) · ${statusWord(s)}`).join('\n') + '\n\n"chat 2 your text" (or "chat <its name> your text", also spoken) types into one of them; "chat 2" alone sends your next messages there. A plain message goes to the one you last wrote to.');
+    await this.send(alive.map((s, i) => {
+      const on = this.h.where?.(s);
+      return `${i + 1}. ${this.h.name(s)} (${AGENT_LABEL[asAgent(s.agent)]}) · ${statusWord(s)}${on ? ` · on ${on}` : ''}`;
+    }).join('\n') + '\n\n"chat 2 your text" (or "chat <its name> your text", also spoken) types into one of them; "chat 2" alone sends your next messages there. A plain message goes to the one you last wrote to.');
   }
 }
