@@ -973,6 +973,11 @@ export class AccessManager extends EventEmitter {
     return this.pending.filter((p) => p.hubId.startsWith(prefix)).map(({ waiters: _w, match: _m, ...r }) => r);
   }
 
+  /** Waiting requests of the chats `hub` picks. */
+  pendingWhere(hub: (hubId: string) => boolean): AccessRequest[] {
+    return this.pending.filter((p) => !this.mirrors.has(p.id) && hub(p.hubId)).map(({ waiters: _w, match: _m, ...r }) => r);
+  }
+
   /** The chat a waiting request is from. */
   requestHub(id: string): string | undefined {
     return this.pending.find((p) => p.id === id)?.hubId;

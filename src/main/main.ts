@@ -1794,9 +1794,14 @@ function keepApprovals() {
 function wireMainComputer() {
   devices.serve = {
     offers: () => ({ access: AGENT_KINDS.filter((a) => access.usable(a)), imon: imon ? AGENT_KINDS.filter((a) => imon!.usable(a)) : [] }),
-    pending: (peerId) => access.pendingFor(`peer:${peerId}:`),
+    // Also the requests of chats that computer started here: you are there.
+    pending: (peerId) => {
+      const started = new Set(devices.startedChats(peerId));
+      return [...access.pendingFor(`peer:${peerId}:`), ...access.pendingWhere((h) => started.has(h))];
+    },
     decide: (peerId, requestId, choice) => {
-      if (!access.requestHub(requestId)?.startsWith(`peer:${peerId}:`)) throw new Error('That request is not waiting any more.');
+      const hub = access.requestHub(requestId);
+      if (!hub || !(hub.startsWith(`peer:${peerId}:`) || devices.startedChats(peerId).includes(hub))) throw new Error('That request is not waiting any more.');
       if (!['once', '30m', '2h', '8h', 'deny'].includes(choice)) throw new Error('Unknown answer.');
       access.decide(requestId, choice as AccessChoice);
     },
@@ -1820,6 +1825,17 @@ function wireMainComputer() {
       return { status: 400, text: 'A maintenance time is asked from a chat on the computer that has the servers.' };
     },
   };
+  // A chat started from here on another computer asks here: you are here.
+  devices.askHook = async (from, chatName, q) => {
+    focusWindow();
+    const cancel = q.buttons.length - 1;
+    return askHere({
+      type: 'question', title: q.title, message: q.message,
+      detail: `${q.detail}\n\nThis chat runs on ${from}; you started it from here ("${chatName}").`,
+      buttons: q.buttons, defaultId: cancel, cancelId: cancel, noLink: true,
+      ...(q.checkboxLabel ? { checkboxLabel: q.checkboxLabel } : {}),
+    }, () => true, 30 * 60_000);
+  };
   devices.control = {
     list: () => manager.list().filter((s) => s.managed && s.alive).map(controlChatOf),
     alive: () => manager.list().filter((s) => s.managed && s.alive).map((s) => s.id),
@@ -1830,7 +1846,14 @@ function wireMainComputer() {
   devices.on('svc-pending', (peerId: string, list: AccessRequest[]) => {
     const name = devices.getState().peers.find((p) => p.id === peerId)?.name ?? 'the other computer';
     const mine: AccessRequest[] = [];
+    const there = devices.remoteChats().filter((c) => c.peerId === peerId);
     for (const r of list) {
+      // A chat started from here that runs there.
+      const started = there.find((c) => c.id === r.hubId);
+      if (started && typeof r.id === 'string') {
+        mine.push({ ...r, hubId: `rc:${peerId}:${started.id}`, instance: `${started.name} (on ${name})`, entryName: `${r.entryName} (on ${name})` });
+        continue;
+      }
       const local = String(r.hubId ?? '').split(':').slice(2).join(':');
       const s = manager.list().find((x) => x.id === local && x.managed && x.alive);
       if (s && typeof r.id === 'string') mine.push({ ...r, hubId: s.id, instance: displayName(s), entryName: `${r.entryName} (through ${name})` });
@@ -1841,7 +1864,8 @@ function wireMainComputer() {
   });
   devices.on('services', (peerId: string) => {
     const p = devices.getState().peers.find((x) => x.id === peerId);
-    if (!p?.online || !p.servesHere.access || !p.useServices) access.mirror(`via:${peerId}`, [], () => {});
+    // Its servers no longer used from here: only the requests of chats started from here stay.
+    if (!p?.online) access.mirror(`via:${peerId}`, [], () => {});
     keepApprovals();
   });
   devices.on('services-off', () => keepApprovals());
@@ -1999,7 +2023,7 @@ async function askMaintenance(s: HubSession, body: string, token: string): Promi
   const run = async (): Promise<boolean> => {
     focusWindow();
     selectChat(s.id);
-    const r = await askHere({
+    const r = await askForChat(s.id, {
       type: 'question',
       title: 'Approve a time for changes?',
       message: `"${displayName(s)}" asks for a time to change servers`,
@@ -2207,6 +2231,26 @@ function waitingOnDesktop(kind: string) {
   void telegram.workflowMessage(text).catch(() => console.warn('[worker] Could not send the approval notice.'));
 }
 
+/**
+ * A question of a chat: on the computer that started it when it came from another one (you are there), else here.
+ * When that computer cannot be asked (gone, or an older version), it is asked here.
+ */
+async function askForChat(chatId: string, options: Electron.MessageBoxOptions, current: () => boolean, timeout?: number) {
+  if (devices?.startedBy(chatId)) {
+    try {
+      const r = await devices.askStarter(chatId, {
+        title: options.title ?? '', message: options.message, detail: options.detail ?? '',
+        buttons: options.buttons ?? ['OK', 'No'], checkboxLabel: options.checkboxLabel,
+      });
+      return current() && r.response >= 0 ? r : { response: options.cancelId ?? 1, checkboxChecked: false };
+    } catch (e) {
+      console.error('[devices] could not ask on the computer that started the chat', e);
+      if (!current()) return { response: options.cancelId ?? 1, checkboxChecked: false };
+    }
+  }
+  return askHere(options, current, timeout);
+}
+
 async function askHere(options: Electron.MessageBoxOptions, current: () => boolean, timeout?: number) {
   if (worker) return askDesktop(options, current, () => runtime.attached() ? runtime.desktop : undefined,
     () => waitingOnDesktop('A request'), timeout);
@@ -2299,7 +2343,7 @@ async function handleSchedules(c: AccessCall & { method: string }): Promise<{ st
     if (test) return test === 'yes';
     focusWindow();
     selectChat(me.id);
-    const res = await askHere({
+    const res = await askForChat(me.id, {
       type: 'question',
       title: 'Plan a task?',
       message: `"${displayName(me)}" asks to plan a task: ${p.name}`,
@@ -2353,7 +2397,7 @@ function askOpenChat(a: Ask, openerId: string): Promise<'yes' | 'always' | 'no'>
     focusWindow();
     selectChat(openerId);
     const task = !a.device && a.task.length > 900 ? `${a.task.slice(0, 900)}…` : a.task;
-    const r = await askHere({
+    const r = await askForChat(openerId, {
       type: 'question',
       title: 'Open a new chat?',
       message: `"${a.opener}" wants to open a new chat${a.device ? ` on ${a.device}` : ''}`,

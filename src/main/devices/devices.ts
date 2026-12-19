@@ -118,6 +118,14 @@ const servesOf = (v: unknown): Serves => {
   return { access: list(o.access), imon: list(o.imon) };
 };
 /** A chat on a computer that lets another computer's Telegram see and type into it. */
+/** A question for the computer that started a chat. */
+export interface AskThere {
+  title: string;
+  message: string;
+  detail: string;
+  buttons: string[];
+  checkboxLabel?: string;
+}
 export type ControlChat = { id: string; name: string; agent: AgentKind; status: HubSession['status']; cwd: string; atShell: boolean };
 const controlChat = (v: unknown): ControlChat | null => {
   const o = (v ?? {}) as Record<string, unknown>;
@@ -273,6 +281,8 @@ export class DeviceManager extends EventEmitter {
   private live = new Map<string, Live>();
   // Bound to the peer and this run only. Never restored from sync.
   private chatRuns = new Map<string, { peerId: string; completed: number; last?: string }>();
+  /** Chats here whose question waits on the computer that started them. */
+  private askedThere = new Set<string>();
   private chatTimer?: NodeJS.Timeout;
   private dialing = new Set<string>();
   private syncing = new Map<string, Promise<void>>();
@@ -590,7 +600,7 @@ export class DeviceManager extends EventEmitter {
     if (!view) return this.endChat(id);
     const l = this.live.get(run.peerId);
     if (!l || l.ch.isClosed) return;
-    if (view.hostApproval) view.reason = 'Waits for approval on ' + this.name;
+    if (view.hostApproval) view.reason = this.askedThere.has(id) ? 'Asks you to approve' : 'Waits for approval on ' + this.name;
     view.completed = run.completed;
     const state = JSON.stringify(view);
     if (state === run.last) return;
@@ -1114,7 +1124,9 @@ export class DeviceManager extends EventEmitter {
       case 'svc-pending': {
         // Server requests from chats here, waiting on that computer: answered here too.
         const use = this.peer(peerId)?.useServices === true;
-        this.emit('svc-pending', peerId, use && l.serves.access.length && Array.isArray(m.list) ? (m.list as AccessRequest[]).slice(0, 50) : []);
+        // Also those of chats started from here there, without using its servers here.
+        const list = Array.isArray(m.list) ? (m.list as AccessRequest[]).slice(0, 50) : [];
+        this.emit('svc-pending', peerId, list.filter((r) => typeof r?.hubId === 'string' && (l.chats.has(r.hubId) || (use && l.serves.access.length > 0 && r.hubId.startsWith('peer:')))));
         return;
       }
       case 'svc-alive': {
@@ -1176,6 +1188,18 @@ export class DeviceManager extends EventEmitter {
         if (!/^[\w-]{1,80}$/.test(hubId)) throw new Error('Bad chat id.');
         this.live.get(peerId)?.served.add(hubId);
         return this.serve.call(peerId, p.name, what, a);
+      }
+      case 'chat-ask': {
+        // Only for a chat this computer started there and still sees.
+        const chat = this.live.get(peerId)?.chats.get(String(a.chat ?? ''));
+        if (!chat || !this.askHook) throw new Error('That chat was not started from ' + this.name + '.');
+        const clip = (v: unknown, n: number) => String(v ?? '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').slice(0, n);
+        const buttons = Array.isArray(a.buttons) ? (a.buttons as unknown[]).slice(0, 3).map((b) => clip(b, 40)).filter(Boolean) : [];
+        if (buttons.length < 2) throw new Error('Bad question.');
+        return this.askHook(this.peer(peerId)?.name ?? 'the other computer', chat.name, {
+          title: clip(a.title, 80), message: clip(a.message, 600), detail: clip(a.detail, 4000), buttons,
+          checkboxLabel: a.checkboxLabel ? clip(a.checkboxLabel, 120) : undefined,
+        });
       }
       case 'control-write':
       case 'control-say': {
@@ -1600,6 +1624,41 @@ export class DeviceManager extends EventEmitter {
   }
 
   // ---------- a main computer: servers, monitoring and Telegram for the others ----------
+
+  // ---------- approvals of a chat started from another computer: asked there ----------
+
+  /** The computer that started this chat here, while it is connected and may still use it. */
+  startedBy(chatId: string): { id: string; name: string } | undefined {
+    const run = this.chatRuns.get(chatId);
+    const l = run && this.live.get(run.peerId);
+    const p = run && this.peer(run.peerId);
+    return l && !l.ch.isClosed && p?.allowChats === true ? { id: p.id, name: p.name } : undefined;
+  }
+
+  /** The chats here that computer started and still runs. */
+  startedChats(peerId: string): string[] {
+    return [...this.chatRuns].filter(([, r]) => r.peerId === peerId).map(([id]) => id);
+  }
+
+  /** Asks on the computer that started the chat: you are there, not here. Throws when it cannot be asked there. */
+  async askStarter(chatId: string, q: AskThere, timeout = 30 * 60_000): Promise<{ response: number; checkboxChecked: boolean }> {
+    const by = this.startedBy(chatId);
+    const l = by && this.live.get(by.id);
+    if (!by || !l) throw new Error('Not started from another computer.');
+    this.askedThere.add(chatId);
+    this.pushChat(chatId);
+    try {
+      const r = await this.request<{ response?: unknown; checkboxChecked?: unknown }>(l, 'chat-ask', { chat: chatId, ...q }, timeout);
+      const response = Number(r?.response);
+      return { response: Number.isInteger(response) ? response : -1, checkboxChecked: r?.checkboxChecked === true };
+    } finally {
+      this.askedThere.delete(chatId);
+      this.pushChat(chatId);
+    }
+  }
+
+  /** Shows a question of a chat this computer started on another one. Set by the app. */
+  askHook: ((from: string, chatName: string, q: AskThere) => Promise<{ response: number; checkboxChecked: boolean }>) | null = null;
 
   /** This computer's server access and iMonitoring, for computers allowed to use them. Set by the app. */
   serve: {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.63 (20 Dec 2026)
+
+- A chat you started from another computer asks you there: opening another chat, planning a task and a time for server changes show on the computer you started it from, and its server access requests too when that computer may use the servers here. If that computer is not reachable, it asks here as before
+- Telegram voice messages: "Čet jedan, …" or "chat two …" is written as Chat 1 or Chat 2 in what was heard
+
 ## 1.6.62 (20 Dec 2026)
 
 - Switching computers: when chats are open on another computer, the list shows how many, with Take over all. They close there, their latest state comes here once (conversations, synced files and Git), and they start here where they stopped, in their groups, teams and under the chat that opened them, the one that opened others first. The bar shows how far it is

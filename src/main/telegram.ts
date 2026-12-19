@@ -99,12 +99,26 @@ const NUMBER_WORDS: Record<string, number> = {
 };
 
 /**
+ * What speech wrote for "chat 1" in another language ("Čet jedan, …", "čat dva …"): written as "Chat 1, …", so it
+ * reads the way it was meant. Other text stays as it is.
+ */
+export function tidyHeard(text: string): string {
+  const flat = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const m = /^(\s*)(?:chat|chatu|chet|cet|cetu|cat|catu|chatt)\b[\s,:.-]*(\d{1,2}|[a-z]+)\b/i.exec(flat);
+  if (!m) return text;
+  const word = m[2].toLowerCase();
+  const n = /^\d+$/.test(word) ? Number(word) : NUMBER_WORDS[word];
+  if (!n) return text.slice(0, m[1].length) + 'Chat ' + text.slice(m[1].length).replace(/^\S+\s*/, '');
+  return text.slice(0, m[1].length) + 'Chat ' + n + text.slice(m[0].length);
+}
+
+/**
  * "chat 2 text", "chat two, text", "čet dva text" or "chat <its name> text": the chat a message is for, said the way
  * one speaks it in a voice message. The number is the one from the list; a name is matched from its start, the
  * longest name wins. Null when the message does not start that way; missing when it does but nothing matches.
  */
 export function pickChat(text: string, chats: { id: string; name: string }[], numbered: string[]): { id: string; body: string; missing?: false } | { missing: true } | null {
-  const m = /^\s*(?:chat|chatu|chet|cet|cetu|instance|instanca|instanci|instanz)\b[\s,:.-]*/i.exec(text.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+  const m = /^\s*(?:chat|chatu|chet|cet|cetu|cat|catu|chatt|instance|instanca|instanci|instanz)\b[\s,:.-]*/i.exec(text.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
   if (!m) return null;
   // The same position in the original text (removing accents does not change the length of plain letters).
   const rest = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(m[0].length);
@@ -567,7 +581,7 @@ export class TelegramManager extends EventEmitter {
       let note = '';
       try {
         const t = await this.hear(token, voice);
-        heard = t.text;
+        heard = tidyHeard(t.text);
         if (t.fellBack) note = `\n\n(Through ${t.via === 'openai' ? 'OpenAI' : 'your speech server'}: ${t.fellBack})`;
       } catch (e) {
         return this.send(`The voice message could not be turned into text: ${(e as Error).message}`);

@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.63',
+    date: '20 Dec 2026',
+    items: [
+      "A chat you started from another computer asks you there: opening another chat, planning a task and a time for server changes show on the computer you started it from, and its server access requests too when that computer may use the servers here. If that computer is not reachable, it asks here as before",
+      "Telegram voice messages: \"Čet jedan, …\" or \"chat two …\" is written as Chat 1 or Chat 2 in what was heard",
+    ],
+  },
+  {
     version: '1.6.62',
     date: '20 Dec 2026',
     items: [
