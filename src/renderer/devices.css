@@ -25,3 +25,8 @@
 .notes-add textarea, textarea.notes-edit { width: 100%; resize: vertical; font: inherit; font-size: 12.5px; line-height: 1.5; padding: 8px 10px; color: var(--text); background: var(--ink-0); border: 1px solid var(--line); border-radius: var(--radius-s); outline: none; }
 .notes-add textarea:focus, textarea.notes-edit:focus { border-color: var(--focus); }
 .notes-add > .btn, .notes-add > div { align-self: flex-start; }
+
+/* Shown under "Let … start chats on this computer" while this computer would not stay ready for it. */
+.dev-ready { display: flex; gap: 12px; align-items: center; margin: 6px 0 2px; padding: 10px 12px; border-radius: var(--radius-m); border: 1px solid rgba(244, 183, 64, 0.35); background: rgba(244, 183, 64, 0.07); }
+.dev-ready > div { flex: 1; min-width: 0; }
+.dev-ready strong { color: var(--waiting); }

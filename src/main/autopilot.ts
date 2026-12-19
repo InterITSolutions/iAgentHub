@@ -125,7 +125,7 @@ export class Autopilot {
     this.m.patch(s.id, { limit: { at: now, until } });
     // Another agent goes on with the work right away, if the user wants that.
     const choice = this.o.handover?.() ?? 'off';
-    if (choice === 'off' || s.team || s.reviewerOf) return;
+    if (choice === 'off' || s.team || s.reviewerOf || s.role?.readOnly) return;
     const key = `${s.id}:${s.limit?.at ?? now}`;
     if (this.handed.has(key)) return;
     const to = this.pickAgent(s, choice);
@@ -168,6 +168,7 @@ export class Autopilot {
     if (agent === asAgent(s.agent)) throw new Error(`This is already a ${AGENT_LABEL[agent]} chat.`);
     if (this.o.agentReady && !this.o.agentReady(agent)) throw new Error(`${AGENT_LABEL[agent]} is not installed on this computer (Settings → Programs).`);
     if (s.team || s.reviewerOf) throw new Error('A team member or a Cross-check is not handed over; its manager or the chat it checks decides.');
+    if (s.role?.readOnly) throw new Error('A chat whose role only reads is not handed over: the new chat would not be held to reading.');
     const base = this.o.name(s).replace(/ \((Claude|Codex|Gemini)\)$/, '');
     const newId = this.m.create({
       agent,

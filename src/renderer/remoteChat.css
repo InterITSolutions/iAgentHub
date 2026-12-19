@@ -1,4 +1,5 @@
 .remote-chat { overflow-wrap: anywhere; }
+.remote-choices .btn { height: auto; white-space: normal; text-align: left; justify-content: flex-start; }
 .remote-answer {
   padding: 12px;
   max-height: 36vh;

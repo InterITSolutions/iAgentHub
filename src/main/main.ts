@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sessionChats } from './devices/remoteChats';
-import type { RemoteChatAction, RemoteChatStart, AccessState, CreateOptions, DataChunk, HooksState, HubSession, Prefs, ResumeOptions, SoundKind } from '../shared/types';
+import { WorkflowStore } from './workflowStore';
+import { WorkflowRunner } from './workflowRunner';
+import type { Workflow, RemoteChatAction, RemoteChatStart, AccessState, CreateOptions, DataChunk, HooksState, HubSession, Prefs, ResumeOptions, SoundKind } from '../shared/types';
 import { git, gitCommit, gitDiff, gitInit, gitPush, gitState } from './git';
 import { localDay } from '../shared/activityDate';
 import type { AccessChoice, AccessMode, AccessRequest, FileContent, GoogleKey, MailSignature, SavedWindow, TermSize, WindowInfo, WindowKind } from '../shared/types';
@@ -39,6 +41,7 @@ import { buildDaily, dailyText } from './daily';
 import { GroupStore } from './groups';
 import { registerStats } from './stats';
 import { PromptStore } from './prompts';
+import { RoleStore, cleanRole } from './roles';
 import { TelegramManager } from './telegram';
 import { Dictation } from './dictation';
 import { SPEECH_SERVICE_EMAIL } from '../shared/speechService';
@@ -53,7 +56,7 @@ import { managerPrompt, TeamManager } from './teams';
 import { OpenChats, fromChatPrompt, openChatsPrompt, type Ask } from './openchats';
 import { ChatManager, conversationFile, recentTurns, turnsText } from './chats';
 import { AGENT_LABEL, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
-import type { AccessMaintSnapshot, AgentKind, IMonitoringWatch, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
+import type { AccessMaintSnapshot, AgentKind, AgentRole, IMonitoringWatch, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
 import { defaultDataDir, defaultProjectsRoot } from './paths';
 import { PrefsStore } from './prefs';
@@ -81,12 +84,15 @@ let autopilot: Autopilot;
 let groups: GroupStore;
 let undo: UndoStore;
 let prompts: PromptStore;
+let roles: RoleStore;
 let telegram: TelegramManager;
 let dictation: Dictation;
 let imon: IMonitoringManager | undefined;
 let updates: UpdateChecker;
 let codexUpdates: CodexUpdater;
 let schedules: ScheduleManager;
+let workflows: WorkflowStore;
+let runner: WorkflowRunner;
 let notes: ProjectNotes;
 /** Instances started by a scheduled task: instance id → the task. */
 const scheduleRuns = new Map<string, { id: string; name: string }>();
@@ -128,6 +134,11 @@ const dialogWaiting = new Map<string, string>();
 
 function approvalReason(id: string) {
   return accessWaiting.has(id) ? 'Server access needs approval.' : dialogWaiting.get(id);
+}
+
+function remoteApproval(id: string) {
+  return approvalReason(id) || (crossChecks?.list().some((c) => (c.author === id || c.reviewer === id) &&
+    (c.status === 'checking' || c.status === 'failed')) ? 'Cross-check' : undefined);
 }
 
 async function withApproval<T>(id: string, reason: string, ask: () => Promise<T>) {
@@ -630,11 +641,48 @@ function syncCollections(hubDir: string): Record<string, Collection> {
         return done;
       },
     },
+    roles: {
+      group: 'settings',
+      read: () => {
+        const items: Record<string, unknown> = {};
+        const times: Record<string, number> = {};
+        const t = mtimeOf(path.join(hubDir, 'roles.json'));
+        for (const r of roles.all()) {
+          const { id, ...rest } = r;
+          items[id] = rest;
+          if (t) times[id] = t;
+        }
+        return { items, times };
+      },
+      apply: (set, del) => {
+        const done: string[] = [];
+        let list = roles.all();
+        for (const [id, v] of Object.entries(set)) {
+          const r = cleanRole(v as Partial<AgentRole>, id);
+          if (!r) continue;
+          done.push(id);
+          const i = list.findIndex((x) => x.id === id);
+          if (i >= 0) list[i] = r;
+          // The examples every install starts with are kept once.
+          else if (!list.some((x) => x.name === r.name && x.instructions === r.instructions)) list.push(r);
+        }
+        if (del.length) list = list.filter((x) => !del.includes(x.id));
+        done.push(...del);
+        if (done.length) send('hub:rolesChanged', roles.set(list));
+        return done;
+      },
+    },
     projectNotes: {
       group: 'conversations',
       read: () => notes.syncItems(),
       hashOf: (n) => ProjectNotes.syncHash(n),
       apply: (set, del, ctx) => notes.applySynced(set, del, (c) => ctx.mapCwd(c)),
+    },
+    workflows: {
+      group: 'settings',
+      read: () => workflows.syncItems(),
+      // A deletion waits until the run can still be stopped or inspected here.
+      apply: (set, del, ctx) => workflows.applySynced(set, del.filter((id) => !runner.busy(id)), ctx),
     },
     schedules: {
       group: 'settings',
@@ -817,6 +865,7 @@ async function init() {
 
   refreshPath();
   prompts = new PromptStore(path.join(hubDir, 'prompts.json'));
+  roles = new RoleStore(path.join(hubDir, 'roles.json'));
   groups = new GroupStore(path.join(hubDir, 'groups.json'));
   dictation = new Dictation(path.join(hubDir, 'dictation.json'));
   dictation.onRun = () => send('hub:dictationStats', dictation.stats());
@@ -863,7 +912,50 @@ async function init() {
   });
   // Started again after an update, the start at sign-in points at this copy of the app.
   applyOpenAtLogin();
-  schedules = new ScheduleManager(path.join(hubDir, 'schedules.json'), runSchedule);
+  const localRuns = path.join(userData, 'workflow-runs.json');
+  workflows = new WorkflowStore(path.join(hubDir, 'workflows.json'), localRuns);
+  workflows.on('changed', (state) => send('hub:workflows', state));
+  runner = new WorkflowRunner(workflows, {
+    devices: () => devices,
+    sessions: manager,
+    quitting: () => quitting,
+    approval: approvalReason,
+    checkAgent: (agent) => {
+      if (agent === 'codex' && !codexCommand()) throw new Error('Install Codex before running this step.');
+      if (agent === 'gemini' && !geminiCommand()) throw new Error('Install Gemini before running this step.');
+    },
+    ask: (w, n, cwd, message, current) => {
+      const ask = async () => {
+        if (!win || win.isDestroyed() || !current()) return false;
+        const step = w.steps[n - 1];
+        if (step.kind !== 'agent') return false;
+        focusWindow();
+        const target = step.peerId ? devices.getState().peers.find((p) => p.id === step.peerId) : undefined;
+        const where = step.peerId ? ' on ' + (target?.name || 'unavailable computer') : '';
+        const result = await dialog.showMessageBox(win, {
+          type: 'question',
+          title: 'Run this step?',
+          message: `${w.name} · Step ${n} · ${AGENT_LABEL[step.agent]}${where}`,
+          detail: `${step.sameAs ? 'Chat from step ' + step.sameAs : 'New chat'} · ${step.model || 'Default model'}\n${cwd}\n\n${message}`,
+          buttons: ['Run step', 'Stop workflow'], defaultId: 1, cancelId: 1, noLink: true,
+        });
+        return result.response === 0;
+      };
+      const pending = askChain.then(ask, ask);
+      askChain = pending.catch(() => undefined);
+      return pending;
+    },
+    notice: workflowNotice,
+  });
+  setInterval(() => runner.tick(), 5000).unref();
+  const localTriggers = path.join(userData, 'workflow-schedules.json');
+  schedules = new ScheduleManager(path.join(hubDir, 'schedules.json'), runSchedule, {
+    file: localTriggers,
+    get: (id) => workflows.get(id),
+  });
+  schedules.on('failed', (s: Schedule, why: string) => {
+    if (s.workflowId) workflowNotice(s.name, why, false);
+  });
   notes = new ProjectNotes(path.join(hubDir, 'project-notes.json'));
   notes.on('changed', () => send('hub:projectNotes', notes.groups()));
   schedules.on('changed', (l: Schedule[]) => send('hub:schedules', l));
@@ -886,6 +978,8 @@ async function init() {
     showNotice('New scheduled task on this computer', `${s.name || s.task.slice(0, 60)}, added on ${from}. See Settings → Scheduled tasks.`);
   });
   schedules.on('started', (s: Schedule, id: string) => {
+    // A workflow run id is never a chat id or a server grant.
+    if (s.workflowId) return;
     // Which task started an instance, for a time the user approved ahead for that task (Settings → Server access).
     scheduleRuns.set(id, { id: s.id, name: s.name });
     const inst = manager.list().find((x) => x.id === id);
@@ -917,7 +1011,7 @@ async function init() {
   google = new GoogleManager(hubDir);
   // Other computers of the user: kept in the app folder, because the data folder could be shared or moved.
   devices = new DeviceManager(userData, {
-    chats: sessionChats(manager, { add: (id, q) => autopilot.add(id, q) }, approvalReason, displayName, (agent) => {
+    chats: sessionChats(manager, { add: (id, q) => autopilot.add(id, q) }, remoteApproval, displayName, (agent) => {
       if (agent === 'codex' && !codexCommand()) throw new Error('Codex is not installed on the other computer.');
       if (agent === 'gemini' && !geminiCommand()) throw new Error('Gemini is not installed on the other computer.');
     }),
@@ -936,6 +1030,7 @@ async function init() {
   schedules.device = devices.id;
   devices.on('changed', (st) => send('hub:devices', st));
   devices.on('remote-chats', () => {
+    runner.onRemoteChats();
     updateTray();
     send('hub:remoteChats', devices.remoteChats());
   });
@@ -1039,7 +1134,10 @@ async function init() {
       n.show();
     },
   });
-  crossChecks.on('changed', (c) => send('hub:crossChecks', c));
+  crossChecks.on('changed', (c) => {
+    devices.chatsChanged();
+    send('hub:crossChecks', c);
+  });
   manager.on('agentCommand', (id: string, command: string) => void crossChecks?.onCommand(id, command).catch((e) => console.error('[cross-check]', e)));
   chats = new ChatManager(path.join(hubDir, 'chats.json'), {
     sessions: manager,
@@ -1129,7 +1227,10 @@ async function init() {
           reason: /create_draft$/i.test(tool) ? 'iAgentHub: this saves a Gmail draft with your signature.' : 'iAgentHub: this sends an email with your signature. Check the recipients, subject and text first.',
           updatedInput: mail,
         };
-      const g = guardToolUse(p, [...access.protectedFiles(), ...(imon?.protectedFiles() ?? [])], ['prefs.json', 'telegram.json', 'teams.json', 'chats.json', 'conversations.json'].map((f) => path.join(storage.hubDataDir, f)));
+      const g = guardToolUse(p, [...access.protectedFiles(), ...(imon?.protectedFiles() ?? [])], [
+        ...['prefs.json', 'telegram.json', 'teams.json', 'chats.json', 'conversations.json', 'workflows.json', 'schedules.json'].map((f) => path.join(storage.hubDataDir, f)),
+        localRuns, localTriggers,
+      ]);
       if (g || !crossChecks) return g;
       // A task at a set time goes to iAgentHub, where it outlives this terminal.
       if (tool === 'CronCreate' && hubId && manager.list().some((x) => x.id === hubId && x.managed && !x.reviewerOf)) {
@@ -1207,6 +1308,7 @@ async function init() {
     pokeTimer = setTimeout(() => devices.poke(), 1500);
   });
   let dataLogged = 0;
+  manager.on('question', (id: string) => devices.chatStatus(id, false));
   manager.on('data', (c: DataChunk) => {
     if (debug && dataLogged++ < 60) console.log('[pty]', c.id.slice(0, 8), c.start, JSON.stringify(c.data.slice(0, 120)));
     send('hub:data', c);
@@ -1665,6 +1767,16 @@ async function watchMonitoring() {
     const agent = p.watch.agent;
     const who = AGENT_LABEL[asAgent(agent)];
     try {
+      // One incident: new problems go into the chat that is still looking into the earlier ones of this tenant.
+      const open = incidentChats.get(p.connectionId);
+      const chat = open && p.watch.group !== false && Date.now() - open.at < INCIDENT_MS
+        ? manager.list().find((s) => s.id === open.id && s.managed && s.alive && s.status !== 'ended' && (s.agent ?? 'claude') === asAgent(agent))
+        : undefined;
+      if (chat) {
+        autopilot.add(chat.id, { text: moreProblemsPrompt(p), from: 'iMonitoring' });
+        showNotice(`iMonitoring: ${p.lines.length} more problem${p.lines.length === 1 ? '' : 's'} in ${p.tenant}`, `They went into the open ${who} chat, which looks for a common cause.`);
+        continue;
+      }
       const id = manager.create({
         agent,
         cwd: p.watch.folder,
@@ -1673,6 +1785,7 @@ async function watchMonitoring() {
         cols: 140,
         rows: 38,
       });
+      incidentChats.set(p.connectionId, { id, at: Date.now() });
       showNotice(`iMonitoring: ${p.lines.length} new problem${p.lines.length === 1 ? '' : 's'} in ${p.tenant}`, `A ${who} chat is looking into ${p.lines.length === 1 ? 'it' : 'them'}, reading only.`);
       selectChat(id);
     } catch (e) {
@@ -1681,9 +1794,22 @@ async function watchMonitoring() {
   }
 }
 
+/** The chat looking into a tenant's problems, and when it was opened: later problems join it for this long. */
+const incidentChats = new Map<string, { id: string; at: number }>();
+const INCIDENT_MS = 12 * 3_600_000;
+
+function moreProblemsPrompt(p: IMonitoringProblems): string {
+  return (
+    `More new problems in iMonitoring (tenant "${p.tenant}"):\n${p.lines.map((l) => `- ${l}`).join('\n')}\n\n` +
+    'Look into them the same way, reading only. First check whether they belong to the same incident as the earlier ones ' +
+    '(the same site, network, switch, host, storage or time) and say so. Then update your report: one incident with all affected devices, or separate ones.'
+  );
+}
+
 function problemsPrompt(p: IMonitoringProblems): string {
   return (
     `iMonitoring (tenant "${p.tenant}") shows new problems:\n${p.lines.map((l) => `- ${l}`).join('\n')}\n\n` +
+    (p.lines.length > 1 ? 'First look for a common cause: problems at the same time on devices of the same site, network, switch, host or storage are often one incident. Group them that way. ' : '') +
     'Look into them, reading only. Read the details in iMonitoring through iAgentHub (/imon: the device, its findings, what to patch, the alarm and its history). ' +
     'Where the device is a server on your list in iAgentHub (/access/list), look at it with reading commands only (logs, versions, services, disk, memory). ' +
     'Do not change anything, and do not ask the user to approve changes now. ' +
@@ -1718,9 +1844,10 @@ let askChain: Promise<unknown> = Promise.resolve();
 
 /**
  * A scheduled task's time has come: a new chat with the task, or, for a task a chat planned to continue itself, that
- * chat goes on with the task as a message (started again when it was closed). Returns the chat's id.
+ * chat goes on with the task as a message (started again when it was closed). Returns the chat or workflow run id.
  */
 function runSchedule(s: Schedule): string {
+  if (s.workflowId) return runner.start(s.workflowId);
   const cwd = s.localCwd || s.cwd;
   if (!s.resume) return manager.create({ cwd, agent: s.agent, prompt: s.task, name: s.name, worktree: s.worktree, cols: 140, rows: 38 });
   const chat = manager.list().find((x) => x.id === s.resume && x.managed);
@@ -1869,7 +1996,15 @@ function markRead(id: string | null | undefined) {
   if (s?.unread) manager.patch(id, { unread: undefined });
 }
 
+function workflowNotice(title: string, body: string, phone: boolean) {
+  send('hub:workflowNotice', `${title} · ${body.slice(0, 240)}`);
+  if (prefs.data.notifications !== false) showNotice(title, body.slice(0, 240));
+  if (phone) void telegram.workflowMessage(`${title}\n${body}`);
+}
+
 function onStatus(s: HubSession, prev: string) {
+  devices?.chatStatus(s.id, s.status === 'idle' && prev === 'working');
+  runner?.onStatus(s, prev);
   teams?.onStatus(s, prev);
   openChats?.onStatus(s, prev);
   chats?.onStatus(s, prev);
@@ -1977,6 +2112,7 @@ function registerIpc() {
     const target = path.resolve(String(dir));
     storage.setDataDir(target);
     fs.mkdirSync(storage.hubDataDir, { recursive: true });
+    workflows.moveTo(path.join(storage.hubDataDir, 'workflows.json'));
     prefs.moveTo(path.join(storage.hubDataDir, 'prefs.json'));
     manager.setStoreFile(path.join(storage.hubDataDir, 'sessions.json'));
     writeLocation(target);
@@ -2091,6 +2227,12 @@ function registerIpc() {
   ipcMain.handle('hub:codexUpdateRun', () => codexUpdates.update(log));
   ipcMain.handle('hub:prompts', () => prompts.all());
   ipcMain.handle('hub:setPrompts', (_e, list: SavedPrompt[]) => prompts.set(Array.isArray(list) ? list : []));
+  ipcMain.handle('hub:roles', () => roles.all());
+  ipcMain.handle('hub:setRoles', (_e, list: AgentRole[]) => {
+    const next = roles.set(Array.isArray(list) ? list : []);
+    send('hub:rolesChanged', next);
+    return next;
+  });
   ipcMain.handle('hub:telegram', () => telegram.state());
   ipcMain.handle('hub:telegramSetToken', (_e, t: string) => telegram.setToken(String(t ?? '')));
   ipcMain.handle('hub:telegramSet', (_e, patch: Partial<TelegramState>) => telegram.set(patch ?? {}));
@@ -2131,6 +2273,28 @@ function registerIpc() {
   ipcMain.handle('hub:removeProjectNote', (_e, id: string) => {
     notes.remove(String(id ?? ''));
     return notes.groups();
+  });
+  ipcMain.handle('hub:workflows', () => workflows.state());
+  ipcMain.handle('hub:saveWorkflow', (_e, w: Workflow) => {
+    workflows.save(w);
+    return workflows.state();
+  });
+  ipcMain.handle('hub:deleteWorkflow', (_e, id: string) => {
+    if (runner.busy(id)) throw new Error('Stop this workflow before removing it.');
+    workflows.remove(id);
+    return workflows.state();
+  });
+  ipcMain.handle('hub:runWorkflow', (_e, id: string, revision: string, folder?: string) => {
+    runner.start(id, { revision: String(revision), folder });
+    return workflows.state();
+  });
+  ipcMain.handle('hub:stopWorkflow', (_e, runId: string) => {
+    runner.stop(runId);
+    return workflows.state();
+  });
+  ipcMain.handle('hub:resumeWorkflow', (_e, runId: string) => {
+    runner.resume(runId);
+    return workflows.state();
   });
   ipcMain.handle('hub:schedules', () => schedules.all());
   ipcMain.handle('hub:saveSchedule', (_e, s: Schedule) => schedules.saveOne(s));
@@ -2361,6 +2525,10 @@ function registerIpc() {
   ipcMain.handle('hub:list', () => sessionsForWindow());
   ipcMain.handle('hub:devices', () => devices.getState());
   ipcMain.handle('hub:devicesAllowChats', (_e, peerId: string, allow: boolean) => devices.allowChats(peerId, allow));
+  ipcMain.handle('hub:devicesAllowAnswers', (_e, peerId: string, allow: boolean) => devices.allowAnswers(peerId, allow));
+  ipcMain.handle('hub:remoteChatAnswer', (_e, peerId: string, id: string, question: string, choice: number) =>
+    devices.answerChat(peerId, id, question, choice),
+  );
   ipcMain.handle('hub:remoteChats', () => devices.remoteChats());
   ipcMain.handle('hub:remoteChatStart', (_e, peerId: string, input: RemoteChatStart) => devices.startChat(peerId, input));
   ipcMain.handle('hub:remoteChatAction', (_e, peerId: string, id: string, action: RemoteChatAction, text?: string) =>
@@ -2405,7 +2573,14 @@ function registerIpc() {
   ipcMain.handle('hub:openOn', (_e, id: string) => devices.openOn(String(id ?? '')) ?? null);
   ipcMain.handle('hub:create', (_e, o: CreateOptions) => {
     // Team instances start only from a team's plan.
-    const id = manager.create({ ...o, team: undefined });
+    const role = o.roleId ? roles.get(String(o.roleId)) : undefined;
+    if (o.roleId && !role) throw new Error('That role is not saved any more. Choose another one.');
+    const id = manager.create({
+      ...o, team: undefined, roleId: undefined,
+      role: role ? { name: role.name, text: role.instructions, readOnly: role.readOnly } : undefined,
+      // The role's model only fits the role's agent.
+      model: o.model || (role && asAgent(o.agent) === role.agent ? role.model : '') || undefined,
+    });
     prefs.set({ lastCwd: path.resolve(o.cwd) });
     return id;
   });

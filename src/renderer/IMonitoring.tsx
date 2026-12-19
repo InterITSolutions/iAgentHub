@@ -72,6 +72,13 @@ function WatchBox({ c, folder, onSave, busy }: { c: IMonitoringConnection; folde
             <input type="checkbox" checked={w.alarms} onChange={(e) => set({ alarms: e.target.checked })} />
             <span>Critical alarms too (warnings do not count)</span>
           </label>
+          <label className="check">
+            <input type="checkbox" checked={w.group !== false} onChange={(e) => set({ group: e.target.checked })} />
+            <span>
+              One chat per incident
+              <small>New problems that come while a chat still looks into earlier ones (up to 12 hours) go into that chat, so there is one chat and one report instead of a new chat at every look. Off: a new chat each time.</small>
+            </span>
+          </label>
           <label className="field">
             <span>Folder the chat works in</span>
             <input value={w.folder} onChange={(e) => set({ folder: e.target.value })} placeholder="C:\Projects\ops" spellCheck={false} />

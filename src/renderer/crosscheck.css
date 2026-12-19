@@ -14,3 +14,5 @@
 .xc-mark.checking circle:last-of-type { transform-origin: 9px 9px; animation: xc-turn 2.4s linear infinite; }
 @keyframes xc-turn { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .xc-mark.checking circle:last-of-type { animation: none; } }
+.xc-bar.role-bar { box-shadow: inset 3px 0 0 var(--accent, #7aa2f7); }
+.badge.role-ro { color: var(--waiting, #e0af68); }

@@ -141,6 +141,27 @@ export interface HubSession {
   openedBy?: OpenedBy;
   /** Cross-check: the chat whose changes this one checks (it only reads). */
   reviewerOf?: string;
+  /** The role the user started it with (Settings → Agent roles): told to the agent at every start. */
+  role?: ChatRole;
+}
+
+/** A role as a chat keeps it, so it still applies when the role is changed or removed later. */
+export interface ChatRole {
+  name: string;
+  text: string;
+  /** Only reads: edits are stopped and commands that may change something ask the user (like a Cross-check). */
+  readOnly?: boolean;
+}
+
+/** A saved role (Settings → Agent roles): the agent, model and instructions a chat starts with. */
+export interface AgentRole {
+  id: string;
+  name: string;
+  agent: AgentKind;
+  /** Empty: the agent's default. */
+  model: string;
+  instructions: string;
+  readOnly: boolean;
 }
 
 export interface OpenedBy {
@@ -270,8 +291,18 @@ export interface RemoteChatStart {
 
 export type RemoteChatAction = 'say' | 'stop' | 'close';
 
+export interface RemoteQuestion {
+  id: string;
+  text: string;
+  choices: string[];
+}
+
 /** A view of a running chat. Its id belongs to the host, never to a local terminal. */
 export interface RemoteChatView {
+  question?: RemoteQuestion;
+  hostApproval?: boolean;
+  /** Working-to-idle transitions observed by this host, even between view updates. */
+  completed?: number;
   id: string;
   agent: AgentKind;
   name: string;
@@ -290,6 +321,7 @@ export interface RemoteChat extends RemoteChatView {
 
 export interface DevicePeer {
   allowChats: boolean;
+  allowAnswers: boolean;
   id: string;
   name: string;
   platform: string;
@@ -647,6 +679,10 @@ export interface CreateOptions {
   openedBy?: OpenedBy;
   /** Set by iAgentHub for a Cross-check chat: the chat whose changes it checks. */
   reviewerOf?: string;
+  /** A saved role (Settings → Agent roles), looked up by the app; the renderer sends only its id. */
+  roleId?: string;
+  /** Set by iAgentHub from roleId. */
+  role?: ChatRole;
   cols: number;
   rows: number;
 }
@@ -950,6 +986,8 @@ export interface IMonitoringWatch {
   folder: string;
   /** How often iAgentHub looks, in minutes. */
   every: number;
+  /** New problems go into the chat that is still looking into earlier ones (one incident), for up to 12 hours. Missing: on. */
+  group?: boolean;
 }
 
 export interface IMonitoringConnection {
@@ -1047,16 +1085,68 @@ export interface ProjectNotesGroup {
   notes: ProjectNote[];
 }
 
+/** Step numbers start at 1, just as shown in the editor. */
+export type WorkflowAction = 'next' | 'stop' | number;
+export type WorkflowStep =
+  | { kind: 'agent'; agent: AgentKind; model: string; sameAs?: number; peerId?: string; together?: boolean; message: string; ask: boolean }
+  | { kind: 'check'; source: number; text: string; negate: boolean; yes: WorkflowAction; no: WorkflowAction; maxJumps: number }
+  | { kind: 'notify'; message: string };
+
+export interface Workflow {
+  id: string;
+  name: string;
+  /** Empty asks for the project when starting. */
+  cwd: string;
+  steps: WorkflowStep[];
+}
+
+export interface SavedWorkflow extends Workflow {
+  revision: string;
+  /** Pending local review. Never accepted from another computer. */
+  from?: string;
+}
+
+export interface WorkflowStepRun {
+  label: string;
+  status: 'pending' | 'approval' | 'running' | 'waiting' | 'done' | 'paused' | 'stopped' | 'skipped';
+  visits: number;
+  together?: boolean;
+  peerId?: string;
+  peerName?: string;
+  chatId?: string;
+  detail?: string;
+}
+
+export interface WorkflowRun {
+  id: string;
+  workflowId: string;
+  name: string;
+  cwd: string;
+  started: number;
+  status: 'running' | 'paused' | 'stopped' | 'done';
+  current: number;
+  count: number;
+  reason?: string;
+  steps: WorkflowStepRun[];
+}
+
+export interface WorkflowState {
+  workflows: SavedWorkflow[];
+  runs: WorkflowRun[];
+}
+
 export interface Schedule {
   id: string;
+  /** A local trigger for a reviewed workflow, instead of a chat task. */
+  workflowId?: string;
   name: string;
   cwd: string;
   agent: AgentKind;
   task: string;
   worktree: boolean;
   enabled: boolean;
-  /** daily: every day; weekly: on the given days (0 = Sunday); once: on one date. Time is HH:MM, local. */
-  when: { kind: 'daily' | 'weekly' | 'once'; time: string; days?: number[]; date?: string };
+  /** daily: every day; weekly: on the given days (0 = Sunday); monthly: on the given days of the month (1–31, a missing day runs on the last day); once: on one date. Time is HH:MM, local. */
+  when: { kind: 'daily' | 'weekly' | 'monthly' | 'once'; time: string; days?: number[]; dates?: number[]; date?: string };
   lastRun?: number;
   lastResult?: string;
   nextRun?: number;
@@ -1305,6 +1395,9 @@ export interface HubApi {
   geminiLogin(): Promise<CodexState>;
   prompts(): Promise<SavedPrompt[]>;
   setPrompts(list: SavedPrompt[]): Promise<SavedPrompt[]>;
+  roles(): Promise<AgentRole[]>;
+  setRoles(list: AgentRole[]): Promise<AgentRole[]>;
+  onRoles(cb: (list: AgentRole[]) => void): () => void;
   telegram(): Promise<TelegramState>;
   telegramSetToken(token: string): Promise<TelegramState>;
   telegramSet(patch: Partial<Pick<TelegramState, 'enabled' | 'events' | 'onlyAway' | 'allowReplies' | 'approvals'>>): Promise<TelegramState>;
@@ -1323,6 +1416,14 @@ export interface HubApi {
   updates(check?: boolean): Promise<UpdateState>;
   updateInstall(): Promise<UpdateState>;
   onUpdate(cb: (u: UpdateState) => void): () => void;
+  workflows(): Promise<WorkflowState>;
+  saveWorkflow(w: Workflow): Promise<WorkflowState>;
+  deleteWorkflow(id: string): Promise<WorkflowState>;
+  runWorkflow(id: string, revision: string, folder?: string): Promise<WorkflowState>;
+  stopWorkflow(runId: string): Promise<WorkflowState>;
+  resumeWorkflow(runId: string): Promise<WorkflowState>;
+  onWorkflows(cb: (state: WorkflowState) => void): () => void;
+  onWorkflowNotice(cb: (text: string) => void): () => void;
   schedules(): Promise<Schedule[]>;
   saveSchedule(s: Schedule): Promise<Schedule[]>;
   deleteSchedule(id: string): Promise<Schedule[]>;
@@ -1332,6 +1433,8 @@ export interface HubApi {
   onSchedules(cb: (s: Schedule[]) => void): () => void;
   devices(): Promise<DevicesState>;
   devicesAllowChats(peerId: string, allow: boolean): Promise<DevicesState>;
+  devicesAllowAnswers(peerId: string, allow: boolean): Promise<DevicesState>;
+  remoteChatAnswer(peerId: string, id: string, question: string, choice: number): Promise<void>;
   remoteChats(): Promise<RemoteChat[]>;
   onRemoteChats(cb: (chats: RemoteChat[]) => void): () => void;
   remoteChatStart(peerId: string, input: RemoteChatStart): Promise<string>;

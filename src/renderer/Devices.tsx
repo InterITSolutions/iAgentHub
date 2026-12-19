@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { DevicePeer, DevicesState, SyncOptions } from '../shared/types';
+import type { DevicePeer, DevicesState, Prefs, SyncOptions } from '../shared/types';
 import { errorText, hub } from './api';
 import { ConfirmButton, Toggle } from './ui';
 import { dateLabel } from './util';
@@ -16,7 +16,7 @@ const INTERVALS: [number, string][] = [
 const GROUPS: { key: keyof Omit<SyncOptions, 'interval'>; title: string; desc: string }[] = [
   { key: 'conversations', title: 'Conversations', desc: 'Claude Code and Codex conversations, and Claude’s memory for each project. Each goes into the same project on the other computer.' },
   { key: 'instances', title: 'Instance list', desc: 'The instances with their names, so you can continue them there.' },
-  { key: 'settings', title: 'iAgentHub settings', desc: 'Alerts, font size, the default agent, saved prompts, scheduled tasks and the mail signature.' },
+  { key: 'settings', title: 'iAgentHub settings', desc: 'Alerts, font size, the default agent, saved prompts, workflows, scheduled tasks and the mail signature.' },
   { key: 'instructions', title: 'Instructions for every project', desc: 'CLAUDE.md and AGENTS.md, and the commands, agents, skills and prompts of Claude Code and Codex.' },
   {
     key: 'git',
@@ -40,7 +40,7 @@ function countdown(until: number) {
 }
 
 /** Settings → Devices: iAgentHub on the user's other computers. */
-export function DevicesPanel() {
+export function DevicesPanel({ prefs, onPrefs }: { prefs?: Prefs; onPrefs?: (p: Partial<Prefs>) => void } = {}) {
   const [st, setSt] = useState<DevicesState | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -109,7 +109,7 @@ export function DevicesPanel() {
       <h3 className="setup-h">Paired computers</h3>
       {!st.peers.length && <p className="set-desc">None yet. Pair one below.</p>}
       {st.peers.map((p) => (
-        <PeerRow key={p.id} p={p} busy={busy} act={act} />
+        <PeerRow key={p.id} p={p} busy={busy} act={act} prefs={prefs} onPrefs={onPrefs} />
       ))}
 
       <h3 className="setup-h">Add a computer</h3>
@@ -407,7 +407,7 @@ export function DevicesPanel() {
   );
 }
 
-function PeerRow({ p, busy, act }: { p: DevicePeer; busy: string | null; act: (label: string, fn: () => Promise<DevicesState | void>) => Promise<boolean> }) {
+function PeerRow({ p, busy, act, prefs, onPrefs }: { p: DevicePeer; busy: string | null; act: (label: string, fn: () => Promise<DevicesState | void>) => Promise<boolean>; prefs?: Prefs; onPrefs?: (p: Partial<Prefs>) => void }) {
   const [editing, setEditing] = useState(false);
   const [addrs, setAddrs] = useState(p.addresses.join(', '));
   const status = p.online ? `Connected${p.address ? ` (${p.address})` : ''}` : p.lastError || 'Not connected';
@@ -431,7 +431,36 @@ function PeerRow({ p, busy, act }: { p: DevicePeer; busy: string | null; act: (l
           />
           <span>Let {p.name} start chats on this computer</span>
         </div>
-        <div className="set-desc">It can read replies, send tasks, stop steps and close the chats it starts. Approvals stay here.</div>
+        <div className="set-desc">It can read replies, send tasks, stop steps and close the chats it starts. App approvals stay here.</div>
+        {p.allowChats && (
+          <>
+            <div className="folder-row">
+              <Toggle
+                checked={!!p.allowAnswers}
+                label={`Let ${p.name} answer the agent's questions in those chats`}
+                onChange={(v) => void act('allowAnswers', () => hub.devicesAllowAnswers(p.id, v))}
+              />
+              <span>…and answer the agent’s questions in those chats</span>
+            </div>
+            <div className="set-desc">This includes trusting folders and allowing agent commands. Server access, Cross-check and other iAgentHub approvals stay here.</div>
+          </>
+        )}
+        {p.allowChats && prefs && onPrefs && (!prefs.background || !prefs.openAtLogin) && (
+          <div className="dev-ready">
+            <div>
+              <strong>So that {p.name} finds this computer ready</strong>
+              <div className="set-desc">
+                Chats from {p.name} start only while iAgentHub runs here.{' '}
+                {!prefs.background && 'Keep running in the background lets you close the window without stopping it. '}
+                {!prefs.openAtLogin && 'Start when you sign in starts it again after a restart, without a window. '}
+                This computer must stay on and signed in (it can be locked).
+              </div>
+            </div>
+            <button className="btn small primary" onClick={() => onPrefs({ background: true, openAtLogin: true })}>
+              Turn {!prefs.background && !prefs.openAtLogin ? 'both' : 'it'} on
+            </button>
+          </div>
+        )}
         {p.lastSync && (
           <div className="set-desc">
             Last sync {dateLabel(p.lastSync)}: {p.lastResult}

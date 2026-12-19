@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentKind, HubSession, Schedule } from '../shared/types';
 import { HOOK_PORT } from './hooks';
-import { clampGrace, nextDue } from './schedules';
+import { clampGrace, cleanDates, nextDue } from './schedules';
 import { asAgent } from '../shared/agents';
 
 /**
@@ -27,7 +27,7 @@ export function schedulesPrompt(): string {
     'When the user asks for something at a set time (a post at 15:03, a check every morning), plan it with iAgentHub, never with your own scheduling (CronCreate, /loop or a sleep), which ends with this terminal. ' +
     `Write the request as JSON to a file, then ${c} -X POST ${u}/new ${h} --data-binary "@<file>". ` +
     'Format: {"name":"X post","when":{"kind":"once","date":"2026-12-17","time":"15:03"},"task":"what to do","resume":true}. ' +
-    '"kind" is once (with "date"), daily, or weekly with "days" (0 = Sunday, or "mon", "tue"…); "time" is HH:MM, local time of this computer. ' +
+    '"kind" is once (with "date"), daily, weekly with "days" (0 = Sunday, or "mon", "tue"…), or monthly with "dates" (days of the month 1–31; 31 runs on the last day of shorter months); "time" is HH:MM, local time of this computer. ' +
     '"resume": true continues this same chat at that time, with the task as a message, so everything said here is still known; false starts a new chat in this folder that gets only the task. ' +
     `Write the task so it stands on its own: exactly what to do, which files, and what the user already approved (at most ${MAX_TASK} characters; put longer instructions in a file and name it). ` +
     '"graceMinutes" (15 to 1440, 60 when left out) is how late it may still start when iAgentHub was not running at that time; when it is later, the user is told and can start it. ' +
@@ -48,7 +48,7 @@ export function parsePlan(me: HubSession, body: string, now = new Date()): { ok:
   }
   const w = (raw.when && typeof raw.when === 'object' ? raw.when : raw) as Record<string, unknown>;
   const kind = String(w.kind ?? 'once');
-  if (!['once', 'daily', 'weekly'].includes(kind)) return { ok: false, text: '"when.kind" is once, daily or weekly.' };
+  if (!['once', 'daily', 'weekly', 'monthly'].includes(kind)) return { ok: false, text: '"when.kind" is once, daily, weekly or monthly.' };
   const time = String(w.time ?? '').trim();
   if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(time)) return { ok: false, text: '"when.time" is HH:MM (24 hours, local time of this computer).' };
   const when: Schedule['when'] = { kind: kind as Schedule['when']['kind'], time: time.padStart(5, '0') };
@@ -71,6 +71,11 @@ export function parsePlan(me: HubSession, body: string, now = new Date()): { ok:
     ].sort();
     if (!days.length) return { ok: false, text: '"when.days" lists the days for a weekly task: 0 = Sunday … 6 = Saturday, or "mon", "tue"….' };
     when.days = days;
+  }
+  if (kind === 'monthly') {
+    const dates = cleanDates(w.dates);
+    if (!dates.length) return { ok: false, text: '"when.dates" lists the days of the month for a monthly task: 1 … 31 (31 runs on the last day of shorter months).' };
+    when.dates = dates;
   }
   const task = String(raw.task ?? '').trim();
   if (!task) return { ok: false, text: '"task" is empty: write what is to be done, so that it stands on its own.' };
@@ -100,6 +105,7 @@ const DAY_LABELS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Fri
 
 function whenText(w: Schedule['when']): string {
   if (w.kind === 'daily') return `every day at ${w.time}`;
+  if (w.kind === 'monthly') return `every month on day ${(w.dates ?? []).join(', ')} at ${w.time}`;
   if (w.kind === 'weekly') {
     const d = (w.days ?? []).join(',');
     return `${d === '1,2,3,4,5' ? 'every weekday' : d === '0,6' ? 'every weekend day' : `every ${(w.days ?? []).map((x) => DAY_LABELS[x]).join(', ')}`} at ${w.time}`;

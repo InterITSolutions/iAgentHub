@@ -1,11 +1,36 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.53',
+    date: '19 Dec 2026',
+    items: [
+      "Agent roles (Settings → Agent roles): save how an agent should work, with its agent, model and instructions, and choose it in New instance. It starts with Code reviewer, Security analyst, Proxmox admin, Windows admin and Docs writer. The agent gets the role at every start, also when the chat is continued, and the role shows above its terminal. A role marked Only reads is held to it like a Cross-check: edits, commits, pushes and deploys are stopped, commands that may change something ask you first, and Codex runs in its read-only sandbox",
+      "Scheduled tasks can run monthly, on the days of the month you pick (for example the 1st and the 15th); a day a month does not have, such as the 31st, runs on its last day. A chat can plan a monthly task too",
+      "iMonitoring, Look into new problems by itself: One chat per incident (on by default) puts problems that come while a chat still looks into earlier ones (up to 12 hours) into that chat, so you get one chat and one report instead of a new chat at every look",
+      "Workflows: Preview shows what each step will send and where a check can take the run, also right before Run. Agent steps can start together (Start together with the step above), for example two reviews at once, and the next step waits for both",
+      "Workflows: an agent step can run on a paired computer (Run on). It uses that computer's own rules and approvals, and Open chat shows it from here. When that computer is offline or does not allow chats from here, the run pauses and says why; it never runs the step here instead",
+      "Settings → Devices: under Let (computer) start chats, you can also let it answer the agent's own questions in those chats (allow a command, trust a folder), off until you turn it on. The answer buttons show in that chat on the other computer, and the question is checked again on screen before anything is pressed. Server access, maintenance times, scheduled tasks, opening another chat and Cross-check are never answered from there",
+      "Drop-down fields in the app's windows have the dark look of the other fields, and the README shows more of the app: teams and the manager's plan, New instance, Agent roles, Past conversations and Voice dictation",
+    ],
+  },
+  {
+    version: '1.6.52',
+    date: '19 Dec 2026',
+    items: [
+      "Workflows (Settings → Workflows): agent steps you set up once and run again. For example Codex writes a change, Claude reviews it, a check looks for \"Needs changes\" and sends it back to Codex to fix, and at the end a notification comes, on Telegram too. Each agent step is an ordinary chat with all its checks (instructions, project notes, Server access, Cross-check); its message can use {{previous}}, {{step N}} and {{project}}, and Ask me before this step asks you first. A run shows each step and its chat, can be stopped, and pauses with a reason when a chat needs you, stops or ends; checks can jump at most 3 times by default and a run at most 50 steps",
+      "A scheduled task can start a workflow instead of a chat, for example every night. Workflows go to your paired computers, but one that came from another computer does not run, nor on a schedule, until you ran or edited it here",
+      "A chat that another computer starts here is checked on its real folder: a short name like PROGRA~1 or a link does not get it into a folder of the system",
+      "Workflows are easier to start with: three examples to open and change (Write, review, fix · Review my changes · Run the tests), a short How a workflow works, each workflow's steps in a row in the colours of their agents, and a run that shows its progress step by step. A check says in a sentence what it does",
+      "Settings → Devices: when you let another computer start chats here, iAgentHub says if this computer would not stay ready for it, and Turn both on switches on Keep running in the background and Start when you sign in",
+      "Claude Code 2.1.35x asks \"Trust this folder?\" in new words; iAgentHub answers it again by itself when you turned that on (Settings → Claude, Codex and Gemini), also after Reopen",
+    ],
+  },
+  {
     version: '1.6.51',
     date: '19 Dec 2026',
     items: [
       "Keep running in the background (Settings → General): closing the window hides it, and chats, scheduled tasks, your other computers and Telegram go on. An icon in the tray (the menu bar on a Mac) opens it again and shows how many chats need you; Quit iAgentHub there, or Ctrl+Q, really quits. With Start when you sign in turned on too, iAgentHub starts without a window",
-      "Start a chat on your other computer: in New instance, Run on chooses a paired computer that is online, for example the one that has your servers. The chat runs there in the same project; here you see under On other computers whether it works or needs you and its last answer, queue the next message, stop its current step or close it. The other computer has to allow it first: Settings → Devices → Let <computer> start chats on this computer, off until you turn it on. It controls only the chats it started, approvals stay on the computer where the chat runs, and a chat never starts in a whole drive or a folder of the system",
+      "Start a chat on your other computer: in New instance, Run on chooses a paired computer that is online, for example the one that has your servers. The chat runs there in the same project; here you see under On other computers whether it works or needs you and its last answer, queue the next message, stop its current step or close it. The other computer has to allow it first: Settings → Devices → Let (computer) start chats on this computer, off until you turn it on. It controls only the chats it started, approvals stay on the computer where the chat runs, and a chat never starts in a whole drive or a folder of the system",
       "An agent can open a chat on your other computer too, when you ask it to (\"open a chat on the office PC that checks the servers\"); you are asked every time",
       "Project notes of a Git worktree come from its project only when Git itself says the worktree belongs to it, so a copied .git file can not reach another project's notes",
     ],

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { AgentKind, CodexUpdateState, DevicesState, Prefs, SavedPrompt, Schedule, TelegramState, UpdateState } from '../shared/types';
+import type { AgentKind, CodexUpdateState, DevicesState, Prefs, SavedPrompt, SavedWorkflow, Schedule, TelegramState, UpdateState } from '../shared/types';
 import { AgentBadge, AgentPicker, useCodexState } from './Agents';
 import { errorText, hub } from './api';
 import { ConfirmButton, Toggle } from './ui';
@@ -361,6 +361,7 @@ function whenText(s: Schedule): string {
   const w = s.when;
   if (w.kind === 'daily') return `Every day at ${w.time}`;
   if (w.kind === 'once') return `Once, ${w.date} at ${w.time}`;
+  if (w.kind === 'monthly') return `Monthly on day ${(w.dates ?? []).join(', ')} at ${w.time}`;
   const d = [...(w.days ?? [])].sort();
   const label = d.join(',') === '1,2,3,4,5' ? 'Weekdays' : d.join(',') === '0,6' ? 'Weekends' : d.map((x) => DAYS[x]).join(', ');
   return `${label} at ${w.time}`;
@@ -377,6 +378,11 @@ export function SchedulesPanel({ prefs }: { prefs: Prefs }) {
   const [error, setError] = useState('');
   const [codex] = useCodexState();
   const [devs, setDevs] = useState<DevicesState | null>(null);
+  const [flows, setFlows] = useState<SavedWorkflow[]>([]);
+  useEffect(() => {
+    void hub.workflows().then((st) => setFlows(st.workflows));
+    return hub.onWorkflows((st) => setFlows(st.workflows));
+  }, []);
 
   useEffect(() => {
     void hub.schedules().then(setList);
@@ -402,7 +408,7 @@ export function SchedulesPanel({ prefs }: { prefs: Prefs }) {
   return (
     <div className="setup">
       <p className="set-intro">
-        Start an instance with a task at a set time, for example every weekday at 08:00: “Review yesterday’s commits and list problems”. A chat can also plan one when you ask it to
+        Start a chat or a workflow at a set time, for example every weekday at 08:00: “Review yesterday’s commits and list problems”. A chat can also plan one when you ask it to
         (you approve it first); it can then go on in that same chat at that time. Tasks are kept across restarts and updates. A time missed while iAgentHub was not running still
         starts up to an hour late (or as long as the task says); later, you are told and can start it.
       </p>
@@ -413,10 +419,10 @@ export function SchedulesPanel({ prefs }: { prefs: Prefs }) {
             <div key={s.id} className={`prompt-item ${s.enabled ? '' : 'off'}`}>
               <div className="prompt-text">
                 <div className="set-title">
-                  <AgentBadge agent={s.agent} /> {s.name}
+                  {s.workflowId ? <span className="badge">Workflow</span> : <AgentBadge agent={s.agent} />} {s.name}
                 </div>
                 <div className="set-desc">
-                  {whenText(s)} · {folderName(s.cwd)}
+                  {whenText(s)} · {s.workflowId ? flows.find((w) => w.id === s.workflowId)?.name || 'Workflow missing' : folderName(s.cwd)}
                   {s.worktree ? ' · own working copy' : ''}
                   {s.sameChat ? ' · same chat each time' : ''}
                   {runsOn(s) ? ` · runs on ${runsOn(s)}` : ''}
@@ -451,6 +457,7 @@ export function SchedulesPanel({ prefs }: { prefs: Prefs }) {
           s={edit}
           codex={codex}
           computers={computers}
+          flows={flows}
           onChange={setEdit}
           onCancel={() => {
             setEdit(null);
@@ -475,6 +482,7 @@ export function ScheduleEditor({
   s,
   codex,
   computers,
+  flows,
   onChange,
   onSave,
   onCancel,
@@ -482,11 +490,14 @@ export function ScheduleEditor({
   s: Schedule;
   codex: ReturnType<typeof useCodexState>[0];
   computers: { id: string; name: string }[];
+  flows?: SavedWorkflow[];
   onChange: (s: Schedule) => void;
   onSave: () => void;
   onCancel: () => void;
 }) {
   const w = s.when;
+  const workflow = flows?.find((f) => f.id === s.workflowId);
+  const ready = s.workflowId ? !!workflow?.cwd && !workflow.from : !!s.task.trim() && !!s.cwd.trim();
   const setWhen = (patch: Partial<Schedule['when']>) => onChange({ ...s, when: { ...w, ...patch } });
   return (
     <form
@@ -496,6 +507,22 @@ export function ScheduleEditor({
         onSave();
       }}
     >
+      {flows && !s.createdBy && (flows.length > 0 || s.workflowId) && (
+        <label className="field">
+          <span>Start</span>
+          <select value={s.workflowId ?? ''} onChange={(e) => onChange({ ...s, workflowId: e.target.value || undefined })}>
+            <option value="">Chat</option>
+            {s.workflowId && !workflow && <option value={s.workflowId} disabled>Workflow missing</option>}
+            {flows.map((f) => (
+              <option key={f.id} value={f.id} disabled={!!f.from || !f.cwd}>
+                {f.name}{f.from ? ' · Run or edit here first' : !f.cwd ? ' · Choose a fixed project first' : ''}
+              </option>
+            ))}
+          </select>
+          {s.workflowId && <small className="muted">Runs on this computer in {workflow?.cwd || 'the workflow project'}. Check progress in Workflows.</small>}
+        </label>
+      )}
+      {!s.workflowId && <>
       <div className="field agent-field">
         <span>Agent</span>
         <AgentPicker value={s.agent} onChange={(a) => onChange({ ...s, agent: a })} codex={codex} />
@@ -520,6 +547,7 @@ export function ScheduleEditor({
           </button>
         </div>
       </label>
+      </>}
       <div className="field">
         <span>When</span>
         <div className="when-row">
@@ -528,10 +556,11 @@ export function ScheduleEditor({
               [
                 ['daily', 'Every day'],
                 ['weekly', 'On days'],
+                ['monthly', 'Monthly'],
                 ['once', 'Once'],
               ] as const
             ).map(([v, l]) => (
-              <button type="button" key={v} className={w.kind === v ? 'on' : ''} onClick={() => setWhen({ kind: v })}>
+              <button type="button" key={v} className={w.kind === v ? 'on' : ''} onClick={() => setWhen(v === 'monthly' && !w.dates?.length ? { kind: v, dates: [1] } : { kind: v })}>
                 {l}
               </button>
             ))}
@@ -551,8 +580,24 @@ export function ScheduleEditor({
             })}
           </div>
         )}
-        {w.kind === 'once' && <div className="set-desc">Removed from the list once it has started; its chat shows what it did. To repeat it, choose Every day or On days.</div>}
+        {w.kind === 'monthly' && (
+          <>
+            <div className="chips month-days">
+              {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => {
+                const on = (w.dates ?? []).includes(d);
+                return (
+                  <button type="button" key={d} className={`chip ${on ? 'on' : ''}`} onClick={() => setWhen({ dates: on ? (w.dates ?? []).filter((x) => x !== d) : [...(w.dates ?? []), d].sort((a, b) => a - b) })}>
+                    {d}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="set-desc">Pick one or more days of the month. A day a month does not have (29–31) runs on its last day.</div>
+          </>
+        )}
+        {w.kind === 'once' && <div className="set-desc">Removed from the list once it has started. To repeat it, choose Every day, On days or Monthly.</div>}
       </div>
+      {!s.workflowId && <>
       {computers.length > 1 && (
         <label className="field">
           <span>Runs on</span>
@@ -581,15 +626,16 @@ export function ScheduleEditor({
           </span>
         </label>
       )}
+      </>}
       <label className="field">
         <span>Name in the list</span>
-        <input value={s.name} onChange={(e) => onChange({ ...s, name: e.target.value })} placeholder="Leave empty to use the first words of the task" />
+        <input value={s.name} onChange={(e) => onChange({ ...s, name: e.target.value })} placeholder={s.workflowId ? 'Leave empty to use the workflow name' : 'Leave empty to use the first words of the task'} />
       </label>
       <div className="form-actions">
         <button type="button" className="btn ghost" onClick={onCancel}>
           Cancel
         </button>
-        <button type="submit" className="btn primary" disabled={!s.task.trim() || !s.cwd.trim()}>
+        <button type="submit" className="btn primary" disabled={!ready}>
           Save
         </button>
       </div>

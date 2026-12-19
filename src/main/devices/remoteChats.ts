@@ -2,18 +2,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { SessionManager } from '../sessions';
 import type { Autopilot } from '../autopilot';
-import type { AgentKind, HubSession, RemoteChatAction, RemoteChatStart, RemoteChatView } from '../../shared/types';
+import type { RemoteQuestion, AgentKind, HubSession, RemoteChatAction, RemoteChatStart, RemoteChatView } from '../../shared/types';
 import { isNetworkPath } from '../media';
 import { gitRemoteOf, isDir, isWinPath, rebase, under, UUID_RE } from './syncdata';
 
 export interface ChatHost {
   start(input: RemoteChatStart, delegated: boolean): string;
-  view(id: string): RemoteChatView | undefined;
+  view(id: string, questions?: boolean): RemoteChatView | undefined;
+  clearQuestion(id: string): void;
+  answer(id: string, question: string, choice: number, allowed: () => boolean): Promise<void>;
   act(id: string, action: RemoteChatAction, from: string, text?: string): void;
 }
 
 export function sessionChats(
-  sessions: Pick<SessionManager, 'create' | 'list' | 'kill' | 'interrupt'>,
+  sessions: Pick<SessionManager, 'create' | 'list' | 'kill' | 'interrupt' | 'remoteQuestion' | 'clearQuestion' | 'answerQuestion'>,
   queue: Pick<Autopilot, 'add'>,
   approval: (id: string) => string | undefined,
   name: (s: HubSession) => string,
@@ -29,15 +31,24 @@ export function sessionChats(
         openedBy: delegated ? { id: 'remote', name: input.name || 'Remote chat' } : undefined,
       });
     },
-    view(id) {
+    clearQuestion: (id) => sessions.clearQuestion(id),
+    async answer(id, question, choice, allowed) {
+      const current = () => allowed() && !approval(id) && find(id)?.status === 'waiting';
+      if (!current()) throw new Error('This question can only be answered on the host.');
+      await sessions.answerQuestion(id, question, choice, current);
+    },
+    view(id, questions) {
       const s = find(id);
       if (!s) return;
       const pending = approval(id);
+      if (pending) sessions.clearQuestion(id);
       return chatView({
         id, agent: s.agent ?? 'claude', name: name(s), conversation: s.claudeSessionId,
         status: pending ? 'waiting' : s.status,
-        reason: pending || s.waitingReason || (s.status === 'waiting' ? 'The agent needs an answer.' : s.activity),
-        answer: s.lastAssistant, queued: s.queue?.length ?? 0, paused: s.queuePaused,
+        hostApproval: !!pending,
+        question: questions && !pending && s.status === 'waiting' ? sessions.remoteQuestion(id) : undefined,
+        reason: pending ? undefined : s.waitingReason || (s.status === 'waiting' ? 'The agent needs an answer.' : s.activity),
+        answer: pending ? undefined : s.lastAssistant, queued: s.queue?.length ?? 0, paused: s.queuePaused,
       });
     },
     act(id, action, from, text) {
@@ -108,6 +119,14 @@ export function chatInput(a: Record<string, unknown>): RemoteChatStart {
   return { agent, cwd, name: name || undefined, model: model || undefined, prompt };
 }
 
+function questionView(q?: RemoteQuestion): RemoteQuestion | undefined {
+  const valid = (s: unknown, length: number) => typeof s === 'string' && s.length <= length && s.trim() && !/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(s);
+  if (!q || typeof q.id !== 'string' || !UUID_RE.test(q.id) || !valid(q.text, 2000) ||
+      !Array.isArray(q.choices) || q.choices.length < 2 || q.choices.length > 9 ||
+      !q.choices.every((s) => valid(s, 300) && !s.includes('\n'))) return;
+  return { id: q.id, text: q.text, choices: [...q.choices] };
+}
+
 export function chatView(v: Partial<RemoteChatView>): RemoteChatView | undefined {
   const { id, agent, status, conversation } = v;
   if (typeof id !== 'string' || !UUID_RE.test(id) || (agent !== 'claude' && agent !== 'codex' && agent !== 'gemini')) return;
@@ -115,6 +134,9 @@ export function chatView(v: Partial<RemoteChatView>): RemoteChatView | undefined
   const clip = (s: unknown, n: number) => typeof s === 'string' ? s.slice(0, n) : undefined;
   return {
     id, agent, status,
+    hostApproval: v.hostApproval === true,
+    question: status === 'waiting' && !v.hostApproval ? questionView(v.question) : undefined,
+    completed: typeof v.completed === 'number' && Number.isSafeInteger(v.completed) && v.completed >= 0 ? v.completed : undefined,
     name: clip(v.name, 120) || 'Chat',
     reason: clip(v.reason, 500),
     answer: clip(v.answer, 20_000),

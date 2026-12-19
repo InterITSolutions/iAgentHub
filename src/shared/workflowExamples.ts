@@ -1,0 +1,34 @@
+import type { WorkflowStep } from './types';
+
+/** Ready-made workflows to learn from: opened in the editor, nothing runs until the user saves and runs one. */
+export const WORKFLOW_EXAMPLES: { name: string; desc: string; steps: WorkflowStep[] }[] = [
+  {
+    name: 'Write, review, fix',
+    desc: 'Codex makes a change, Claude reviews it, Codex fixes what the review found until it looks good, then you are told.',
+    steps: [
+      { kind: 'agent', agent: 'codex', model: '', ask: false, message: 'Make this change: (describe it here)' },
+      { kind: 'agent', agent: 'claude', model: '', ask: false, message: 'Review the latest change in {{project}} for bugs and security problems. Do not change files. What the other agent said:\n{{previous}}\n\nEnd your answer with "Looks good" or "Needs changes".' },
+      { kind: 'check', source: 2, text: 'Needs changes', negate: false, yes: 'next', no: 7, maxJumps: 3 },
+      { kind: 'agent', agent: 'codex', model: '', sameAs: 1, ask: false, message: 'Fix what the review found:\n{{step 2}}' },
+      { kind: 'agent', agent: 'claude', model: '', sameAs: 2, ask: false, message: 'The fix is done:\n{{previous}}\n\nReview it again and end with "Looks good" or "Needs changes".' },
+      { kind: 'check', source: 5, text: 'Needs changes', negate: false, yes: 4, no: 'next', maxJumps: 3 },
+      { kind: 'notify', message: 'The change in {{project}} is reviewed and ready.' },
+    ],
+  },
+  {
+    name: 'Review my changes',
+    desc: 'Claude looks at what changed in the project and sends you its review.',
+    steps: [
+      { kind: 'agent', agent: 'claude', model: '', ask: false, message: 'Look at the uncommitted changes in {{project}} (git diff). Find bugs, security problems and missing tests. Do not change files.' },
+      { kind: 'notify', message: 'Review of {{project}}:\n{{previous}}' },
+    ],
+  },
+  {
+    name: 'Run the tests',
+    desc: 'An agent runs the tests and tells you what failed. Good for a scheduled task every night.',
+    steps: [
+      { kind: 'agent', agent: 'claude', model: '', ask: false, message: 'Run the tests of this project. If one fails, find the cause, but do not change files. Start your answer with "All tests pass" or "Tests fail".' },
+      { kind: 'notify', message: 'Tests in {{project}}:\n{{previous}}' },
+    ],
+  },
+];

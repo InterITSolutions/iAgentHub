@@ -13,6 +13,8 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 - **Every agent in one list.** Claude, Codex and Gemini chats with live status: working, needs you, ready. A chat that answered while you were in another one stays marked until you open it.
 - **Agents that work together.** A shared chat where Claude, Codex and Gemini hear each other, a manager with a team of workers on their own Git branches, and Cross-check: one agent reviews another's changes before anything is pushed.
 - **Project notes all agents share.** What one agent learns about a project (how to build it, decisions, things to avoid) the next chat reads, whichever agent it is and on whichever of your computers.
+- **Agent roles.** Start a chat as a Code reviewer, Security analyst, Proxmox admin or Windows admin, or a role of your own: the agent gets its instructions at every start, and a role that only reads really can not change anything.
+- **Workflows.** Chain agent steps once and run them again: Codex writes a change, Claude reviews it, Codex fixes what the review found, and you get a message when it is done.
 - **No waiting for a limit.** When a usage limit stops a chat, another agent can go on with the work right away, with a handover made from the conversation.
 - **Your computers in sync.** Pair your PC and your laptop: conversations, settings, project files and Git projects stay the same, a chat from one computer can be continued on the other, and from your laptop you can start a chat that runs on your PC, which keeps working in the background.
 - **Safe server work.** Agents run commands on your servers through Remote Desktop Manager or Devolutions Server without ever seeing a password, only after you approve, and every command is listed.
@@ -33,9 +35,39 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 
 ![The Overview map of all chats](docs/images/overview.png)
 
+**Workflows: Codex writes, Claude reviews, Codex fixes, and you are told. Each step is a chat you can open.**
+
+![Settings, Workflows, with a run on its fourth step](docs/images/workflows.png)
+
 **Project notes: what every agent knows about a project.**
 
 ![Settings, Project notes](docs/images/project-notes.png)
+
+**A team with a manager: it plans the work, and you look at the plan before the workers start.**
+
+![The Teams list with a manager whose plan waits, and its chat](docs/images/teams.png)
+
+![The manager's plan: three workers, each with its agent, model, part of the code and task](docs/images/team-plan.png)
+
+**Start a team: several chats on one project, each with its own task, or one task for Claude, Codex and Gemini to compare.**
+
+![The Start a team window](docs/images/team-new.png)
+
+**New instance: the agent, a role, the project and the first task.**
+
+![The New instance window with the Security analyst role chosen](docs/images/new-instance.png)
+
+**Agent roles: how an agent should work, chosen when a chat starts.**
+
+![Settings, Agent roles](docs/images/roles.png)
+
+**Past conversations of Claude, Codex and Gemini, searchable and ready to continue.**
+
+![The Past conversations window](docs/images/past-conversations.png)
+
+**Voice dictation: speak instead of typing, through your own speech server or OpenAI.**
+
+![Settings, Voice dictation](docs/images/dictation.png)
 
 ## What it does
 
@@ -49,6 +81,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 - **Side by side.** Up to 8 terminals at once, Claude and Codex mixed, as a grid, columns or rows. Each has a bar with its status, and one message can go to all of them.
 - **Overview.** A live map of every open instance, grouped by team and group, with what each one does, what it last said and who needs you. Click one and its chat unfolds over the map from where it stands, with a light between them; up to 4 can be open, moved, resized and folded. Watch them work, type in their terminals or send them a message. Above the list it shows what needs an eye: a server an agent asks for (allow or deny it right there), approved times, the next scheduled tasks, iMonitoring and Cross-check. Scroll to zoom, drag to move.
 - **Two screens.** Open the whole app a second time (the two-squares button at the top, or **New window** above a chat), with its own list of chats, and put it on your other screen; the overview can have a window of its own too. In the overview, rest the pointer on an agent for a small live look at its chat. They open again where they were when iAgentHub starts. When the same chat shows in two windows, the one you use sets its size and the other follows.
+- **Agent roles.** In Settings → Agent roles, save how an agent should work: a name, the agent and model, instructions, and **Only reads**. Choose one in **New instance**. The agent gets the role's instructions at every start, also when the chat is continued later, and the role shows above its terminal. A role that only reads is held to it like a Cross-check: edits, commits, pushes and deploys are stopped, every command that may change something asks you first, and Codex runs in its read-only sandbox. iAgentHub starts with Code reviewer, Security analyst, Proxmox admin, Windows admin and Docs writer, which you can change or remove; roles go to your paired computers with your settings.
 - **Voice dictation.** Speak instead of typing: the microphone above every chat turns what you say into text, through your own speech server, ours, or OpenAI (see [Voice dictation](#voice-dictation)).
 - **Past conversations.** Claude and Codex conversations in one list, also the older Codex conversations Codex packs to save space. Search them by title and full text and continue them (old packed Codex conversations by title, first request and folder). Right-click one to remove it from the list (it stays saved) or to delete it for good, after a confirmation.
 - **Today, Board and Statistics.** What was done on a day by project, with commits; all instances by what they are doing; tokens by day, project and agent.
@@ -62,12 +95,13 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 - **New chat from here.** Right-click a chat, or click the + on its row, to open a new chat in the same folder, shown under it. It gets the end of that conversation, so it knows what was said; without a first message it sums up where things stand and waits for you. Its answers stay in it, and it may open chats itself.
 - **Cross-check.** Turn it on in Settings → Claude, Codex and Gemini, and before an agent pushes, makes a release or deploys, another agent checks its latest changes: Codex checks Claude's (Gemini when Codex is not installed), and Claude checks Codex's and Gemini's. The check opens as a chat under the one it checks and only reads; what it finds goes back to the agent that wrote the code, which fixes it and tries again. Claude and Gemini are stopped until the check passes; Codex is told to ask first and is checked right after when it does not. **Push anyway** lets one go without the check.
 - **Project notes.** Claude, Codex and Gemini share what they learn about a project: how to build and test it, decisions you made, things to avoid. Each reads the notes before it starts and adds what the next chat should know, so a new chat, another agent or your other computer does not start from zero. See and edit them in Settings → Project notes. Notes never hold passwords or keys.
+- **Workflows.** Steps that run one after another, each an ordinary chat: an agent writes, another reviews, a check sends it back for a fix, a notification tells you it is done. See [Workflows](#workflows).
 - **Continue after a limit.** Turned on for an instance, it goes on by itself when the usage limit that stopped it is over. Or let another agent go on right away (Settings → Claude, Codex and Gemini → When a usage limit stops an agent): Auto picks the agent with the most of its limits left. The stopped agent can not write a handover any more, so iAgentHub makes one from its conversation (what you asked, its last answers, the files it changed), and the new chat opens under it and goes on with the next step.
 
 ### While you are away
 
 - **Queue.** Line up what comes next. Each message goes out when the instance is ready, or to another instance when this one is, with its last answer if you want. The queue waits while a question is open, while you have typed something, and after iAgentHub was closed.
-- **Saved prompts and scheduled tasks.** Messages you send often, one click away. Tasks that start an instance at a set time, for example every weekday at 08:00. Turn on **Same chat every time** and each run goes on in the chat of the first run, so it knows what it found before; off, each run starts a new chat. A chat can plan one too when you ask it ("post this on Thursday at 15:03"): you approve it in a window that shows the whole task, and at its time that same chat goes on with it, with everything said before. They run every day, on the days you pick, or once; a task for one time is removed from the list once it has started, and its chat shows what it did. Tasks are kept across updates and restarts; one missed while iAgentHub was not running is shown with **Run now**. Turn on **Start when you sign in to Windows** in Settings → General so they also run after the computer restarts (someone still has to sign in).
+- **Saved prompts and scheduled tasks.** Messages you send often, one click away. Tasks that start an instance at a set time, for example every weekday at 08:00. Turn on **Same chat every time** and each run goes on in the chat of the first run, so it knows what it found before; off, each run starts a new chat. A chat can plan one too when you ask it ("post this on Thursday at 15:03"): you approve it in a window that shows the whole task, and at its time that same chat goes on with it, with everything said before. They run every day, on the days of the week you pick, on days of the month (**Monthly**: for example the 1st and the 15th; a day a month does not have, such as the 31st, runs on its last day), or once; a task for one time is removed from the list once it has started, and its chat shows what it did. Tasks are kept across updates and restarts; one missed while iAgentHub was not running is shown with **Run now**. Turn on **Start when you sign in to Windows** in Settings → General so they also run after the computer restarts (someone still has to sign in).
 - **Telegram.** A message on your phone when an instance needs you, finishes or stops, with its answer. Reply to it to answer the instance from anywhere; the answer to what you send comes back to the same chat.
 - **Plan usage.** The top bar shows how much of your Claude plan's 5-hour and weekly limit is used and when each starts again, and the same for Codex. When a limit is reached it shows when you can continue, and a notification tells you when Claude is available again. (Pro and Max plans; Claude Code reports it after each answer, Codex writes it into its conversation files.)
 
@@ -121,6 +155,24 @@ Codex has no hooks, so iAgentHub follows its conversation files in `~/.codex/ses
 Settings → **Claude, Codex and Gemini** installs Google's Antigravity CLI (`agy`) with Google's own installer and signs it in with your Google account in the browser (Google AI Pro or Ultra for Gemini 4 Neon). The Antigravity CLI keeps the sign-in in your system's keychain and updates itself; iAgentHub never reads the sign-in.
 
 iAgentHub adds its own entry `iagenthub` to the Antigravity hooks (`~/.gemini/config/hooks.json`), next to yours; a copy from before is kept as `hooks.json.before-iagenthub`. Through it come status, task, files that change and Gemini's helper conversations, and the same safety rules as for Claude apply: Server access, iMonitoring, email and Cross-check can stop a call before it runs. iAgentHub's instructions are in a small folder of each Gemini chat's own (an `AGENTS.md` in iAgentHub's data folder, under `gemini-rules`), which the chat gets with `--add-dir`; Gemini reads them at every start, and your first message stays only yours. **Gemini approvals** (Settings → Claude, Codex and Gemini) sets what Gemini runs without asking: **Auto-approve read-only** (the default) lets it read files and run a command that only lists a folder or reads a file, on its own (`Get-ChildItem`, `Get-Content`, `Select-String` and the like), while anything that writes, deletes or does more still asks; **Ask for everything** asks for every command; **Auto-approve all** asks for nothing (iAgentHub's own rules still apply). These come as settings of that chat only (`--settings`), with your own Antigravity rules kept. When Gemini asks whether you trust a folder and **Trust folders without asking** is on, iAgentHub answers Yes only after it has read the question on the screen and seen that it names the chat's own folder; otherwise you answer it. In the plan usage at the top, Gemini shows its 5-hour and weekly limits when your Google plan tells them; with Google Workspace, where only the administrator sees the limits, it shows the tokens Gemini used today, counted from its conversation files. Title, last answer and Past conversations come from Gemini's own conversation files, which iAgentHub only reads; a chat that opens again continues its Gemini conversation.
+
+## Workflows
+
+A workflow is a list of steps you set up once and run whenever you need it. The easiest start is one of the examples in **Settings → Workflows** (Write, review, fix · Review my changes · Run the tests): it opens in the editor, and nothing runs until you save and run it. Or click **New workflow**, give it a name and a project folder (or **Ask when it runs**), and add steps:
+
+- **+ Agent**: a message to Claude, Codex or Gemini, with the model, in a new chat or in the same chat as an earlier step, so it goes on with what it did. The message can use `{{previous}}` (the last answer of the step before), `{{step 2}}` (the last answer of step 2) and `{{project}}` (the folder); **Insert** puts them in. Turn on **Ask me before this step** to see the message and approve it first.
+- **+ Check**: looks at the answer of an earlier agent step: does it contain a text or not (case is ignored). Then it goes on, stops, or jumps to another step, for example back to a fix. **Maximum jumps** (3 by default) keeps a fix and review loop from running forever.
+- **+ Notify**: a notification in iAgentHub and, when Telegram is linked, on your phone, with the text you write (it can use the same `{{…}}`).
+
+**Run** starts it. Its chats open in a group named after the workflow, and each agent step is an ordinary chat: your instructions, project notes, Server access with its approvals and Cross-check all apply, nothing runs with less. A step is done when its chat has answered. When a chat waits for you for 5 minutes, stops with an error or is closed, the run pauses and tells you why; look at the chat, then **Resume**. **Stop** ends it. Under each workflow you see the current and the last run, which step it is on and **Open chat** for each step. A run stops at 50 steps, and a run that iAgentHub was closed during is shown as stopped, not continued by itself.
+
+**Preview** in the editor, and **Preview & run** on a saved workflow, show each message as it will be sent, where earlier answers go and what happens on both paths of a check, before anything runs.
+
+**Start together with the step above** on an agent step starts it at the same time as the step before it, for example two reviews by Claude and Gemini at once. The next step waits for both, and a check can read either answer. Give them independent work, since they work in the same project.
+
+**Run on** sends an agent step to a paired computer that lets this one start chats (see [Start a chat on your other computer](#start-a-chat-on-your-other-computer)), for example the one with your servers. It runs there with that computer's rules and approvals, and **Open chat** shows it from here. When that computer is offline or does not allow it, the run pauses and says why; the step never runs here instead. In its message, `{{project}}` is the folder on the computer that starts the workflow, so use paths inside the project.
+
+To run one at a set time, choose **Workflow** in a task in **Settings → Scheduled tasks**; the workflow needs a fixed project folder for that. Workflows go to your paired computers with your settings. One that came from another computer, or that was changed there, shows **From** *(that computer)* **, not run here yet**: it does not start, not even on a schedule, until you ran it or saved it here.
 
 ## Telegram
 
@@ -189,11 +241,13 @@ It syncs every few minutes (you choose how often, or only with **Sync now**), an
 
 Sit at one computer and let the other one do the work, for example the one that has your servers in Remote Desktop Manager.
 
-1. On the computer that should run the chats, open Settings → Devices and turn on **Let <computer> start chats on this computer** for the computer you trust. It is off until you turn it on, and the other computer can not turn it on.
+1. On the computer that should run the chats, open Settings → Devices and turn on **Let** *(name of the other computer)* **start chats on this computer** for the computer you trust. It is off until you turn it on, and the other computer can not turn it on. So that it is ready also when its window is closed and after a restart, turn on **Keep running in the background** and **Start when you sign in** there (Settings → General; **Turn both on** right under the switch does it). That computer must stay on and signed in; it can be locked.
 2. On the other computer, open **New instance**, choose that computer under **Run on**, the agent and the project, and write the first task.
 3. The chat runs there, in its folder of the same project (a folder you mapped, the same Git project, or the same path). Here it shows under **On other computers**: whether it works or needs you, and its last answer. Queue the next message, stop its current step or close it from here.
 
-The other computer controls only the chats it started there. Questions, server access and other approvals are answered on the computer where the chat runs. A chat never starts in a whole drive, a folder of the system or a hidden folder of the home folder. Turning the permission off ends the control at once; a chat that already runs goes on there. An agent can open such a chat too, when you ask it to, and you are asked every time.
+4. Optional: to answer the agent's own questions (allow a command, trust a folder) from the computer that started the chat, turn on **…and answer the agent's questions in those chats** right under the switch of step 1, on the computer that runs the chat. It is off until you turn it on. The question and its choices then show as buttons in that chat under **On other computers**; the computer that runs it checks again that the same question is still on screen before it presses anything. When the screen changed or the choices can not be read, answer it there.
+
+The other computer controls only the chats it started there. Server access, maintenance times, scheduled tasks, opening another chat and Cross-check are always approved on the computer where the chat runs, and so are the agent's questions unless you turned on step 4. A chat never starts in a whole drive, a folder of the system or a hidden folder of the home folder. Turning the permission off ends the control at once; a chat that already runs goes on there. An agent can open such a chat too, when you ask it to, and you are asked every time.
 
 Turn on **Keep running in the background** (Settings → General) on that computer, so it goes on working with its window closed.
 
@@ -269,7 +323,7 @@ iAgentHub can read an iMonitoring tenant for Claude and Codex: its devices, alar
 1. In iMonitoring, open Settings → **API access** and create a key. Read access is enough.
 2. In iAgentHub, open Settings → **iMonitoring**. Paste the address of your iMonitoring and the key, choose who may read it (Claude Code, Codex or both), and click **Connect**. iAgentHub checks the key and shows the tenant's name. Connect each tenant with its own key.
 3. Start a new instance and ask it, for example: "What alarms are active in iMonitoring, and what do they mean?"
-4. Optional: under a tenant, **Look into new problems by itself**. iAgentHub then reads iMonitoring every 15 minutes (or as often as you choose). A device at or above the risk score you set, a device at critical risk or a critical alarm opens a chat that looks into it, reading only, in iMonitoring and on the server, and tells you what is wrong and what to do. It offers to plan the fix as a maintenance time, which you approve. Each problem is looked into once.
+4. Optional: under a tenant, **Look into new problems by itself**. iAgentHub then reads iMonitoring every 15 minutes (or as often as you choose). A device at or above the risk score you set, a device at critical risk or a critical alarm opens a chat that looks into it, reading only, in iMonitoring and on the server, and tells you what is wrong and what to do. It offers to plan the fix as a maintenance time, which you approve. Each problem is looked into once. With **One chat per incident** (on by default), problems that come while that chat is still open (up to 12 hours) go into it, so you get one chat and one report instead of a new chat at every look.
 5. Optional: **Add a daily check** makes a scheduled task that looks at the alarms every morning, in the same chat each day. When the cause of an alarm is not clear, it asks you for the server behind it through Server access, here or on Telegram, and only reads there. Its answer comes to Telegram too when Telegram is linked.
 
 How it stays safe:
@@ -314,6 +368,7 @@ iAgentHub has no account, no server and no tracking. It talks only to the progra
 | Gemini hooks | `~/.gemini/config/hooks.json`: iAgentHub adds and removes only its own entry. |
 | Voice dictation | `dictation.json` in `<data folder>/iagenthub`, with the token, the Cloudflare Access service token and the API key encrypted by the operating system; `dictation-stats.json` beside it with the length and timing of the last 100 recordings. Recordings and their text are not kept. |
 | Project notes | `project-notes.json` in `<data folder>/iagenthub`; synced to your paired computers. |
+| Workflows | `workflows.json` in `<data folder>/iagenthub`; synced to your paired computers. Their runs, schedules and which ones you checked here stay in the app folder, only on this computer. |
 | Paired computers | `devices.json` in the app folder (not the data folder), with the pairing keys encrypted by the operating system. |
 | Undo copies | `undo` in the app folder, only on this computer: files as they were before each request, for up to 30 days and 500 MB. |
 | No project conversations | `<data folder>/No project` |

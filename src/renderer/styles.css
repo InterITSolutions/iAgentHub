@@ -301,6 +301,8 @@ input, textarea { font: inherit; }
 }
 .field textarea { resize: vertical; min-height: 84px; line-height: 1.5; }
 .field input:focus, .field textarea:focus, .search:focus { border-color: var(--focus); }
+.field > select { width: 100%; color: var(--text); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); padding: 7px 8px; outline: none; font: inherit; font-size: 13px; }
+.field > select:focus { border-color: var(--focus); }
 ::placeholder { color: var(--text-3); }
 .folder-row { display: flex; gap: 8px; }
 .folder-row input { flex: 1; }

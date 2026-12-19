@@ -301,6 +301,17 @@ export class TelegramManager extends EventEmitter {
     }
   }
 
+  /** A Notify step is explicit and has no terminal to reply to. */
+  async workflowMessage(text: string) {
+    const chat = this.data.chatId;
+    while (text && chat && this.data.chatId === chat && this.data.enabled !== false) {
+      // Keep the full message without splitting a pair of UTF-16 code units.
+      const end = /[\uD800-\uDBFF]/.test(text.charAt(3999)) ? 3999 : 4000;
+      await this.send(text.slice(0, end));
+      text = text.slice(end);
+    }
+  }
+
   /** A status change worth telling the phone about. */
   notify(s: HubSession, kind: Kind, title: string, body: string, appFocused: boolean) {
     const st = this.state();

@@ -110,6 +110,7 @@ export interface DevicesHost {
 
 interface PeerRec {
   allowChats?: boolean;
+  allowAnswers?: boolean;
   id: string;
   name: string;
   platform: string;
@@ -227,7 +228,7 @@ export class DeviceManager extends EventEmitter {
   private state: Record<string, Record<string, ItemState>> = {};
   private live = new Map<string, Live>();
   // Bound to the peer and this run only. Never restored from sync.
-  private chatRuns = new Map<string, { peerId: string; last?: string }>();
+  private chatRuns = new Map<string, { peerId: string; completed: number; last?: string }>();
   private chatTimer?: NodeJS.Timeout;
   private dialing = new Set<string>();
   private syncing = new Map<string, Promise<void>>();
@@ -384,6 +385,7 @@ export class DeviceManager extends EventEmitter {
           name: p.name,
           platform: p.platform,
           allowChats: p.allowChats === true,
+          allowAnswers: p.allowChats === true && p.allowAnswers === true,
           online: !!l && !l.ch.isClosed,
           address: l?.ch.address ?? p.lastAddr,
           addresses: p.addresses,
@@ -435,16 +437,37 @@ export class DeviceManager extends EventEmitter {
     const p = this.peer(peerId);
     if (!p) throw new Error('This computer is not paired any more.');
     p.allowChats = allow === true;
+    if (!p.allowChats) p.allowAnswers = false;
     try {
       this.save(true);
     } catch (e) {
       p.allowChats = false;
+      p.allowAnswers = false;
       this.clearRuns(peerId);
       this.changed();
       throw e;
     }
     if (!p.allowChats) this.clearRuns(peerId);
     this.changed();
+    return this.getState();
+  }
+
+  allowAnswers(peerId: string, allow: boolean) {
+    const p = this.peer(peerId);
+    if (!p?.allowChats) throw new Error('Allow this computer to start chats first.');
+    p.allowAnswers = allow === true;
+    try {
+      this.save(true);
+    } catch (e) {
+      p.allowAnswers = false;
+      throw e;
+    } finally {
+      for (const [id, run] of this.chatRuns) if (run.peerId === peerId) {
+        this.host.chats.clearQuestion(id);
+        this.pushChat(id);
+      }
+      this.changed();
+    }
     return this.getState();
   }
 
@@ -456,7 +479,15 @@ export class DeviceManager extends EventEmitter {
     const run = this.chatRuns.get(id);
     if (!run) return;
     this.chatRuns.delete(id);
+    this.host.chats.clearQuestion(id);
     this.live.get(run.peerId)?.ch.send({ t: 'chat-update', id, chat: null });
+  }
+
+  chatStatus(id: string, finished: boolean) {
+    const run = this.chatRuns.get(id);
+    if (!run) return;
+    if (finished) run.completed++;
+    this.pushChat(id);
   }
 
   chatsChanged() {
@@ -470,10 +501,12 @@ export class DeviceManager extends EventEmitter {
   private pushChat(id: string) {
     const run = this.chatRuns.get(id);
     if (!run || this.peer(run.peerId)?.allowChats !== true) return;
-    const view = this.host.chats.view(id);
+    const view = this.host.chats.view(id, this.peer(run.peerId)?.allowAnswers === true);
     if (!view) return this.endChat(id);
     const l = this.live.get(run.peerId);
     if (!l || l.ch.isClosed) return;
+    if (view.hostApproval) view.reason = 'Waits for approval on ' + this.name;
+    view.completed = run.completed;
     const state = JSON.stringify(view);
     if (state === run.last) return;
     run.last = state;
@@ -509,6 +542,10 @@ export class DeviceManager extends EventEmitter {
     if (typeof id !== 'string' || !UUID_RE.test(id)) throw new Error('Invalid chat id.');
     void this.syncWith(peerId).catch(() => {});
     return id;
+  }
+
+  async answerChat(peerId: string, id: string, question: string, choice: number) {
+    await this.chatRequest(peerId, 'chat-answer', { id, question, choice });
   }
 
   async chatAction(peerId: string, id: string, action: RemoteChatAction, text?: string) {
@@ -997,6 +1034,7 @@ export class DeviceManager extends EventEmitter {
     const o = this.data.options;
     switch (op) {
       case 'chat-start':
+      case 'chat-answer':
       case 'chat-say':
       case 'chat-stop':
       case 'chat-close': {
@@ -1015,23 +1053,42 @@ export class DeviceManager extends EventEmitter {
             throw new Error(`No matching project on ${this.name}. Open Settings → Devices there and choose Use existing folder for ${input.cwd}.`);
           }
           // Never in a whole drive, a folder of the system, AppData or a hidden folder of the home folder; the home folder itself is fine (chats without a project run there).
-          const home = path.resolve(os.homedir());
-          const isHome = process.platform === 'linux' ? path.resolve(cwd) === home : path.resolve(cwd).toLowerCase() === home.toLowerCase();
-          if (!isHome && folderProblem(cwd)) throw new Error(`${cwd} is not a project folder, so ${this.name} does not start a chat from another computer there.`);
-          const id = this.host.chats.start({ ...input, cwd }, a.delegated === true);
+          // Checked on the folder as it really is (junctions, short names like PROGRA~1 and trailing dots resolved), and that is where it runs.
+          let real: string;
+          try {
+            real = fs.realpathSync.native(cwd);
+          } catch {
+            throw new Error(`${cwd} is not a folder on ${this.name}.`);
+          }
+          const home = fs.realpathSync.native(os.homedir());
+          const isHome = process.platform === 'linux' ? real === home : real.toLowerCase() === home.toLowerCase();
+          if (!isHome && folderProblem(real)) throw new Error(`${cwd} is not a project folder, so ${this.name} does not start a chat from another computer there.`);
+          const id = this.host.chats.start({ ...input, cwd: real }, a.delegated === true);
           const key = `${peerId}|${input.cwd}`;
           if (this.pendingFolders.get(key)?.chat) {
             this.pendingFolders.delete(key);
             this.changed();
           }
-          this.chatRuns.set(id, { peerId });
+          this.chatRuns.set(id, { peerId, completed: 0 });
           this.pushChat(id);
           this.emit('notice', `${p.name} started a chat here: ${this.host.chats.view(id)?.name || input.name || path.basename(cwd)}`);
           return { id };
         }
-        const id = String(a.id ?? '');
-        if (this.chatRuns.get(id)?.peerId !== peerId || !this.host.chats.view(id))
+        const id = a.id;
+        if (typeof id !== 'string' || !UUID_RE.test(id) || this.chatRuns.get(id)?.peerId !== peerId || !this.host.chats.view(id))
           throw new Error('This computer did not start that chat or it has closed.');
+        if (op === 'chat-answer') {
+          const { question, choice } = a;
+          const connection = this.live.get(peerId);
+          const allowed = () => this.peer(peerId) === p && p.allowChats === true && p.allowAnswers === true &&
+            this.chatRuns.get(id)?.peerId === peerId && !!connection && this.live.get(peerId) === connection && !connection.ch.isClosed;
+          if (!allowed()) throw new Error('Answering questions is not allowed on this computer.');
+          if (typeof question !== 'string' || !UUID_RE.test(question) || typeof choice !== 'number' || !Number.isInteger(choice) || choice < 1 || choice > 9)
+            throw new Error('Invalid question or choice.');
+          await this.host.chats.answer(id, question, choice, allowed);
+          this.pushChat(id);
+          return { ok: true };
+        }
         const action = op === 'chat-say' ? 'say' : op === 'chat-stop' ? 'stop' : 'close';
         this.host.chats.act(id, action, p.name, action === 'say' ? message(a.text) : undefined);
         if (action === 'close') this.endChat(id);

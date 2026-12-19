@@ -204,7 +204,7 @@ export class IMonitoringManager extends EventEmitter {
     const minRisk = Math.min(100, Math.max(1, Math.round(Number(w.minRisk) || 70)));
     const every = [15, 30, 60, 120, 240].includes(Number(w.every)) ? Number(w.every) : 15;
     const was = c.watch?.on;
-    c.watch = { on, agent, minRisk, alarms: w.alarms !== false, folder, every };
+    c.watch = { on, agent, minRisk, alarms: w.alarms !== false, folder, every, group: w.group !== false };
     // Turned on: what is there now counts as new once, so it is looked into right away.
     if (on && !was) this.watched.delete(id);
     this.save();

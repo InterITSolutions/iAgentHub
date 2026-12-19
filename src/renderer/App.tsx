@@ -6,6 +6,7 @@ import { TeamBar, TeamPlanModal } from './TeamPlan';
 import { SharedChatBar } from './SharedChat';
 import { SubAgentsPanel, SubAgentStrip } from './SubAgents';
 import { CrossCheckBar, useCrossChecks } from './CrossCheck';
+import { RoleBar } from './Roles';
 import { asPaste } from '../shared/paste';
 import { errorText, hub, isMac } from './api';
 import { GitModal } from './GitPanel';
@@ -858,6 +859,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
     const offs = [
       hub.onSessions(setSessions),
       hub.onRemoteChats(setRemoteChats),
+      hub.onWorkflowNotice(setToast),
       hub.onPrefs(setPrefs),
       hub.onSound(({ kind, volume }) => playSound(kind, volume)),
       hub.onSelect((id) => {
@@ -1731,6 +1733,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                 />
               ) : null;
             })()}
+          {selected?.managed && selected.role && <RoleBar s={selected} />}
           {selected?.managed && <CrossCheckBar s={selected} checks={crossChecks} sessions={sessions} onSelect={(id) => setSelectedId(id)} onError={setToast} />}
           {selected?.team?.role === 'manager' &&
             (() => {
@@ -2058,6 +2061,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
       )}
       {modal === 'settings' && prefs && (
         <SettingsModal
+          onRemote={(peerId, id) => setRemote({ peerId, id })}
           prefs={prefs}
           hooks={hooks}
           version={version}

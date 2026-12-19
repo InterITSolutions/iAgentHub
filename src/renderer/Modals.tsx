@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AgentKind, DevicePeer, GitState, HistoryItem, HubSession, ProjectInfo, SearchHit } from '../shared/types';
 import { AgentBadge, AgentPicker, AGENT_LABEL, useCodexState, useGeminiState } from './Agents';
+import { useRoles } from './Roles';
 import { errorText, hub, isMac } from './api';
 import { ConfirmButton } from './ui';
 import { dateLabel, displayName, firstLine, folderName } from './util';
@@ -155,9 +156,12 @@ export function NewSessionModal({
   initialCwd?: string;
   onClose: () => void;
   onRemote: (peerId: string, id: string) => void;
-  onCreate: (o: { cwd: string; name?: string; prompt?: string; worktree?: boolean; agent: AgentKind }) => Promise<void>;
+  onCreate: (o: { cwd: string; name?: string; prompt?: string; worktree?: boolean; agent: AgentKind; roleId?: string }) => Promise<void>;
 }) {
   const [agent, setAgent] = useState<AgentKind>('claude');
+  const roles = useRoles();
+  const [roleId, setRoleId] = useState('');
+  const role = roles?.find((r) => r.id === roleId);
   const [peers, setPeers] = useState<DevicePeer[]>([]);
   const [peerId, setPeerId] = useState('');
   const [model, setModel] = useState('');
@@ -279,7 +283,7 @@ export function NewSessionModal({
         setCwd(dir);
         setKind('project');
       }
-      await onCreate({ cwd: dir, name: name.trim() || undefined, prompt: prompt.trim() || undefined, worktree: kind === 'project' && worktree && !!git?.isRepo, agent });
+      await onCreate({ cwd: dir, name: name.trim() || undefined, prompt: prompt.trim() || undefined, worktree: kind === 'project' && worktree && !!git?.isRepo, agent, roleId: role?.id });
     } catch (e) {
       setError(errorText(e));
       setBusy(false);
@@ -307,7 +311,7 @@ export function NewSessionModal({
               {peerId && !target && <option value={peerId} disabled>Offline</option>}
               {online.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            {peerId && <small className="muted">Choose an existing project. It uses the copy on the other computer. Approve requests there.</small>}
+            {peerId && <small className="muted">Choose an existing project. It uses the copy on the other computer. Approve requests there. To find that computer ready also when its window is closed or after a restart, turn on Keep running in the background and Start when you sign in there (Settings → General).</small>}
           </label>
         )}
         <div className="field agent-field">
@@ -316,6 +320,20 @@ export function NewSessionModal({
           {!peerId && agent === 'codex' && codex?.installed && codex.loggedIn === false && <span className="warn-inline">Codex is not signed in; it asks you to sign in when it starts.</span>}
           {!peerId && agent === 'gemini' && gemini?.installed && gemini.loggedIn === false && <span className="warn-inline">Gemini is not signed in; it asks you to sign in with Google when it starts.</span>}
         </div>
+        {!peerId && !!roles?.length && (
+          <label className="field">
+            <span>Role (optional)</span>
+            <select value={roleId} disabled={busy} onChange={(e) => {
+              const r = roles.find((x) => x.id === e.target.value);
+              setRoleId(e.target.value);
+              if (r) setAgent(r.agent);
+            }}>
+              <option value="">No role</option>
+              {roles.map((r) => <option key={r.id} value={r.id}>{r.name}{r.readOnly ? ' (only reads)' : ''}</option>)}
+            </select>
+            {role && <small className="muted truncate-2" title={role.instructions}>{role.instructions}</small>}
+          </label>
+        )}
 
         {peerId ? (
           <label className="field">

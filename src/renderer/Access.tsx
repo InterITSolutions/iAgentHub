@@ -103,7 +103,7 @@ const DURATIONS_MIN = [30, 60, 120, 180, 240, 360, 480];
 function TimeGrantDialog({ st, servers, onClose, onState }: { st: AccessState; servers: AccessEntry[]; onClose: () => void; onState: (s: AccessState) => void }) {
   const [tasks, setTasks] = useState<Schedule[]>([]);
   useEffect(() => {
-    void hub.schedules().then((l) => setTasks(l.filter((x) => x.enabled)));
+    void hub.schedules().then((l) => setTasks(l.filter((x) => x.enabled && !x.workflowId)));
   }, []);
   const def = useMemo(() => {
     const d = new Date();

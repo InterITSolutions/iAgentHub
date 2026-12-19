@@ -146,6 +146,14 @@ export class CrossChecks extends EventEmitter {
     const me = hubId ? this.session(hubId) : undefined;
     if (!me) return null;
     const command = SHELL_TOOLS.has(tool) ? String(input.command ?? '') : '';
+    if (!me.reviewerOf && me.role?.readOnly) {
+      // A role that only reads (Settings → Agent roles): the same rules as a Cross-check.
+      const who = `iAgentHub: your role "${me.role.name}" only reads`;
+      if (EDIT_TOOLS.has(tool)) return { decision: 'deny', reason: `${who}. Write what should change in your answer instead.` };
+      if (command && (goesOut(command) || CHANGES_GIT.test(command))) return { decision: 'deny', reason: `${who}: no commits, pushes or deploys. Write what should change in your answer instead.` };
+      if (command && (tool !== 'Bash' || !reviewerReads(command))) return { decision: 'ask', reason: `${who}, and this command may change something. Allow it only if it does not.` };
+      return null;
+    }
     if (me.reviewerOf) {
       if (EDIT_TOOLS.has(tool)) return { decision: 'deny', reason: 'iAgentHub: you are the cross-check of another chat and only read. Write what should change in your answer instead.' };
       if (command && (goesOut(command) || CHANGES_GIT.test(command)))

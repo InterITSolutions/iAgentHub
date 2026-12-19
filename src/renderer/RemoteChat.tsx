@@ -7,6 +7,7 @@ import { ConfirmButton } from './ui';
 import './remoteChat.css';
 
 function status(chat: RemoteChat) {
+  if (chat.hostApproval) return 'Waits for approval on ' + chat.peerName;
   const label = { starting: 'Starting', working: 'Working', waiting: 'Needs you', idle: 'Ready', error: 'Error', ended: 'Ended' }[chat.status];
   return chat.reason ? `${label} · ${chat.reason}` : label;
 }
@@ -31,6 +32,17 @@ export function RemoteChatModal({ chat, onClose }: { chat?: RemoteChat; onClose:
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const answer = async (choice: number) => {
+    if (!chat?.question || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await hub.remoteChatAnswer(chat.peerId, chat.id, chat.question.id, choice);
+    } catch (e) {
+      setError(errorText(e));
+    } finally { setBusy(false); }
+  };
 
   const act = async (action: RemoteChatAction) => {
     if (!chat || busy) return;
@@ -60,12 +72,25 @@ export function RemoteChatModal({ chat, onClose }: { chat?: RemoteChat; onClose:
             </div>
             <div role="status" className={chat.status === 'waiting' || chat.status === 'error' ? 'warn' : 'set-desc'}>
               {status(chat)}
-              {chat.status === 'waiting' && <div>Answer on {chat.peerName}. Queued messages cannot approve requests.</div>}
+              {chat.status === 'waiting' && !chat.hostApproval && !chat.question && <div>Answer on {chat.peerName}. Queued messages cannot approve requests.</div>}
             </div>
-            <div className="field">
-              <span>Last answer</span>
-              <div className="remote-answer">{chat.answer || 'No answer yet.'}</div>
-            </div>
+            {chat.question && !chat.hostApproval && (
+              <div key={chat.question.id} className="field remote-choices">
+                <span>Agent question on {chat.peerName}</span>
+                <div className="remote-answer">{chat.question.text}</div>
+                {chat.question.choices.map((label, i) => (
+                  <button type="button" className="btn" disabled={busy} key={i} onClick={() => void answer(i + 1)}>
+                    {i + 1}. {label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {!chat.hostApproval && (
+              <div className="field">
+                <span>Last answer</span>
+                <div className="remote-answer">{chat.answer || 'No answer yet.'}</div>
+              </div>
+            )}
             <label className="field">
               <span>Message{chat.queued > 0 && ` · ${chat.queued} queued`}{chat.paused && ' · Queue paused'}</span>
               <textarea

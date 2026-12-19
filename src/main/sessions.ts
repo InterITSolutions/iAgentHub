@@ -1,4 +1,5 @@
 import * as pty from './ptyclient';
+import { AgentQuestionScreen } from './agentQuestion';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -17,18 +18,21 @@ import { findGeminiTranscript, geminiBrainDir, geminiCommand, geminiFirstMessage
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 import { withCompact } from './compact';
 import { notesPrompt } from './notes';
+import { rolePrompt } from './roles';
 import { findTranscript, readTranscriptInfo, UsageTracker } from './transcripts';
 import type { UndoStore } from './undo';
 
 /** Claude's question whether it may work in a folder (its answer, what it shows in a short window), or that of older versions. */
 /** The question as a choice that Enter answers with Yes. */
-const TRUST_CHOICE = /Yes,?\s*I\s*trust\s*this\s*folder|Yes,?\s*proceed/i;
+const TRUST_CHOICE = /Yes,?\s*I\s*trust\s*this\s*(folder|repository)|Yes,?\s*proceed/i;
 /** How the question starts: the answer is given only when the whole question shows, the choice below it. */
-const TRUST_HEAD = /Quick\s*safety\s*check|Do\s*you\s*trust\s*the\s*(files\s*in\s*this\s*folder|contents\s*of\s*this\s*project)/i;
+// Claude Code 2.1.35x asks "Trust this folder?" (or "Trust this repository and your home folder?" in a Git repository
+// at the home folder), with "No, exit" first.
+const TRUST_HEAD = /Quick\s*safety\s*check|Do\s*you\s*trust\s*the\s*(files\s*in\s*this\s*folder|contents\s*of\s*this\s*project)|Trust\s*this\s*(folder|repository(\s*and\s*your\s*home\s*folder)?)\s*\?/i;
 /** Claude asks right when it starts; later output that only quotes the question is never answered. */
 // Long enough for a start among many (restoring all instances can keep the computer busy for a while).
 const TRUST_AUTO_MS = 120_000;
-const TRUST_QUESTION = /Yes,?\s*I\s*trust\s*this\s*folder|To\s*trust\s*this\s*folder,?\s*first\s*make|Do\s*you\s*trust\s*the\s*(files\s*in\s*this\s*folder|contents\s*of\s*this\s*project)|Quick\s*safety\s*check/i;
+const TRUST_QUESTION = /Yes,?\s*I\s*trust\s*this\s*(folder|repository)|Trust\s*this\s*(folder|repository(\s*and\s*your\s*home\s*folder)?)\s*\?|To\s*trust\s*this\s*folder,?\s*first\s*make|Do\s*you\s*trust\s*the\s*(files\s*in\s*this\s*folder|contents\s*of\s*this\s*project)|Quick\s*safety\s*check/i;
 
 const MAX_BUFFER = 768 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -53,6 +57,7 @@ interface Entry {
   /** A hook arrived since the process started. */
   sawHook?: boolean;
   trustWaiting?: boolean;
+  remoteScreen?: AgentQuestionScreen;
   /** The trust question of this run was answered, by iAgentHub or by the user. */
   trustAnswered?: boolean;
   /** When this run of the terminal started. */
@@ -688,6 +693,7 @@ export class SessionManager extends EventEmitter {
 
   private setStatus(e: Entry, status: SessionStatus, extra: Partial<HubSession> = {}) {
     const prev = e.meta.status;
+    if (prev !== status || (status === 'waiting' && extra.waitingReason !== e.meta.waitingReason)) this.clearQuestion(e.meta.id);
     if (prev !== status) e.meta.statusSince = Date.now();
     Object.assign(e.meta, extra, { status, updatedAt: Date.now() });
     if (status === 'working') e.meta.limit = undefined;
@@ -725,6 +731,7 @@ export class SessionManager extends EventEmitter {
       team: o.team,
       openedBy: o.openedBy,
       reviewerOf: o.reviewerOf,
+      role: o.role,
     };
     const args = ['--session-id', id];
     if (o.worktree) {
@@ -764,6 +771,7 @@ export class SessionManager extends EventEmitter {
       team: o.team,
       openedBy: o.openedBy,
       reviewerOf: o.reviewerOf,
+      role: o.role,
     };
     if (o.worktree) {
       // Neither has a worktree option of its own, so the app makes one the same way Claude Code does.
@@ -779,7 +787,7 @@ export class SessionManager extends EventEmitter {
       return id;
     }
     // A Cross-check chat only reads: Codex's own sandbox keeps it to that.
-    const ro = meta.reviewerOf ? ['-s', 'read-only'] : [];
+    const ro = meta.reviewerOf || meta.role?.readOnly ? ['-s', 'read-only'] : [];
     this.spawn(e, [...(meta.model ? ['-m', meta.model] : []), ...ro], prompt ?? (meta.team?.role === 'manager' ? '' : undefined), o.cols, o.rows);
     return id;
   }
@@ -869,7 +877,7 @@ export class SessionManager extends EventEmitter {
       if (!sessionId) return [];
       if (!UUID_RE.test(sessionId)) throw new Error('Invalid conversation id.');
       const model = m.model && MODEL_RE.test(m.model) ? ['-m', m.model] : [];
-      if (m.reviewerOf) model.push('-s', 'read-only');
+      if (m.reviewerOf || m.role?.readOnly) model.push('-s', 'read-only');
       return findCodexRollout(sessionId) ? ['resume', sessionId, ...model] : model;
     }
     if (!UUID_RE.test(sessionId)) throw new Error('Invalid conversation id.');
@@ -906,8 +914,10 @@ export class SessionManager extends EventEmitter {
     const manager = e.meta.team?.role === 'manager';
     // Any instance may open other chats when the user asks it, except one that was opened that way or works in a team.
     // A chat the user opened from another one (New chat from here) may open chats like any other.
-    const opener = (!e.meta.openedBy || !!e.meta.openedBy.byUser) && !e.meta.team && !e.meta.reviewerOf;
-    const opens = (opener ? this.openChatsPrompt() : '') + (e.meta.reviewerOf ? '' : this.crossCheckPrompt(agent) + this.schedulesPrompt()) + (this.projectNotes() ? notesPrompt(process.platform === 'win32') : '');
+    // A Cross-check and a role that only reads may not start other chats or tasks, which would not be held to reading.
+    const readOnly = !!e.meta.reviewerOf || !!e.meta.role?.readOnly;
+    const opener = (!e.meta.openedBy || !!e.meta.openedBy.byUser) && !e.meta.team && !readOnly;
+    const opens = (opener ? this.openChatsPrompt() : '') + (readOnly ? '' : this.crossCheckPrompt(agent) + this.schedulesPrompt()) + (this.projectNotes() ? notesPrompt(process.platform === 'win32') : '') + rolePrompt(e.meta.role);
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
     const trustDirs = codex && this.claudeTrust() ? [...new Set([this.runDir(e.meta), path.resolve(e.meta.cwd)])] : [];
     // Gemini: iAgentHub's instructions are in a folder of the chat's own that agy reads at every start, also when a
@@ -931,7 +941,7 @@ export class SessionManager extends EventEmitter {
     e.teamToken = manager ? randomBytes(32).toString('hex') : undefined;
     e.chatsToken = opener ? randomBytes(32).toString('hex') : undefined;
     e.reviewToken = randomBytes(32).toString('hex');
-    e.scheduleToken = e.meta.reviewerOf ? undefined : randomBytes(32).toString('hex');
+    e.scheduleToken = readOnly ? undefined : randomBytes(32).toString('hex');
     e.notesToken = randomBytes(32).toString('hex');
     const env = childEnv(e.meta.id, e.token ?? '', spec.promptEnv, spec.sysEnv);
     if (e.teamToken) env.IAGENTHUB_TEAM_TOKEN = e.teamToken;
@@ -1288,6 +1298,7 @@ export class SessionManager extends EventEmitter {
       this.claudeScreen(e, d);
       if (ag === 'gemini') this.geminiScreen(e, d);
     }
+    e.remoteScreen?.write(d);
     e.buffer += d;
     if (e.buffer.length > MAX_BUFFER) {
       let cut = e.buffer.length - MAX_BUFFER;
@@ -1595,9 +1606,50 @@ export class SessionManager extends EventEmitter {
     return false;
   }
 
+  clearQuestion(id: string) {
+    const e = this.entries.get(id);
+    if (e?.remoteScreen) {
+      e.remoteScreen.dispose();
+      e.remoteScreen = undefined;
+    }
+  }
+
+  private agentWaiting(id: string) {
+    const e = this.entries.get(id);
+    if (!e?.proc || !e.meta.managed || !e.meta.alive || e.meta.status !== 'waiting' || this.atShell(id)) return;
+    if (/sign in|authentication|password|api key/i.test(e.meta.waitingReason ?? '')) return;
+    if (e.trustWaiting) return e;
+    if (!this.running(id)) return;
+    const agent = agentOf(e.meta);
+    if (agent === 'codex' && (e.codexAsk || e.meta.waitingReason === 'Asking you a question')) return e;
+    if (agent === 'gemini' && e.geminiAsk && e.geminiTool) return e;
+    if (agent === 'claude' && e.sawHook) return e;
+  }
+
+  remoteQuestion(id: string) {
+    const e = this.agentWaiting(id);
+    if (!e?.size || e.size.cols > 500 || e.size.rows > 200) return;
+    if (!e.remoteScreen) {
+      e.remoteScreen = new AgentQuestionScreen(e.size.cols, e.size.rows, e.trustWaiting ? TRUST_HEAD : undefined, () => this.emit('question', id));
+      e.remoteScreen.write(e.buffer);
+    }
+    return e.remoteScreen.question();
+  }
+
+  async answerQuestion(id: string, question: string, choice: number, allowed: () => boolean) {
+    const e = this.agentWaiting(id);
+    const screen = e?.remoteScreen;
+    const proc = e?.proc;
+    if (!e || !screen || !proc) throw new Error('The chat is no longer asking this question.');
+    await screen.answer(question, choice,
+      () => allowed() && this.agentWaiting(id) === e && e.proc === proc && e.remoteScreen === screen,
+      (key) => key.startsWith('\x1b[') ? proc.write(key) : this.write(id, key));
+  }
+
   write(id: string, data: string) {
     const e = this.entries.get(id);
     if (!e?.proc) return;
+    e.remoteScreen?.invalidate();
     e.proc.write(data);
     // What is typed but not sent yet; keys and reports of the terminal (Esc, arrows, mouse, focus) are not text.
     const pasted = data.startsWith('\x1b[200~');
@@ -1636,6 +1688,10 @@ export class SessionManager extends EventEmitter {
     const same = e.size?.cols === c && e.size?.rows === r;
     try {
       p.resize(c, r);
+      if (!same && e.remoteScreen) {
+        if (c > 500 || r > 200) this.clearQuestion(id);
+        else e.remoteScreen.resize(c, r);
+      }
       e.size = { cols: c, rows: r };
       // Views that show it at its own size (the overview's chats) follow it.
       if (!same) this.emit('size', { id, cols: c, rows: r });
@@ -1899,6 +1955,7 @@ export class SessionManager extends EventEmitter {
   interrupt(id: string): boolean {
     const e = this.entries.get(id);
     if (!e?.proc || !this.running(id)) return false;
+    e.remoteScreen?.invalidate();
     e.proc.write('\x1b');
     return true;
   }
