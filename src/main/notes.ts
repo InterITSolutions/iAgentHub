@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentKind, ProjectNote, ProjectNotesGroup } from '../shared/types';
-import { gitRemoteOf } from './devices/syncdata';
+import { AGENT_KINDS } from '../shared/agents';
 
 /**
  * Project notes: what every agent should know about a project, shared by Claude, Codex and Gemini and kept the same
@@ -12,7 +12,9 @@ import { gitRemoteOf } from './devices/syncdata';
  * so a new Codex chat knows what Claude found out yesterday. Agents read and add notes through iAgentHub (/notes);
  * the user sees, writes and removes them in Settings → Project notes.
  *
- * A project is known by its Git origin, or by its folder name, so it is the same project on every computer.
+ * A project is known by its folder on this computer (for a Git worktree, the folder of its main working copy), never by a
+ * name or a Git origin another folder could copy. On the other computers a note goes to the project only through the
+ * folders mapped in Settings → Devices, the same way as conversations.
  */
 
 const MAX_TEXT = 1500;
@@ -20,12 +22,55 @@ const MAX_PER_PROJECT = 300;
 /** How much of the notes an agent gets in one answer. */
 const MAX_ANSWER = 24_000;
 
+const samePath = (a: string, b: string) => (process.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase());
+
+/** The folder of the main working copy when `dir` holds a Git worktree (its .git is a file pointing into <main>/.git/worktrees). */
+function mainOfWorktree(dir: string): string | null {
+  try {
+    const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(path.join(dir, '.git'), 'utf8'));
+    if (!m) return null;
+    const gitdir = path.resolve(dir, m[1].trim());
+    const worktrees = path.dirname(gitdir);
+    const dotGit = path.dirname(worktrees);
+    if (path.basename(worktrees) !== 'worktrees' || path.basename(dotGit) !== '.git') return null;
+    return path.dirname(dotGit);
+  } catch {
+    return null;
+  }
+}
+
 export function projectKey(cwd: string): string {
   const home = path.resolve(os.homedir());
   const c = path.resolve(cwd);
-  const same = process.platform === 'linux' ? c === home : c.toLowerCase() === home.toLowerCase();
-  if (same) return '~';
-  return gitRemoteOf(c) || path.basename(c).toLowerCase();
+  if (samePath(c, home)) return '~';
+  // The Git working copy the folder is in, but never the home folder or above it (a home folder can be a Git repository itself).
+  for (let d = c; !samePath(d, home); ) {
+    try {
+      const st = fs.statSync(path.join(d, '.git'));
+      if (st.isDirectory()) return d;
+      if (st.isFile()) return mainOfWorktree(d) ?? d;
+    } catch {
+      /* no .git here */
+    }
+    const up = path.dirname(d);
+    if (up === d) break;
+    d = up;
+  }
+  return c;
+}
+
+/** A note as kept: only known fields, each cut to size (also for notes from another computer). */
+function cleanNote(id: string, n: ProjectNote, project = n.project): ProjectNote {
+  return {
+    id,
+    project,
+    projectName: String(n.projectName ?? '').slice(0, 120),
+    text: cleanText(n.text),
+    at: n.at,
+    agent: AGENT_KINDS.includes(n.agent as AgentKind) ? n.agent : undefined,
+    chat: typeof n.chat === 'string' ? n.chat.slice(0, 80) : undefined,
+    device: String(n.device ?? '').slice(0, 80),
+  };
 }
 
 const cleanText = (t: string) =>
@@ -42,7 +87,7 @@ export class ProjectNotes extends EventEmitter {
     super();
     try {
       const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { items?: Record<string, ProjectNote> };
-      for (const [id, n] of Object.entries(raw.items ?? {})) if (this.valid(n)) this.items[id] = { ...n, id };
+      for (const [id, n] of Object.entries(raw.items ?? {})) if (this.valid(n)) this.items[id] = cleanNote(id, n);
     } catch {
       /* none yet */
     }
@@ -50,7 +95,7 @@ export class ProjectNotes extends EventEmitter {
 
   private valid(n: unknown): n is ProjectNote {
     const x = n as ProjectNote;
-    return !!x && typeof x.project === 'string' && !!x.project && typeof x.text === 'string' && !!x.text.trim() && typeof x.at === 'number';
+    return !!x && typeof x.project === 'string' && !!x.project && x.project.length < 1000 && typeof x.text === 'string' && !!x.text.trim() && typeof x.at === 'number' && Number.isFinite(x.at);
   }
 
   private save() {
@@ -68,7 +113,7 @@ export class ProjectNotes extends EventEmitter {
   forFolder(cwd: string): ProjectNote[] {
     const key = projectKey(cwd);
     return Object.values(this.items)
-      .filter((n) => n.project === key)
+      .filter((n) => samePath(n.project, key))
       .sort((a, b) => a.at - b.at);
   }
 
@@ -84,7 +129,8 @@ export class ProjectNotes extends EventEmitter {
   }
 
   add(cwd: string, text: string, by: { agent?: AgentKind; chat?: string; device: string }): ProjectNote {
-    return this.addTo(projectKey(cwd), path.basename(path.resolve(cwd)), text, by);
+    const key = projectKey(cwd);
+    return this.addTo(key, key === '~' ? 'Home folder' : path.basename(key), text, by);
   }
 
   /** Into a project known by its key (Settings → Project notes). */
@@ -108,7 +154,7 @@ export class ProjectNotes extends EventEmitter {
   /** Only a note of this project (an agent can not remove notes of other projects). */
   remove(id: string, cwd?: string): boolean {
     const n = this.items[id];
-    if (!n || (cwd && n.project !== projectKey(cwd))) return false;
+    if (!n || (cwd && !samePath(n.project, projectKey(cwd)))) return false;
     delete this.items[id];
     this.save();
     return true;
@@ -158,12 +204,22 @@ export class ProjectNotes extends EventEmitter {
     return { items: { ...this.items }, times };
   }
 
-  applySynced(set: Record<string, unknown>, del: string[]): string[] {
+  /** What is compared between computers: the folder differs per computer. */
+  static syncHash(v: unknown): unknown {
+    const n = v as ProjectNote;
+    return { ...n, project: n?.project === '~' ? '~' : '' };
+  }
+
+  /** `mapCwd`: the folder here of a folder of the other computer (Settings → Devices), or null when it is not mapped. */
+  applySynced(set: Record<string, unknown>, del: string[], mapCwd: (remote: string) => string | null): string[] {
     const done: string[] = [];
     for (const [id, v] of Object.entries(set)) {
-      if (!this.valid(v)) continue;
+      if (!this.valid(v) || typeof id !== 'string' || id.length > 80) continue;
       const n = v as ProjectNote;
-      this.items[id] = { id, project: n.project, projectName: String(n.projectName ?? '').slice(0, 120), text: cleanText(n.text), at: n.at, agent: n.agent, chat: n.chat, device: String(n.device ?? '').slice(0, 80) };
+      // Only into a project this computer has: a note of a folder that is not mapped here waits until it is.
+      const local = n.project === '~' ? '~' : mapCwd(n.project);
+      if (!local) continue;
+      this.items[id] = cleanNote(id, n, local === '~' ? '~' : projectKey(local));
       done.push(id);
     }
     for (const id of del) {

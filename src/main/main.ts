@@ -508,7 +508,8 @@ function syncCollections(hubDir: string): Record<string, Collection> {
     projectNotes: {
       group: 'conversations',
       read: () => notes.syncItems(),
-      apply: (set, del) => notes.applySynced(set, del),
+      hashOf: (n) => ProjectNotes.syncHash(n),
+      apply: (set, del, ctx) => notes.applySynced(set, del, (c) => ctx.mapCwd(c)),
     },
     schedules: {
       group: 'settings',

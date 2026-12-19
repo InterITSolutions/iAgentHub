@@ -1,6 +1,17 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.50',
+    date: '19 Dec 2026',
+    items: [
+      "Project notes belong to a project's folder: a folder that only has the same name or the same Git origin never sees them, and a Git worktree uses the notes of the project it was made from. On your other computers a note goes only to a folder you mapped in Settings → Devices, the same way as conversations",
+      "When another agent goes on after a usage limit, the new chat keeps the limits of the one it continues: a chat that another chat opened can not open chats itself, and a team member or a Cross-check is never handed over",
+      "Sync files never writes a file or folder named .git, .hg or .svn, at any depth, and notes from another computer are checked before they are kept",
+      "The field for a new note in Settings → Project notes looks like the other fields",
+      "README: screenshots and a short animation, and the list of what iAgentHub does sorted by topic",
+    ],
+  },
+  {
     version: '1.6.49',
     date: '19 Dec 2026',
     items: [

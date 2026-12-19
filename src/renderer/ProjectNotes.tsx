@@ -40,7 +40,7 @@ export function ProjectNotesPanel() {
       <p className="set-intro">
         Notes about a project that every agent shares: Claude, Codex and Gemini read them before they start work in the project and add what a later chat should know, such as
         decisions, why something is done the way it is, and problems solved with their cause. So a new Codex chat knows what Claude found out yesterday. The notes are kept the same
-        on your other computers (Settings → Devices). A project is known by its Git origin, or else by its folder name.
+        on your other computers for the folders you mapped there (Settings → Devices). A project is its folder; a Git worktree belongs to the project it was made from.
       </p>
       <div className="dev-actions">
         <button

@@ -167,12 +167,14 @@ export class Autopilot {
     if (!agent) throw new Error('No other agent can take the work over now: it is not installed, or its limit is used up too.');
     if (agent === asAgent(s.agent)) throw new Error(`This is already a ${AGENT_LABEL[agent]} chat.`);
     if (this.o.agentReady && !this.o.agentReady(agent)) throw new Error(`${AGENT_LABEL[agent]} is not installed on this computer (Settings → Programs).`);
+    if (s.team || s.reviewerOf) throw new Error('A team member or a Cross-check is not handed over; its manager or the chat it checks decides.');
     const base = this.o.name(s).replace(/ \((Claude|Codex|Gemini)\)$/, '');
     const newId = this.m.create({
       agent,
       cwd: s.worktreePath && fs.existsSync(s.worktreePath) ? s.worktreePath : s.cwd,
       name: `${base.slice(0, 60)} (${AGENT_LABEL[agent]})`,
-      openedBy: { id: s.id, name: base.slice(0, 60), byUser: true },
+      // A chat another chat opened may not open chats itself; the one that goes on with its work may not either.
+      openedBy: { id: s.id, name: base.slice(0, 60), byUser: !s.openedBy || !!s.openedBy.byUser },
       prompt: limitHandoverPrompt(s, agent),
       cols: 140,
       rows: 38,

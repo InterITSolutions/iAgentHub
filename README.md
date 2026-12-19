@@ -1,47 +1,100 @@
 # iAgentHub
 
-A desktop app for Windows and Mac that runs several [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [OpenAI Codex](https://github.com/openai/codex) and Google Gemini ([Antigravity CLI](https://antigravity.google/docs)) instances side by side and shows what each one is doing.
+One window for all your AI coding agents. iAgentHub runs [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [OpenAI Codex](https://github.com/openai/codex) and Google Gemini ([Antigravity CLI](https://antigravity.google/docs)) side by side on Windows, macOS and Linux, shows what each one is doing, and lets them work together.
 
 > iAgentHub is an independent, unofficial project. It is not made, endorsed or supported by Anthropic, OpenAI or Google. Claude and Claude Code are trademarks of Anthropic, PBC; Codex and ChatGPT are trademarks of OpenAI; Gemini and Antigravity are trademarks of Google LLC. You need your own Claude Code, Codex or Antigravity CLI installation and account.
 
+![iAgentHub with chats of Claude, Codex and Gemini in four projects](docs/images/main.png)
+
+**[Download the latest version](../../releases/latest)** for Windows, macOS or Linux. Free and open source.
+
+## At a glance
+
+- **Every agent in one list.** Claude, Codex and Gemini chats with live status: working, needs you, ready. A chat that answered while you were in another one stays marked until you open it.
+- **Agents that work together.** A shared chat where Claude, Codex and Gemini hear each other, a manager with a team of workers on their own Git branches, and Cross-check: one agent reviews another's changes before anything is pushed.
+- **Project notes all agents share.** What one agent learns about a project (how to build it, decisions, things to avoid) the next chat reads, whichever agent it is and on whichever of your computers.
+- **No waiting for a limit.** When a usage limit stops a chat, another agent can go on with the work right away, with a handover made from the conversation.
+- **Your computers in sync.** Pair your PC and your laptop: conversations, settings, project files and Git projects stay the same, and a chat from one computer can be continued on the other.
+- **Safe server work.** Agents run commands on your servers through Remote Desktop Manager or Devolutions Server without ever seeing a password, only after you approve, and every command is listed.
+- **While you are away.** A queue of next messages, tasks at a set time, and Telegram: answer your agents from your phone.
+- **Files, Git and an editor** next to each chat, with undo for what an agent changed.
+
+## Screenshots
+
+**A chat that answered while you were in another one is marked until you open it.**
+
+![A Gemini chat finishes and is marked in the list until it is opened](docs/images/unread-chats.png)
+
+**Up to 8 chats side by side, Claude, Codex and Gemini mixed, with one message to all of them.**
+
+![Four chats side by side](docs/images/side-by-side.png)
+
+**The Overview: every open chat on one live map, and who needs you.**
+
+![The Overview map of all chats](docs/images/overview.png)
+
+**Project notes: what every agent knows about a project.**
+
+![Settings, Project notes](docs/images/project-notes.png)
+
 ## What it does
 
-- **A bar on the far left.** Instances, Groups, Teams and Projects change what the list next to it shows: groups as cards with what their instances do, teams with their manager and workers, and your projects as a folder tree with what runs in each. Past conversations, Today, Board and Settings open from there too. Drag the line between the list and the terminal to make the list wider or narrower. **Active** next to the search shows only the instances that run.
+### Chats and agents
+
 - **Many instances, one window.** Every instance gets its own terminal. The list shows its topic, project, Git branch, how full its context is, and its status: **Working**, **Needs you**, **Ready** or **Closed**. When one finishes or needs you while you look at another, it stays marked in the list with a dot until you open it, a notification appears, and a short sound if you want one (Settings → Terminal and alerts → Sounds: a tune of its own for needs you, a server request, an error and done).
-- **Groups.** Right-click an instance to put it in a group, for example all the chats of one project, Claude and Codex mixed, open or closed. Fold a group away until you need it; double-click its name to rename it, right-click it to open or message all its instances, give it a colour, and keep notes and tasks. The search at the top finds instances by name, folder and branch, and by what was said in their conversations.
 - **Claude Code, Codex or Gemini.** Pick the agent for each instance. All show the same way: a Claude, Codex or Gemini tag, status, task, last answer and changed files. iAgentHub installs Codex and signs it in with your ChatGPT account, and installs Google's Antigravity CLI (Gemini, Gemini 4 Neon included) and signs it in with your Google account.
+- **A bar on the far left.** Instances, Groups, Teams and Projects change what the list next to it shows: groups as cards with what their instances do, teams with their manager and workers, and your projects as a folder tree with what runs in each. Past conversations, Today, Board and Settings open from there too. Drag the line between the list and the terminal to make the list wider or narrower. **Active** next to the search shows only the instances that run.
+- **Groups.** Right-click an instance to put it in a group, for example all the chats of one project, Claude and Codex mixed, open or closed. Fold a group away until you need it; double-click its name to rename it, right-click it to open or message all its instances, give it a colour, and keep notes and tasks. The search at the top finds instances by name, folder and branch, and by what was said in their conversations.
 - **Sub-agents.** The helpers Claude runs inside a chat (and Gemini's helper conversations) show under that chat, set apart from chats: what each was asked, for how long and what it does now. When they finish they fold into one line; above the chat's terminal you see what each was asked and answered.
-- **Queue.** Line up what comes next. Each message goes out when the instance is ready, or to another instance when this one is, with its last answer if you want. The queue waits while a question is open, while you have typed something, and after iAgentHub was closed.
-- **Continue after a limit.** Turned on for an instance, it goes on by itself when the usage limit that stopped it is over. Or let another agent go on right away (Settings → Claude, Codex and Gemini → When a usage limit stops an agent): Auto picks the agent with the most of its limits left. The stopped agent can not write a handover any more, so iAgentHub makes one from its conversation (what you asked, its last answers, the files it changed), and the new chat opens under it and goes on with the next step.
-- **Project notes.** Claude, Codex and Gemini share what they learn about a project: how to build and test it, decisions you made, things to avoid. Each reads the notes before it starts and adds what the next chat should know, so a new chat, another agent or your other computer does not start from zero. See and edit them in Settings → Project notes. Notes never hold passwords or keys.
-- **Undo.** Files shows what each request to Claude Code changed and puts it back, without Git. A file changed since then is never overwritten. Changes made by commands are not covered.
 - **Side by side.** Up to 8 terminals at once, Claude and Codex mixed, as a grid, columns or rows. Each has a bar with its status, and one message can go to all of them.
-- **Team.** Start several instances on one project at once, each with its own task and, with Git, its own working copy. They open side by side. Or give one task to Claude and Codex and compare. **Review and merge** shows what each changed on its branch, merges the finished ones, and can ask one instance to review the others.
+- **Overview.** A live map of every open instance, grouped by team and group, with what each one does, what it last said and who needs you. Click one and its chat unfolds over the map from where it stands, with a light between them; up to 4 can be open, moved, resized and folded. Watch them work, type in their terminals or send them a message. Above the list it shows what needs an eye: a server an agent asks for (allow or deny it right there), approved times, the next scheduled tasks, iMonitoring and Cross-check. Scroll to zoom, drag to move.
+- **Two screens.** Open the whole app a second time (the two-squares button at the top, or **New window** above a chat), with its own list of chats, and put it on your other screen; the overview can have a window of its own too. In the overview, rest the pointer on an agent for a small live look at its chat. They open again where they were when iAgentHub starts. When the same chat shows in two windows, the one you use sets its size and the other follows.
+- **Voice dictation.** Speak instead of typing: the microphone above every chat turns what you say into text, through your own speech server, ours, or OpenAI (see [Voice dictation](#voice-dictation)).
+- **Past conversations.** Claude and Codex conversations in one list, also the older Codex conversations Codex packs to save space. Search them by title and full text and continue them (old packed Codex conversations by title, first request and folder). Right-click one to remove it from the list (it stays saved) or to delete it for good, after a confirmation.
+- **Today, Board and Statistics.** What was done on a day by project, with commits; all instances by what they are doing; tokens by day, project and agent.
+
+### Agents that work together
+
 - **Shared chat with Claude, Codex and Gemini.** Above a chat, click Codex, Gemini or Claude. The other agent opens beside it in the same folder and is told what was said; up to all three can join. Each keeps its own conversation; iAgentHub passes on what the others said, so from one box you write to one of them, to any two or to all and switch between them without any losing track.
+- **Team.** Start several instances on one project at once, each with its own task and, with Git, its own working copy. They open side by side. Or give one task to Claude and Codex and compare. **Review and merge** shows what each changed on its branch, merges the finished ones, and can ask one instance to review the others.
 - **Team with a manager.** Talk the work through with a manager agent (Claude or Codex, with the model you choose). It proposes a team: how many workers, each one's role, agent and model (Claude Opus, Sonnet, Haiku, or Codex and its models when it is installed), its part of the code and its task. Change the plan or send it back; when you start it, all workers open at once, each on its own branch. Their reports go to the manager, which gives the next tasks and merges the work into its branch. It watches the team (state, tokens, plan limits), is told when a worker is stuck, waits for you or stops, and can stop a worker's current step to ask what is wrong; a worker with a question asks the manager. When it says the team is done, you review and merge that one branch.
 - **A chat opens a chat.** In any chat, ask the agent to open another one with a task, for example "open a Codex chat that writes the tests". It picks Claude or Codex and the model, and the same folder or its own Git branch when both change code. iAgentHub asks you before it opens; you can let that chat open more without asking for 30 minutes. The new chat starts on the task at once, and its answers come back to the first chat as reports, so that one can send the next task, check what it does or stop it. In the list they show under the chat that opened it, set in, like a team's workers under its manager. A chat opened this way can not open more.
 - **New chat from here.** Right-click a chat, or click the + on its row, to open a new chat in the same folder, shown under it. It gets the end of that conversation, so it knows what was said; without a first message it sums up where things stand and waits for you. Its answers stay in it, and it may open chats itself.
-- **Overview.** A live map of every open instance, grouped by team and group, with what each one does, what it last said and who needs you. Click one and its chat unfolds over the map from where it stands, with a light between them; up to 4 can be open, moved, resized and folded. Watch them work, type in their terminals or send them a message. Above the list it shows what needs an eye: a server an agent asks for (allow or deny it right there), approved times, the next scheduled tasks, iMonitoring and Cross-check. Scroll to zoom, drag to move.
-- **Two screens.** Open the whole app a second time (the two-squares button at the top, or **New window** above a chat), with its own list of chats, and put it on your other screen; the overview can have a window of its own too. In the overview, rest the pointer on an agent for a small live look at its chat. They open again where they were when iAgentHub starts. When the same chat shows in two windows, the one you use sets its size and the other follows.
 - **Cross-check.** Turn it on in Settings → Claude, Codex and Gemini, and before an agent pushes, makes a release or deploys, another agent checks its latest changes: Codex checks Claude's (Gemini when Codex is not installed), and Claude checks Codex's and Gemini's. The check opens as a chat under the one it checks and only reads; what it finds goes back to the agent that wrote the code, which fixes it and tries again. Claude and Gemini are stopped until the check passes; Codex is told to ask first and is checked right after when it does not. **Push anyway** lets one go without the check.
-- **Telegram.** A message on your phone when an instance needs you, finishes or stops, with its answer. Reply to it to answer the instance from anywhere; the answer to what you send comes back to the same chat.
-- **Your other computers.** Pair iAgentHub on your other computers, in the same network or over a VPN, and they keep each other up to date: conversations, the instance list, settings and instructions. A conversation open on one computer can be taken over on another.
-- **Today, Board and Statistics.** What was done on a day by project, with commits; all instances by what they are doing; tokens by day, project and agent.
+- **Project notes.** Claude, Codex and Gemini share what they learn about a project: how to build and test it, decisions you made, things to avoid. Each reads the notes before it starts and adds what the next chat should know, so a new chat, another agent or your other computer does not start from zero. See and edit them in Settings → Project notes. Notes never hold passwords or keys.
+- **Continue after a limit.** Turned on for an instance, it goes on by itself when the usage limit that stopped it is over. Or let another agent go on right away (Settings → Claude, Codex and Gemini → When a usage limit stops an agent): Auto picks the agent with the most of its limits left. The stopped agent can not write a handover any more, so iAgentHub makes one from its conversation (what you asked, its last answers, the files it changed), and the new chat opens under it and goes on with the next step.
+
+### While you are away
+
+- **Queue.** Line up what comes next. Each message goes out when the instance is ready, or to another instance when this one is, with its last answer if you want. The queue waits while a question is open, while you have typed something, and after iAgentHub was closed.
 - **Saved prompts and scheduled tasks.** Messages you send often, one click away. Tasks that start an instance at a set time, for example every weekday at 08:00. Turn on **Same chat every time** and each run goes on in the chat of the first run, so it knows what it found before; off, each run starts a new chat. A chat can plan one too when you ask it ("post this on Thursday at 15:03"): you approve it in a window that shows the whole task, and at its time that same chat goes on with it, with everything said before. They run every day, on the days you pick, or once; a task for one time is removed from the list once it has started, and its chat shows what it did. Tasks are kept across updates and restarts; one missed while iAgentHub was not running is shown with **Run now**. Turn on **Start when you sign in to Windows** in Settings → General so they also run after the computer restarts (someone still has to sign in).
+- **Telegram.** A message on your phone when an instance needs you, finishes or stops, with its answer. Reply to it to answer the instance from anywhere; the answer to what you send comes back to the same chat.
+- **Plan usage.** The top bar shows how much of your Claude plan's 5-hour and weekly limit is used and when each starts again, and the same for Codex. When a limit is reached it shows when you can continue, and a notification tells you when Claude is available again. (Pro and Max plans; Claude Code reports it after each answer, Codex writes it into its conversation files.)
+
+### Files, code and Git
+
 - **Files and editor.** A panel next to the terminal lists the files Claude created or changed and what Git would commit. Click one to open it in the editor, see Claude's changes side by side, edit and save, or ask Claude about the selected code. Claude can also open a file there when you ask it to.
+- **Undo.** Files shows what each request to Claude Code changed and puts it back, without Git. A file changed since then is never overwritten. Changes made by commands are not covered.
+- **Git and GitHub.** See changes, commit, push and browse history. Connect your GitHub account and publish a project as private or public, with a check for passwords and keys first.
 - **Image and video preview.** Pictures, videos and sounds an agent makes open in the same place: zoom and move an image, copy it, or play a video. New ones show as thumbnails in Files, and a click on a media path in the terminal opens it.
 - **Images for the agent.** Paste a screenshot with Ctrl+V or drop images and files onto the window, also from a browser. The agent gets them as attachments, and the image shows in the preview.
-- **Git and GitHub.** See changes, commit, push and browse history. Connect your GitHub account and publish a project as private or public, with a check for passwords and keys first.
+
+### Your computers
+
+- **Your other computers.** Pair iAgentHub on your other computers, in the same network or over a VPN, and they keep each other up to date: conversations, the instance list, settings and instructions. A conversation open on one computer can be taken over on another, always with its latest messages. The files of projects without Git can be kept the same on both, and Git projects are pulled to the same version before you go on (see [Devices](#devices)).
+
+### Connections (all optional)
+
 - **Server access (Windows, optional).** Claude can run commands on servers saved in Remote Desktop Manager, over SSH or through the Proxmox API, without ever seeing their passwords. Optionally the servers come from a Devolutions Server or Devolutions Hub Business instead, with an application key, so Remote Desktop Manager does not have to be installed. You choose which servers it may ask for, and for each server whether Claude, Codex or both may ask, and approve each one for a single command, 30 minutes, 2 hours or 8 hours, or let a server run reading commands (or everything) without asking. Every command is listed. A server you tick is for Claude Code unless you choose otherwise.
 - **iMonitoring (optional).** Connect your iMonitoring with an API key of a tenant (or several). Claude and Codex read its devices, alarms, history and, where iMonitoring gives them, its security findings (vulnerabilities) through iAgentHub without seeing the key; only read requests are sent, and every request is listed. A daily check can look at the alarms each morning and, with your approval, into the server behind one. Or let a chat look into each new problem by itself, reading only, and plan the fix as a maintenance time you approve.
 - **Google (optional).** Connect Gmail, Calendar, Drive, Docs and Sheets to Claude Code, Codex or both. Every email Claude writes gets your signature, either your Gmail signature exactly as it is or one saved in the app. An email is never sent without your OK.
-- **Plan usage.** The top bar shows how much of your Claude plan's 5-hour and weekly limit is used and when each starts again, and the same for Codex. When a limit is reached it shows when you can continue, and a notification tells you when Claude is available again. (Pro and Max plans; Claude Code reports it after each answer, Codex writes it into its conversation files.)
 - **Microsoft 365 (optional).** Outlook mail and calendar, OneDrive, SharePoint and Teams through the agents' own accounts: the Microsoft 365 connector of your Claude account, and the Microsoft apps in Codex. iAgentHub never signs in to Microsoft. With Claude Code it adds your signature to Outlook mail and asks you before an email, a Teams message or a calendar change goes out.
 - **A browser for the agents.** In Settings → Browser, let Claude use your Chrome through Claude in Chrome, and give Codex Playwright, which opens its own browser window. You watch what they do on each page. iAgentHub installs what is missing: Google Chrome, Node.js, and Playwright in Codex.
-- **Past conversations.** Claude and Codex conversations in one list, also the older Codex conversations Codex packs to save space. Search them by title and full text and continue them (old packed Codex conversations by title, first request and folder). Right-click one to remove it from the list (it stays saved) or to delete it for good, after a confirmation.
+
+### The app itself
+
 - **New versions.** iAgentHub tells you when a new release is out and, on Windows, installs it with one click. The installer says whether it installs or updates, and from which version to which.
 - **Everything in one data folder.** Settings shows where every piece of Claude data is stored and can move it into one folder that you back up.
-
 ## Install
 
 Download the latest version from [Releases](../../releases):

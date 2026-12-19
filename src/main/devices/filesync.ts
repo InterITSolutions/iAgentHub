@@ -73,7 +73,7 @@ const bare = (p: string) => p.toLowerCase().replace(/[. ]+$/, '');
 export function skipped(rel: string): boolean {
   const parts = rel.split('/');
   const name = parts[parts.length - 1];
-  return SKIP_FILE.test(name) || parts.slice(0, -1).some((p) => SKIP_DIRS.has(bare(p)));
+  return SKIP_FILE.test(name) || VCS.has(bare(name)) || parts.slice(0, -1).some((p) => SKIP_DIRS.has(bare(p)));
 }
 
 /**
@@ -81,16 +81,18 @@ export function skipped(rel: string): boolean {
  * Never written, so a file from the other computer can not end up in .git or another folder that is left out.
  */
 const UNSAFE_SEGMENT = /[. ]$|~\d|:/;
+/** Never a file or folder of these names, at any depth: a file named .git can point Git at another folder (and its hooks). */
+const VCS = new Set(['.git', '.hg', '.svn']);
 
 /** A path inside the folder from the other computer, only if it is one this computer would sync too. */
 export function fileIn(root: string, rel: unknown): string | null {
   if (typeof rel !== 'string' || !rel || skipped(rel)) return null;
-  if (rel.split('/').some((p) => UNSAFE_SEGMENT.test(p))) return null;
+  if (rel.split('/').some((p) => UNSAFE_SEGMENT.test(p) || VCS.has(bare(p)))) return null;
   const abs = safeJoin(root, rel);
   if (!abs) return null;
   // Checked again on the path as it is resolved: no folder in it may be one that is left out.
   const below = path.relative(path.resolve(root), path.resolve(abs)).split(/[\\/]+/);
-  if (below.slice(0, -1).some((p) => SKIP_DIRS.has(bare(p)))) return null;
+  if (below.slice(0, -1).some((p) => SKIP_DIRS.has(bare(p))) || below.some((p) => VCS.has(bare(p)))) return null;
   return abs;
 }
 

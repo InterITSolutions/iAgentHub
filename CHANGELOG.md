@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.50 (19 Dec 2026)
+
+- Project notes belong to a project's folder: a folder that only has the same name or the same Git origin never sees them, and a Git worktree uses the notes of the project it was made from. On your other computers a note goes only to a folder you mapped in Settings → Devices, the same way as conversations
+- When another agent goes on after a usage limit, the new chat keeps the limits of the one it continues: a chat that another chat opened can not open chats itself, and a team member or a Cross-check is never handed over
+- Sync files never writes a file or folder named .git, .hg or .svn, at any depth, and notes from another computer are checked before they are kept
+- The field for a new note in Settings → Project notes looks like the other fields
+- README: screenshots and a short animation, and the list of what iAgentHub does sorted by topic
+
 ## 1.6.49 (19 Dec 2026)
 
 - Project notes (Settings → Project notes): Claude, Codex and Gemini share what they learn about a project. Each reads the project's notes before it starts, and adds what the next chat should know: how to build and test, decisions you made, things to avoid. A note one agent writes is there for the others, also in new chats and on your other computers. See, add, change and remove them in Settings; notes never hold passwords or keys
