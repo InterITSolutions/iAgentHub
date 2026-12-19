@@ -1,0 +1,125 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { SessionManager } from '../sessions';
+import type { Autopilot } from '../autopilot';
+import type { AgentKind, HubSession, RemoteChatAction, RemoteChatStart, RemoteChatView } from '../../shared/types';
+import { isNetworkPath } from '../media';
+import { gitRemoteOf, isDir, isWinPath, rebase, under, UUID_RE } from './syncdata';
+
+export interface ChatHost {
+  start(input: RemoteChatStart, delegated: boolean): string;
+  view(id: string): RemoteChatView | undefined;
+  act(id: string, action: RemoteChatAction, from: string, text?: string): void;
+}
+
+export function sessionChats(
+  sessions: Pick<SessionManager, 'create' | 'list' | 'kill' | 'interrupt'>,
+  queue: Pick<Autopilot, 'add'>,
+  approval: (id: string) => string | undefined,
+  name: (s: HubSession) => string,
+  checkAgent: (agent: AgentKind) => void,
+): ChatHost {
+  const find = (id: string) => sessions.list().find((s) => s.id === id && s.managed && s.alive && s.status !== 'ended');
+  return {
+    start(input, delegated) {
+      checkAgent(input.agent);
+      return sessions.create({
+        ...input, cols: 140, rows: 38,
+        // Child chats get no opener privileges. Never route reports to a peer-supplied local id.
+        openedBy: delegated ? { id: 'remote', name: input.name || 'Remote chat' } : undefined,
+      });
+    },
+    view(id) {
+      const s = find(id);
+      if (!s) return;
+      const pending = approval(id);
+      return chatView({
+        id, agent: s.agent ?? 'claude', name: name(s), conversation: s.claudeSessionId,
+        status: pending ? 'waiting' : s.status,
+        reason: pending || s.waitingReason || (s.status === 'waiting' ? 'The agent needs an answer.' : s.activity),
+        answer: s.lastAssistant, queued: s.queue?.length ?? 0, paused: s.queuePaused,
+      });
+    },
+    act(id, action, from, text) {
+      if (action === 'close') return sessions.kill(id);
+      if (action === 'stop') {
+        if (!sessions.interrupt(id)) throw new Error('The agent is not running.');
+        return;
+      }
+      const s = find(id);
+      if (!s || !text) throw new Error('Cannot send this message.');
+      if ((s.queue?.length ?? 0) >= 50) throw new Error('The queue is full.');
+      queue.add(id, { text, from });
+    },
+  };
+}
+
+export function localPath(folder: string) {
+  return !isNetworkPath(folder) && path.isAbsolute(folder) && isWinPath(folder) === (process.platform === 'win32');
+}
+
+/** Unlike history sync, a matching folder name alone must never choose where to run code. */
+export function chatFolder(remote: string, origin: string, mappings: Record<string, string>, projects: string[], root: string) {
+  const match = Object.keys(mappings).filter((r) => under(remote, r)).sort((a, b) => b.length - a.length)[0];
+  if (match) {
+    const base = mappings[match];
+    const cwd = rebase(remote, match, base);
+    return localPath(base) && under(cwd, base) && isDir(cwd) ? cwd : null;
+  }
+  if (origin) {
+    const candidates = new Set(projects);
+    if (localPath(root)) {
+      try {
+        for (const d of fs.readdirSync(root, { withFileTypes: true })) {
+          if (d.isDirectory() && !d.name.startsWith('.')) candidates.add(path.join(root, d.name));
+        }
+      } catch {
+        /* no projects folder */
+      }
+    }
+    const matches = [...candidates].filter((c) => localPath(c) && isDir(c) && gitRemoteOf(c) === origin);
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) return matches.includes(remote) ? remote : null;
+  }
+  if (!localPath(remote) || !isDir(remote)) return null;
+  const here = origin && gitRemoteOf(remote);
+  return here && here !== origin ? null : remote;
+}
+
+export function message(text: unknown) {
+  if (typeof text !== 'string' || !text.trim() || text.length > 20_000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text))
+    throw new Error('Use plain text, up to 20,000 characters.');
+  return text.trim();
+}
+
+/** Rebuild the input here so no team, reviewer, terminal or access options can cross the channel. */
+export function chatInput(a: Record<string, unknown>): RemoteChatStart {
+  const { agent, cwd } = a;
+  if (agent !== 'claude' && agent !== 'codex' && agent !== 'gemini') throw new Error('Choose an agent.');
+  if (typeof cwd !== 'string' || cwd.length > 4096 || isNetworkPath(cwd) || !(isWinPath(cwd) || cwd.startsWith('/')) ||
+      /[\x00-\x1f]/.test(cwd) || cwd.split(/[\\/]/).some((p) => p === '..' || p === '.'))
+    throw new Error('Choose an absolute local project folder.');
+  const model = typeof a.model === 'string' ? a.model.trim() : '';
+  if (model && !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,79}$/.test(model)) throw new Error('Invalid model.');
+  const name = typeof a.name === 'string' ? a.name.trim().slice(0, 120) : '';
+  const prompt = a.prompt == null || a.prompt === '' ? undefined : message(a.prompt);
+  // A first task goes on the agent command line, where a leading dash could be an option.
+  if (prompt?.startsWith('-')) throw new Error('Start the first task with words instead of a dash.');
+  return { agent, cwd, name: name || undefined, model: model || undefined, prompt };
+}
+
+export function chatView(v: Partial<RemoteChatView>): RemoteChatView | undefined {
+  const { id, agent, status, conversation } = v;
+  if (typeof id !== 'string' || !UUID_RE.test(id) || (agent !== 'claude' && agent !== 'codex' && agent !== 'gemini')) return;
+  if (!status || !['starting', 'working', 'waiting', 'idle', 'error'].includes(status)) return;
+  const clip = (s: unknown, n: number) => typeof s === 'string' ? s.slice(0, n) : undefined;
+  return {
+    id, agent, status,
+    name: clip(v.name, 120) || 'Chat',
+    reason: clip(v.reason, 500),
+    answer: clip(v.answer, 20_000),
+    queued: Number.isInteger(v.queued) ? Number(v.queued) : 0,
+    paused: v.paused === true,
+    conversation: typeof conversation === 'string' && UUID_RE.test(conversation) ? conversation : undefined,
+  };
+}

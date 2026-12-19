@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { AgentKind, GitState, HistoryItem, HubSession, ProjectInfo, SearchHit } from '../shared/types';
+import type { AgentKind, DevicePeer, GitState, HistoryItem, HubSession, ProjectInfo, SearchHit } from '../shared/types';
 import { AgentBadge, AgentPicker, AGENT_LABEL, useCodexState, useGeminiState } from './Agents';
 import { errorText, hub, isMac } from './api';
 import { ConfirmButton } from './ui';
@@ -149,13 +149,24 @@ export function NewSessionModal({
   initialCwd,
   onClose,
   onCreate,
+  onRemote,
 }: {
   sessions: HubSession[];
   initialCwd?: string;
   onClose: () => void;
+  onRemote: (peerId: string, id: string) => void;
   onCreate: (o: { cwd: string; name?: string; prompt?: string; worktree?: boolean; agent: AgentKind }) => Promise<void>;
 }) {
   const [agent, setAgent] = useState<AgentKind>('claude');
+  const [peers, setPeers] = useState<DevicePeer[]>([]);
+  const [peerId, setPeerId] = useState('');
+  const [model, setModel] = useState('');
+  const online = peers.filter((p) => p.online);
+  const target = online.find((p) => p.id === peerId);
+  useEffect(() => {
+    void hub.devices().then((st) => setPeers(st.peers));
+    return hub.onDevices((st) => setPeers(st.peers));
+  }, []);
   const [codex] = useCodexState();
   const [gemini] = useGeminiState();
   const [kind, setKind] = useState<'project' | 'new' | 'none'>('project');
@@ -254,6 +265,12 @@ export function NewSessionModal({
     setBusy(true);
     setError('');
     try {
+      if (peerId) {
+        if (!target) throw new Error('The other computer is offline.');
+        const id = await hub.remoteChatStart(peerId, { cwd: cwd.trim(), agent, model, name, prompt: prompt.trim() });
+        onRemote(peerId, id);
+        return;
+      }
       if (agent === 'gemini' && gemini && !gemini.installed) throw new Error('Gemini (the Antigravity CLI) is not installed yet. Install it in Settings → Claude, Codex and Gemini, then start the instance.');
       if (agent === 'codex' && codex && !codex.installed) throw new Error('Codex is not installed yet. Install it in Settings → Claude, Codex and Gemini, then start the instance.');
       const dir = kind === 'none' ? await hub.chatFolder() : kind === 'new' ? await hub.newProject(newName, newIn.trim() || undefined) : cwd.trim();
@@ -270,7 +287,7 @@ export function NewSessionModal({
   };
 
   return (
-    <Modal title="New instance" onClose={onClose} wide>
+    <Modal title="New instance" onClose={() => !busy && onClose()} wide>
       <form
         className="form"
         onSubmit={(e) => {
@@ -278,13 +295,34 @@ export function NewSessionModal({
           void submit();
         }}
       >
+        {(online.length > 0 || peerId) && (
+          <label className="field">
+            <span>Run on</span>
+            <select value={peerId} disabled={busy} onChange={(e) => {
+              setPeerId(e.target.value);
+              setKind('project');
+              setError('');
+            }}>
+              <option value="">This computer</option>
+              {peerId && !target && <option value={peerId} disabled>Offline</option>}
+              {online.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            {peerId && <small className="muted">Choose an existing project. It uses the copy on the other computer. Approve requests there.</small>}
+          </label>
+        )}
         <div className="field agent-field">
           <span>Agent</span>
-          <AgentPicker value={agent} onChange={setAgent} codex={codex} />
-          {agent === 'codex' && codex?.installed && codex.loggedIn === false && <span className="warn-inline">Codex is not signed in; it asks you to sign in when it starts.</span>}
-          {agent === 'gemini' && gemini?.installed && gemini.loggedIn === false && <span className="warn-inline">Gemini is not signed in; it asks you to sign in with Google when it starts.</span>}
+          <AgentPicker value={agent} onChange={(a) => { setAgent(a); setModel(''); }} codex={codex} remote={!!peerId} />
+          {!peerId && agent === 'codex' && codex?.installed && codex.loggedIn === false && <span className="warn-inline">Codex is not signed in; it asks you to sign in when it starts.</span>}
+          {!peerId && agent === 'gemini' && gemini?.installed && gemini.loggedIn === false && <span className="warn-inline">Gemini is not signed in; it asks you to sign in with Google when it starts.</span>}
         </div>
 
+        {peerId ? (
+          <label className="field">
+            <span>Model (optional)</span>
+            <input value={model} placeholder="Agent default" maxLength={80} onChange={(e) => setModel(e.target.value)} />
+          </label>
+        ) : (
         <div className="field">
           <span>Where</span>
           <div className="segmented small new-kind" role="radiogroup" aria-label="Where it works">
@@ -302,6 +340,7 @@ export function NewSessionModal({
           </div>
           {kind === 'none' && <p className="muted small">Just a question or a chat. It works in an empty folder of its own, away from your projects.</p>}
         </div>
+        )}
 
         {kind === 'new' && (
           <>
@@ -340,7 +379,7 @@ export function NewSessionModal({
               No projects in {root || 'the projects folder'}. Pick a folder below, or change the projects folder in Settings.
             </p>
           )}
-          {projects !== null && projects.length > 0 && shown.length === 0 && (
+          {!peerId && projects !== null && projects.length > 0 && shown.length === 0 && (
             <div className="folder-row">
               <button
                 type="button"
@@ -357,7 +396,7 @@ export function NewSessionModal({
           {shown.length > 0 && (
             <div className="projects">
               {shown.map((p) => {
-                const n = runningIn(p.path);
+                const n = peerId ? 0 : runningIn(p.path);
                 return (
                   <button type="button" key={p.path} className={`project ${sameFolder(p.path, cwd) ? 'on' : ''}`} title={p.path} onClick={() => setCwd(p.path)}>
                     <span className="project-name">{p.name}</span>
@@ -382,7 +421,7 @@ export function NewSessionModal({
           </div>
         </label>
 
-        {running.length > 0 && (
+        {!peerId && running.length > 0 && (
           <div className="warn">
             <strong>{running.length === 1 ? `"${displayName(running[0])}" is already working in this folder.` : `${running.length} instances are already working in this folder.`}</strong>{' '}
             {git?.isRepo
@@ -391,7 +430,7 @@ export function NewSessionModal({
           </div>
         )}
 
-        <div className="option">
+        {!peerId && <div className="option">
           <label className={`check ${git?.isRepo ? '' : 'disabled'}`}>
             <input
               type="checkbox"
@@ -418,7 +457,7 @@ export function NewSessionModal({
               {gitBusy ? 'Turning on…' : 'Turn on Git'}
             </button>
           )}
-        </div>
+        </div>}
 
         </>
         )}
@@ -446,10 +485,10 @@ export function NewSessionModal({
         {error && <p className="form-error">{error}</p>}
         <div className="form-actions">
           <span className="hint">{isMac ? '⌘' : 'Ctrl'}+Enter starts it</span>
-          <button type="button" className="btn ghost" onClick={onClose}>
+          <button type="button" className="btn ghost" disabled={busy} onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn primary" disabled={!ready || busy}>
+          <button type="submit" className="btn primary" disabled={!ready || busy || (!!peerId && !target)}>
             {busy ? 'Starting…' : 'Start instance'}
           </button>
         </div>

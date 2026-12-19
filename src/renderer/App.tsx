@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt, SharedChat, Team } from '../shared/types';
+import { RemoteChatModal, RemoteRow } from './RemoteChat';
+import type { RemoteChat, AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt, SharedChat, Team } from '../shared/types';
 import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
 import { TeamBar, TeamPlanModal } from './TeamPlan';
 import { SharedChatBar } from './SharedChat';
@@ -770,6 +771,9 @@ type ModalKind = 'new' | 'team' | 'review' | 'history' | 'settings' | 'git' | 's
  */
 export function App({ secondary = false, startId }: { secondary?: boolean; startId?: string } = {}) {
   const [sessions, setSessions] = useState<HubSession[]>([]);
+  const [remoteChats, setRemoteChats] = useState<RemoteChat[]>([]);
+  const [remote, setRemote] = useState<{ peerId: string; id: string } | null>(null);
+  const currentRemote = remoteChats.find((c) => c.peerId === remote?.peerId && c.id === remote.id);
   const [selectedId, setSelectedId] = useState<string | null>(startId ?? null);
   /** Terminals shown side by side (two or more), in order. */
   /**
@@ -847,11 +851,13 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
 
   useEffect(() => {
     void hub.list().then(setSessions);
+    void hub.remoteChats().then(setRemoteChats);
     void hub.hooks().then(setHooks);
     void hub.prefs().then(setPrefs);
     void hub.info().then((i) => setVersion(i.version));
     const offs = [
       hub.onSessions(setSessions),
+      hub.onRemoteChats(setRemoteChats),
       hub.onPrefs(setPrefs),
       hub.onSound(({ kind, volume }) => playSound(kind, volume)),
       hub.onSelect((id) => {
@@ -943,6 +949,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   const [said, setSaid] = useState<Map<string, string>>(new Map());
   const [searching, setSearching] = useState(false);
   const q = query.trim().toLowerCase();
+  const seenRemote = remoteChats.filter((c) => !q || [c.name, c.peerName, c.answer].join(' ').toLowerCase().includes(q));
   useEffect(() => {
     if (q.length < 2) {
       setSaid(new Map());
@@ -983,12 +990,14 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   const seenActiveGroups = useMemo(() => shownActiveGroups.map((g) => ({ ...g, items: g.items.filter(shows) })).filter((g) => g.items.length), [shownActiveGroups, shows]);
   const seenActive = useMemo(() => shownActive.filter(shows), [shownActive, shows]);
   const seenExternal = useMemo(() => external.filter(shows), [external, shows]);
-  const seenClosed = useMemo(() => shownClosed.filter(shows), [shownClosed, shows]);
+  const seenClosed = useMemo(() => shownClosed.filter((s) => shows(s) && !remoteChats.some((c) =>
+    c.conversation && c.conversation === s.claudeSessionId && c.agent === (s.agent ?? 'claude') && c.peerName === s.openOn
+  )), [shownClosed, shows, remoteChats]);
   const ordered = useMemo(
     () => [...seenGroups.flatMap((g) => (collapsed.has(g.name) ? [] : g.items)), ...seenActive, ...seenExternal, ...seenClosed],
     [seenGroups, collapsed, seenActive, seenExternal, seenClosed],
   );
-  const found = seenGroups.reduce((n, g) => n + g.items.length, 0) + seenActive.length + seenExternal.length + seenClosed.length;
+  const found = seenGroups.reduce((n, g) => n + g.items.length, 0) + seenActive.length + seenExternal.length + seenClosed.length + seenRemote.length;
   const [groupInfo, setGroupInfo] = useState<Record<string, GroupInfo>>({});
   const [groupTools, setGroupTools] = useState<{ name: string; x: number; y: number } | null>(null);
   const [groupModal, setGroupModal] = useState<{ name: string; what: 'message' | 'notes' } | null>(null);
@@ -1417,7 +1426,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
           {sideView === 'projects' && <ProjectsPanel sessions={sessions} selectedId={selectedId} onSelect={select} onNew={(cwd) => openNew(cwd)} />}
           {sideView === 'instances' && (
           <>
-          {sessions.length > 0 && (
+          {(sessions.length > 0 || remoteChats.length > 0) && (
             <div className="side-search">
               <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
                 <circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" strokeWidth="1.6" />
@@ -1466,6 +1475,11 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                 )}
               </p>
             )}
+            <Group title="On other computers" count={seenRemote.length}>
+              {seenRemote.map((c) => (
+                <RemoteRow key={c.peerId + c.id} chat={c} onOpen={() => setRemote({ peerId: c.peerId, id: c.id })} />
+              ))}
+            </Group>
             {seenGroups.map((g) => (
               <UserGroup
                 key={g.name}
@@ -1561,7 +1575,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                 </button>
               </p>
             )}
-            {sessions.length === 0 && <p className="sidebar-empty">Instances you start show up here.</p>}
+            {sessions.length === 0 && !remoteChats.length && <p className="sidebar-empty">Instances you start show up here.</p>}
             {!q && sessions.length > 0 && userGroups.length === 0 && <p className="sidebar-hint">Right-click an instance to put it in a group.</p>}
           </div>
           </>
@@ -1920,6 +1934,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
             );
           return <DailyModal onSelect={go} onClose={close} />;
         })()}
+      {remote && <RemoteChatModal key={remote.id} chat={currentRemote} onClose={() => setRemote(null)} />}
       {modal === 'new' && (
         <NewSessionModal
           sessions={sessions}
@@ -1927,6 +1942,12 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
           onClose={() => {
             setModal(null);
             focusTerminalSoon();
+          }}
+          onRemote={(peerId, id) => {
+            setModal(null);
+            setSideView('instances');
+            setQuery('');
+            setRemote({ peerId, id });
           }}
           onCreate={async (o) => {
             const id = await hub.create({ ...o, ...sizeRef.current });

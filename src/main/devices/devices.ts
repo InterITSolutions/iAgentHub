@@ -8,7 +8,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { safeStorage } from 'electron';
-import type { DevicePeer, DevicesState, SyncOptions } from '../../shared/types';
+import { chatFolder, chatInput, chatView, localPath, message, type ChatHost } from './remoteChats';
+import type { DevicePeer, DevicesState, RemoteChat, RemoteChatAction, RemoteChatStart, RemoteChatView, SyncOptions } from '../../shared/types';
 import { CODEX_HOME } from '../codex';
 import { accept, connect, type Channel, type Hello, type Me } from './channel';
 import {
@@ -92,6 +93,7 @@ export interface Collection {
 }
 
 export interface DevicesHost {
+  chats: ChatHost;
   /** Conversations open on this computer right now: "claude:<id>" / "codex:<id>". */
   openConversations(): string[];
   /** Closes the instance that has this conversation open here (another computer takes it over). */
@@ -107,6 +109,7 @@ export interface DevicesHost {
 }
 
 interface PeerRec {
+  allowChats?: boolean;
   id: string;
   name: string;
   platform: string;
@@ -138,6 +141,7 @@ interface ItemState {
 }
 
 interface Live {
+  chats: Map<string, RemoteChatView>;
   ch: Channel;
   open: Set<string>;
   pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>;
@@ -222,6 +226,9 @@ export class DeviceManager extends EventEmitter {
   private data: Saved;
   private state: Record<string, Record<string, ItemState>> = {};
   private live = new Map<string, Live>();
+  // Bound to the peer and this run only. Never restored from sync.
+  private chatRuns = new Map<string, { peerId: string; last?: string }>();
+  private chatTimer?: NodeJS.Timeout;
   private dialing = new Set<string>();
   private syncing = new Map<string, Promise<void>>();
   private again = new Set<string>();
@@ -231,7 +238,7 @@ export class DeviceManager extends EventEmitter {
   private scanUntil = 0;
   private found = new Map<string, { name: string; address: string; port: number; pairing: boolean; at: number }>();
   private pairing: { code: string; expires: number; fails: number } | null = null;
-  private pendingFolders = new Map<string, { peerId: string; cwd: string; count: number; claude: number; codex: number; git?: string }>();
+  private pendingFolders = new Map<string, { chat?: boolean; peerId: string; cwd: string; count: number; claude: number; codex: number; git?: string }>();
   private timers: NodeJS.Timeout[] = [];
   private syncTimer?: NodeJS.Timeout;
   private lastOpen = '';
@@ -305,11 +312,12 @@ export class DeviceManager extends EventEmitter {
     return { id: this.data.id, name: this.name, platform: platformName() };
   }
 
-  private save() {
+  private save(required = false) {
     try {
       fs.writeFileSync(this.file, JSON.stringify(this.data, null, 2), 'utf8');
     } catch (e) {
       console.error('[devices] save failed', e);
+      if (required) throw new Error('Could not save chat permission. Check the app folder before restarting.');
     }
   }
 
@@ -375,6 +383,7 @@ export class DeviceManager extends EventEmitter {
           id: p.id,
           name: p.name,
           platform: p.platform,
+          allowChats: p.allowChats === true,
           online: !!l && !l.ch.isClosed,
           address: l?.ch.address ?? p.lastAddr,
           addresses: p.addresses,
@@ -422,6 +431,91 @@ export class DeviceManager extends EventEmitter {
     this.changed();
   }
 
+  allowChats(peerId: string, allow: boolean) {
+    const p = this.peer(peerId);
+    if (!p) throw new Error('This computer is not paired any more.');
+    p.allowChats = allow === true;
+    try {
+      this.save(true);
+    } catch (e) {
+      p.allowChats = false;
+      this.clearRuns(peerId);
+      this.changed();
+      throw e;
+    }
+    if (!p.allowChats) this.clearRuns(peerId);
+    this.changed();
+    return this.getState();
+  }
+
+  private clearRuns(peerId: string) {
+    for (const [id, run] of this.chatRuns) if (run.peerId === peerId) this.endChat(id);
+  }
+
+  endChat(id: string) {
+    const run = this.chatRuns.get(id);
+    if (!run) return;
+    this.chatRuns.delete(id);
+    this.live.get(run.peerId)?.ch.send({ t: 'chat-update', id, chat: null });
+  }
+
+  chatsChanged() {
+    if (this.chatTimer || !this.chatRuns.size) return;
+    this.chatTimer = setTimeout(() => {
+      this.chatTimer = undefined;
+      for (const id of this.chatRuns.keys()) this.pushChat(id);
+    }, 1500);
+  }
+
+  private pushChat(id: string) {
+    const run = this.chatRuns.get(id);
+    if (!run || this.peer(run.peerId)?.allowChats !== true) return;
+    const view = this.host.chats.view(id);
+    if (!view) return this.endChat(id);
+    const l = this.live.get(run.peerId);
+    if (!l || l.ch.isClosed) return;
+    const state = JSON.stringify(view);
+    if (state === run.last) return;
+    run.last = state;
+    l.ch.send({ t: 'chat-update', id, chat: view });
+  }
+
+  remoteChats(): RemoteChat[] {
+    const out: RemoteChat[] = [];
+    for (const [peerId, l] of this.live) {
+      const p = this.peer(peerId);
+      if (p && !l.ch.isClosed) for (const chat of l.chats.values()) out.push({ ...chat, peerId, peerName: p.name });
+    }
+    return out;
+  }
+
+  private async chatRequest<T>(peerId: string, op: string, args: Record<string, unknown>) {
+    const p = this.peer(peerId);
+    const l = this.live.get(peerId);
+    if (!p || !l || l.ch.isClosed) throw new Error(`${p?.name ?? 'The other computer'} is not connected.`);
+    try {
+      return await this.request<T>(l, op, args, 30_000);
+    } catch (e) {
+      if ((e as Error).message === 'Unknown request.') throw new Error(`Update iAgentHub on ${p.name} first.`);
+      throw e;
+    }
+  }
+
+  async startChat(peerId: string, input: RemoteChatStart, delegated = false) {
+    const start = chatInput({ ...input });
+    if (!localPath(start.cwd) || !isDir(start.cwd)) throw new Error('Choose an existing project folder on this computer.');
+    const origin = gitRemoteOf(start.cwd);
+    const { id } = await this.chatRequest<{ id: string }>(peerId, 'chat-start', { ...start, delegated, origin: /[?#@]/.test(origin) ? '' : origin });
+    if (typeof id !== 'string' || !UUID_RE.test(id)) throw new Error('Invalid chat id.');
+    void this.syncWith(peerId).catch(() => {});
+    return id;
+  }
+
+  async chatAction(peerId: string, id: string, action: RemoteChatAction, text?: string) {
+    if (!['say', 'stop', 'close'].includes(action)) throw new Error('Unknown chat action.');
+    await this.chatRequest(peerId, `chat-${action}`, { id, text });
+  }
+
   setAddresses(peerId: string, addresses: string[]) {
     const p = this.peer(peerId);
     if (!p) throw new Error('This computer is not paired any more.');
@@ -460,6 +554,7 @@ export class DeviceManager extends EventEmitter {
   }
 
   private forget(peerId: string) {
+    this.clearRuns(peerId);
     this.data.peers = this.data.peers.filter((p) => p.id !== peerId);
     delete this.data.mappings[peerId];
     for (const local of Object.keys(this.data.files[peerId] ?? {})) this.filesOff(peerId, local, false);
@@ -468,6 +563,7 @@ export class DeviceManager extends EventEmitter {
     this.save();
     this.live.get(peerId)?.ch.close();
     this.live.delete(peerId);
+    this.emit('remote-chats');
     if (!this.data.peers.length && !this.pairing) this.goOffline();
     this.changed();
     this.emit('presence');
@@ -553,6 +649,7 @@ export class DeviceManager extends EventEmitter {
   }
 
   private addPeer(id: string, name: string, platform: string, secret: Buffer, addr?: string) {
+    this.clearRuns(id);
     const secure = safeStorage.isEncryptionAvailable();
     const rec: PeerRec = {
       id,
@@ -776,7 +873,7 @@ export class DeviceManager extends EventEmitter {
       old.ch.removeAllListeners('close');
       old.ch.close();
     }
-    const l: Live = { ch, open: new Set(), pending: new Map(), lastSeen: Date.now() };
+    const l: Live = { ch, chats: new Map(), open: new Set(), pending: new Map(), lastSeen: Date.now() };
     this.live.set(p.id, l);
     p.name = ch.peer.name || p.name;
     p.platform = ch.peer.platform || p.platform;
@@ -793,11 +890,18 @@ export class DeviceManager extends EventEmitter {
         r.reject(new Error('The connection to the other computer was lost.'));
       }
       l.pending.clear();
+      if (l.chats.size) this.emit('remote-chats');
       this.changed();
       this.emit('presence');
     });
     ch.send({ t: 'presence', name: this.name, open: this.host.openConversations() });
     this.changed();
+    if (old?.chats.size) this.emit('remote-chats');
+    for (const [id, run] of this.chatRuns) {
+      if (run.peerId !== p.id) continue;
+      run.last = undefined;
+      this.pushChat(id);
+    }
     setTimeout(() => void this.syncWith(p.id).catch(() => {}), 1500);
   }
 
@@ -828,7 +932,22 @@ export class DeviceManager extends EventEmitter {
   }
 
   private async onMessage(peerId: string, l: Live, m: Record<string, unknown>) {
+    if (this.live.get(peerId) !== l) return;
     switch (m.t) {
+      case 'chat-update': {
+        if (typeof m.id !== 'string' || !UUID_RE.test(m.id)) return;
+        if (m.chat === null) l.chats.delete(m.id);
+        else {
+          const chat = chatView((m.chat ?? {}) as RemoteChatView);
+          if (!chat || chat.id !== m.id) return;
+          const prev = l.chats.get(m.id);
+          l.chats.set(m.id, chat);
+          if (chat.status === 'waiting' && (prev?.status !== 'waiting' || prev.reason !== chat.reason))
+            this.emit('remote-waiting', this.peer(peerId)?.name, chat.reason || 'The agent needs an answer.');
+        }
+        this.emit('remote-chats');
+        return;
+      }
       case 'ping':
         l.ch.send({ t: 'pong' });
         return;
@@ -838,6 +957,7 @@ export class DeviceManager extends EventEmitter {
         if (p && typeof m.name === 'string' && m.name && m.name !== p.name) {
           p.name = m.name.slice(0, 80);
           this.save();
+          if (l.chats.size) this.emit('remote-chats');
         }
         this.changed();
         this.emit('presence');
@@ -876,6 +996,48 @@ export class DeviceManager extends EventEmitter {
   private async handle(peerId: string, op: string, a: Record<string, unknown>): Promise<unknown> {
     const o = this.data.options;
     switch (op) {
+      case 'chat-start':
+      case 'chat-say':
+      case 'chat-stop':
+      case 'chat-close': {
+        const p = this.peer(peerId);
+        if (!p || p.allowChats !== true)
+          throw new Error(`${this.name} does not let ${p?.name ?? 'this computer'} start chats. Turn it on there in Settings → Devices.`);
+        if (op === 'chat-start') {
+          const input = chatInput(a);
+          const origin = typeof a.origin === 'string' ? a.origin : '';
+          const cwd = chatFolder(input.cwd, origin, this.data.mappings[peerId] ?? {}, this.host.localProjects(), this.host.projectsRoot());
+          if (!cwd) {
+            const key = `${peerId}|${input.cwd}`;
+            const pending = this.pendingFolders.get(key) ?? { peerId, cwd: input.cwd, count: 1, claude: 0, codex: 0 };
+            this.pendingFolders.set(key, { ...pending, chat: true });
+            this.changed();
+            throw new Error(`No matching project on ${this.name}. Open Settings → Devices there and choose Use existing folder for ${input.cwd}.`);
+          }
+          // Never in a whole drive, a folder of the system, AppData or a hidden folder of the home folder; the home folder itself is fine (chats without a project run there).
+          const home = path.resolve(os.homedir());
+          const isHome = process.platform === 'linux' ? path.resolve(cwd) === home : path.resolve(cwd).toLowerCase() === home.toLowerCase();
+          if (!isHome && folderProblem(cwd)) throw new Error(`${cwd} is not a project folder, so ${this.name} does not start a chat from another computer there.`);
+          const id = this.host.chats.start({ ...input, cwd }, a.delegated === true);
+          const key = `${peerId}|${input.cwd}`;
+          if (this.pendingFolders.get(key)?.chat) {
+            this.pendingFolders.delete(key);
+            this.changed();
+          }
+          this.chatRuns.set(id, { peerId });
+          this.pushChat(id);
+          this.emit('notice', `${p.name} started a chat here: ${this.host.chats.view(id)?.name || input.name || path.basename(cwd)}`);
+          return { id };
+        }
+        const id = String(a.id ?? '');
+        if (this.chatRuns.get(id)?.peerId !== peerId || !this.host.chats.view(id))
+          throw new Error('This computer did not start that chat or it has closed.');
+        const action = op === 'chat-say' ? 'say' : op === 'chat-stop' ? 'stop' : 'close';
+        this.host.chats.act(id, action, p.name, action === 'say' ? message(a.text) : undefined);
+        if (action === 'close') this.endChat(id);
+        else this.chatsChanged();
+        return { ok: true };
+      }
       case 'manifest':
         return this.manifest(a.mem === MEM_VERSION);
       case 'lines': {
@@ -1258,7 +1420,11 @@ export class DeviceManager extends EventEmitter {
     try {
       await this.scanCollections();
       const m = await this.request<Manifest>(l, 'manifest', { mem: MEM_VERSION });
-      for (const k of [...this.pendingFolders.keys()]) if (k.startsWith(peerId + '|')) this.pendingFolders.delete(k);
+      for (const [k, f] of this.pendingFolders) {
+        if (f.peerId !== peerId) continue;
+        if (f.chat) this.pendingFolders.set(k, { peerId, cwd: f.cwd, count: 1, claude: 0, codex: 0, chat: true });
+        else this.pendingFolders.delete(k);
+      }
       const ctx = this.mapper(p, m);
       if (groupOn(o, 'conversations') && m.convs) await this.pullConversations(l, p, m, ctx, stats);
       // Memory, the instance list and the rest after the conversations they belong to.
@@ -2021,6 +2187,7 @@ export class DeviceManager extends EventEmitter {
   }
 
   stop() {
+    clearTimeout(this.chatTimer);
     for (const t of this.timers) clearInterval(t);
     clearInterval(this.syncTimer);
     for (const l of this.live.values()) l.ch.close();

@@ -1,9 +1,10 @@
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, screen, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, Notification, Tray, screen, shell, systemPreferences } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CreateOptions, DataChunk, HooksState, HubSession, Prefs, ResumeOptions, SoundKind } from '../shared/types';
+import { sessionChats } from './devices/remoteChats';
+import type { RemoteChatAction, RemoteChatStart, AccessState, CreateOptions, DataChunk, HooksState, HubSession, Prefs, ResumeOptions, SoundKind } from '../shared/types';
 import { git, gitCommit, gitDiff, gitInit, gitPush, gitState } from './git';
 import { localDay } from '../shared/activityDate';
 import type { AccessChoice, AccessMode, AccessRequest, FileContent, GoogleKey, MailSignature, SavedWindow, TermSize, WindowInfo, WindowKind } from '../shared/types';
@@ -49,7 +50,7 @@ import { ScheduleManager } from './schedules';
 import { ProjectNotes } from './notes';
 import { branchInfo, mergeBranch, removeCopy } from './team';
 import { managerPrompt, TeamManager } from './teams';
-import { OpenChats, fromChatPrompt, openChatsPrompt } from './openchats';
+import { OpenChats, fromChatPrompt, openChatsPrompt, type Ask } from './openchats';
 import { ChatManager, conversationFile, recentTurns, turnsText } from './chats';
 import { AGENT_LABEL, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
 import type { AccessMaintSnapshot, AgentKind, IMonitoringWatch, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
@@ -119,11 +120,114 @@ let hookServerError: string | undefined;
 let quitting = false;
 const liveNotifications = new Set<Notification>();
 
+let tray: Tray | undefined;
+let trayMenu: Menu | undefined;
+let trayWaiting = -1;
+let accessWaiting = new Set<string>();
+const dialogWaiting = new Map<string, string>();
+
+function approvalReason(id: string) {
+  return accessWaiting.has(id) ? 'Server access needs approval.' : dialogWaiting.get(id);
+}
+
+async function withApproval<T>(id: string, reason: string, ask: () => Promise<T>) {
+  dialogWaiting.set(id, reason);
+  devices.chatsChanged();
+  updateTray();
+  try {
+    return await ask();
+  } finally {
+    dialogWaiting.delete(id);
+    devices.chatsChanged();
+    updateTray();
+  }
+}
+let showRequested = false;
+
 function focusWindow() {
-  if (!win) return;
+  showRequested = true;
+  if (!win || quitting) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
+}
+
+function updateTray() {
+  if (!tray) return;
+  const waiting = new Set(manager.list().filter((s) => s.status === 'waiting').map((s) => s.id));
+  for (const id of accessWaiting) waiting.add(id);
+  for (const id of dialogWaiting.keys()) waiting.add(id);
+  const count = waiting.size + devices.remoteChats().filter((c) => c.status === 'waiting').length;
+  if (count === trayWaiting) return;
+  trayWaiting = count;
+  const items: Electron.MenuItemConstructorOptions[] = [{ label: 'Open iAgentHub', click: focusWindow }];
+  if (count) items.push({ label: count === 1 ? '1 chat needs you' : `${count} chats need you`, enabled: false });
+  items.push({ type: 'separator' }, { label: 'Quit iAgentHub', click: () => app.quit() });
+  trayMenu = Menu.buildFromTemplate(items);
+  if (!isMac) tray.setContextMenu(trayMenu);
+}
+
+function applyBackground() {
+  if (!prefs.data.background) {
+    tray?.destroy();
+    tray = undefined;
+    trayMenu = undefined;
+    trayWaiting = -1;
+    if (win && !win.isVisible()) focusWindow();
+    return;
+  }
+  if (tray) return;
+  try {
+    let icon = nativeImage.createFromPath(path.join(__dirname, '../../build/icon.png')).resize({ width: 32 });
+    if (icon.isEmpty()) throw new Error('Missing tray icon');
+    if (isMac) {
+      // Keep the three bright bars and drop the dark tile for the menu bar.
+      const pixels = icon.toBitmap();
+      for (let i = 0; i < pixels.length; i += 4) {
+        pixels[i + 3] = pixels[i + 1] > 90 ? 255 : 0;
+        pixels.fill(0, i, i + 3);
+      }
+      icon = nativeImage.createFromBitmap(pixels, { width: 32, height: 32, scaleFactor: 2 });
+      icon.setTemplateImage(true);
+    }
+    tray = new Tray(icon);
+    tray.setToolTip('iAgentHub');
+    tray.on('click', focusWindow);
+    // A fixed context menu on macOS takes over the left click too.
+    if (isMac) tray.on('right-click', () => tray?.popUpContextMenu(trayMenu));
+    updateTray();
+  } catch (e) {
+    tray?.destroy();
+    tray = undefined;
+    console.error('[background] could not create tray icon', e);
+  }
+}
+
+function showNotice(title: string, body: string) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body });
+  liveNotifications.add(n);
+  n.on('click', () => {
+    focusWindow();
+    liveNotifications.delete(n);
+  });
+  n.on('close', () => liveNotifications.delete(n));
+  n.show();
+}
+
+function confirmQuit() {
+  const alive = manager?.aliveCount() ?? 0;
+  if (!alive || !win) return true;
+  focusWindow();
+  return dialog.showMessageBoxSync(win, {
+    type: 'question',
+    buttons: ['Close all', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+    title: 'Close iAgentHub',
+    message: alive === 1 ? '1 instance is open' : `${alive} instances are open`,
+    detail: 'Closing the app closes every session in it. You can continue each one later from the list.',
+  }) === 0;
 }
 
 /** Windows besides the main one: chats moved out of it, or the overview on its own (on a second screen, say). */
@@ -368,11 +472,32 @@ function writeLocation(dataDir: string) {
  * Only for the installed or portable app; a run from source is never added.
  */
 function applyOpenAtLogin() {
-  if (!app.isPackaged || prefs.data.openAtLogin === undefined || process.platform === 'linux') return;
+  if (!app.isPackaged || prefs.data.openAtLogin === undefined) return;
   try {
+    if (process.platform === 'linux') {
+      // Only manage our own entry in the signed-in user's desktop session.
+      const dir = path.join(app.getPath('appData'), 'autostart');
+      const file = path.join(dir, 'app.iagenthub-login.desktop');
+      const header = '[Desktop Entry]\nType=Application\nName=iAgentHub\nX-iAgentHub-Managed=true\n';
+      if (fs.existsSync(file) && !fs.readFileSync(file, 'utf8').startsWith(header)) return;
+      if (!prefs.data.openAtLogin) {
+        fs.rmSync(file, { force: true });
+        return;
+      }
+      const exe = process.env.APPIMAGE || process.execPath;
+      if (!path.isAbsolute(exe) || /[\x00-\x1f=]/.test(exe)) throw new Error('Invalid application path.');
+      const quoted = exe.replace(/["$`\\]/g, '\\$&').replaceAll('\\', '\\\\').replaceAll('%', '%%');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, `${header}Exec="${quoted}"${prefs.data.background ? ' --hidden' : ''}\n`, 'utf8');
+      return;
+    }
     // The portable app runs from a copy it unpacks each time; the file the user started is the one to start again.
     const portable = process.env.PORTABLE_EXECUTABLE_FILE;
-    app.setLoginItemSettings({ openAtLogin: !!prefs.data.openAtLogin, ...(portable ? { path: portable } : {}) });
+    app.setLoginItemSettings({
+      openAtLogin: !!prefs.data.openAtLogin,
+      ...(portable ? { path: portable } : {}),
+      ...(!isMac && prefs.data.background ? { args: ['--hidden'] } : {}),
+    });
   } catch (e) {
     console.error('[login] could not change the start at sign-in', e);
   }
@@ -403,7 +528,7 @@ const LOCAL_PREFS = new Set(['accessAgents']);
 function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Prefs> {
   const c: Record<string, unknown> = {};
   for (const k of allowed) if (k in patch) c[k] = patch[k];
-  for (const k of ['notifications', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
+  for (const k of ['notifications', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
   if ('projectsRoot' in c && c.projectsRoot !== undefined && typeof c.projectsRoot !== 'string') delete c.projectsRoot;
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
   if ('geminiApprovals' in c && !['ask', 'read', 'all'].includes(String(c.geminiApprovals))) delete c.geminiApprovals;
@@ -565,8 +690,22 @@ if (!app.requestSingleInstanceLock({ quitForUpdate }) || quitForUpdate) {
     focusWindow();
   });
   app.whenReady().then(init);
+  if (!isMac) app.on('web-contents-created', (_e, contents) => {
+    contents.on('before-input-event', (e, input) => {
+      if (input.type === 'keyDown' && input.control && !input.alt && !input.shift && input.key.toLowerCase() === 'q') {
+        e.preventDefault();
+        if (!input.isAutoRepeat) app.quit();
+      }
+    });
+  });
   app.on('window-all-closed', () => app.quit());
-  app.on('before-quit', () => {
+  app.on('before-quit', (e) => {
+    if (!quitting && !confirmQuit()) {
+      e.preventDefault();
+      return;
+    }
+    tray?.destroy();
+    tray = undefined;
     quitting = true;
     manager?.killAll();
     devices?.stop();
@@ -701,7 +840,7 @@ async function init() {
   telegram.on('changed', (t: TelegramState) => send('hub:telegram', t));
   // Linking lets that chat type into the terminals, so say so where the user sees it.
   telegram.on('linked', (who: string) => {
-    if (Notification.isSupported()) new Notification({ title: 'Telegram linked', body: `${who} can now get messages and answer instances. If this was not you, press Forget in Settings → Telegram.` }).show();
+    showNotice('Telegram linked', `${who} can now get messages and answer instances. If this was not you, press Forget in Settings → Telegram.`);
   });
   updates = new UpdateChecker(() => prefs.data.checkUpdates !== false);
   updates.on('changed', (u) => send('hub:update', u));
@@ -744,7 +883,7 @@ async function init() {
     n.show();
   });
   schedules.on('arrived', (s: Schedule, from: string) => {
-    if (Notification.isSupported()) new Notification({ title: 'New scheduled task on this computer', body: `${s.name || s.task.slice(0, 60)}, added on ${from}. See Settings → Scheduled tasks.` }).show();
+    showNotice('New scheduled task on this computer', `${s.name || s.task.slice(0, 60)}, added on ${from}. See Settings → Scheduled tasks.`);
   });
   schedules.on('started', (s: Schedule, id: string) => {
     // Which task started an instance, for a time the user approved ahead for that task (Settings → Server access).
@@ -778,6 +917,10 @@ async function init() {
   google = new GoogleManager(hubDir);
   // Other computers of the user: kept in the app folder, because the data folder could be shared or moved.
   devices = new DeviceManager(userData, {
+    chats: sessionChats(manager, { add: (id, q) => autopilot.add(id, q) }, approvalReason, displayName, (agent) => {
+      if (agent === 'codex' && !codexCommand()) throw new Error('Codex is not installed on the other computer.');
+      if (agent === 'gemini' && !geminiCommand()) throw new Error('Gemini is not installed on the other computer.');
+    }),
     openConversations: () => manager.openConversations(),
     closeConversation: (kind, id) => manager.closeConversation(kind, id),
     localProjects: () => [...new Set([...manager.list().map((s) => s.cwd), prefs.data.lastCwd ?? ''].filter(Boolean))],
@@ -792,9 +935,16 @@ async function init() {
   manager.openElsewhere = (id) => devices.openOn(id);
   schedules.device = devices.id;
   devices.on('changed', (st) => send('hub:devices', st));
+  devices.on('remote-chats', () => {
+    updateTray();
+    send('hub:remoteChats', devices.remoteChats());
+  });
+  devices.on('remote-waiting', (device: string, reason: string) => {
+    if (prefs.data.notifications !== false) showNotice(`A chat on ${device} needs you`, reason);
+  });
   devices.on('presence', () => send('hub:sessions', sessionsForWindow()));
   devices.on('notice', (text: string) => {
-    if (Notification.isSupported()) new Notification({ title: 'iAgentHub devices', body: text }).show();
+    showNotice('iAgentHub devices', text);
   });
   usage = new UsageTracker(hubDir, userData);
   usage.on('changed', (u) => send('hub:usage', u));
@@ -848,6 +998,7 @@ async function init() {
   });
   teams.on('changed', (t) => send('hub:teams', t));
   openChats = new OpenChats({
+    devices,
     sessions: manager,
     queue: (id, text, from) => {
       try {
@@ -921,10 +1072,15 @@ async function init() {
   const statusSettings = usage.launchSettings();
   if (statusSettings) process.env.IAGENTHUB_SETTINGS = statusSettings;
   else delete process.env.IAGENTHUB_SETTINGS;
-  access.on('changed', (st) => send('hub:access', st));
+  access.on('changed', (st: AccessState) => {
+    accessWaiting = new Set(st.pending.map((r) => r.hubId));
+    devices.chatsChanged();
+    updateTray();
+    send('hub:access', st);
+  });
   access.on('answered', (id: string, choice: AccessChoice) => void telegram.closeApproval(id, choice));
   access.on('snapshotsLeft', (text: string) => {
-    if (Notification.isSupported()) new Notification({ title: 'Snapshots were kept', body: text.slice(0, 250) }).show();
+    showNotice('Snapshots were kept', text.slice(0, 250));
   });
   access.on('request', (r: AccessRequest) => {
     if (r.id) void telegram.askApproval(r, anyFocused());
@@ -959,7 +1115,7 @@ async function init() {
         if (target.isMinimized()) target.restore();
         target.show();
         target.focus();
-      } else focusWindow();
+      } else if (!tray || win?.isVisible()) focusWindow();
     },
     guard: (p, hubId) => {
       // Every email Claude writes gets the user's signature, and nothing goes out without the user's OK.
@@ -1035,15 +1191,18 @@ async function init() {
     if (changedTimer) return;
     changedTimer = setTimeout(() => {
       changedTimer = undefined;
+      updateTray();
       send('hub:sessions', sessionsForWindow());
       // Other computers learn right away which conversations are open here.
       devices.sendPresence();
+      devices.chatsChanged();
     }, 60);
   });
   // A closed instance goes to the other computers now, not at the next sync.
   let pokeTimer: NodeJS.Timeout | undefined;
   manager.on('status', (s: HubSession) => {
     if (s.status !== 'ended') return;
+    devices.endChat(s.id);
     clearTimeout(pokeTimer);
     pokeTimer = setTimeout(() => devices.poke(), 1500);
   });
@@ -1052,7 +1211,10 @@ async function init() {
     if (debug && dataLogged++ < 60) console.log('[pty]', c.id.slice(0, 8), c.start, JSON.stringify(c.data.slice(0, 120)));
     send('hub:data', c);
   });
-  manager.on('reset', (id: string) => send('hub:reset', id));
+  manager.on('reset', (id: string) => {
+    devices.endChat(id);
+    send('hub:reset', id);
+  });
   manager.on('size', (sz: TermSize) => send('hub:size', sz));
   manager.on('status', (s: HubSession, prev: string) => onStatus(s, prev));
   manager.on('codexLimits', (l) => usage.reportCodex(l));
@@ -1089,7 +1251,9 @@ async function init() {
 
   buildMenu();
   registerIpc();
+  applyBackground();
   createWindow();
+  app.on('activate', focusWindow);
   if (prefs.data.restoreMode === 'auto' && manager.restoreList().length) {
     win?.webContents.once('did-finish-load', () => setTimeout(() => manager.restoreAll(140, 38), 400));
   }
@@ -1135,7 +1299,11 @@ function createWindow() {
       autoplayPolicy: 'no-user-gesture-required',
     },
   });
-  win.once('ready-to-show', () => win?.show());
+  // Electron reports login launches on macOS without a command-line switch.
+  const hidden = tray && prefs.data.openAtLogin && (process.argv.includes('--hidden') || (isMac && app.getLoginItemSettings().wasOpenedAtLogin));
+  win.once('ready-to-show', () => {
+    if (!quitting && (!hidden || showRequested)) win?.show();
+  });
   if (debug) win.webContents.on('console-message', (e) => console.log('[renderer]', e.level, e.message));
   // The window's page failed: load it again (the instances run on), but not over and over.
   const reloads: number[] = [];
@@ -1196,21 +1364,18 @@ function createWindow() {
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.on('close', (e) => {
     if (quitting || !win) return;
-    const alive = manager.aliveCount();
-    if (alive > 0) {
-      const r = dialog.showMessageBoxSync(win, {
-        type: 'question',
-        buttons: ['Close all', 'Cancel'],
-        defaultId: 1,
-        cancelId: 1,
-        title: 'Close iAgentHub',
-        message: alive === 1 ? '1 instance is open' : `${alive} instances are open`,
-        detail: 'Closing the app closes every Claude session in it. You can continue each one later from the list.',
-      });
-      if (r === 1) {
-        e.preventDefault();
-        return;
+    if (tray) {
+      e.preventDefault();
+      win.hide();
+      if (!prefs.data.backgroundNoticeSeen && Notification.isSupported()) {
+        showNotice('iAgentHub is still running', `Right-click the ${isMac ? 'menu bar' : 'tray'} icon and choose Quit iAgentHub to stop it.`);
+        prefs.set({ backgroundNoticeSeen: true });
       }
+      return;
+    }
+    if (!confirmQuit()) {
+      e.preventDefault();
+      return;
     }
     quitting = true;
     manager.killAll();
@@ -1228,7 +1393,12 @@ function createWindow() {
   });
   void win.loadFile(path.join(__dirname, '../renderer/index.html'));
   // The other windows of the last run, once the main one is there (and its instances reopened, when that is automatic).
-  win.webContents.once('did-finish-load', () => setTimeout(restoreExtraWindows, 1500));
+  const main = win;
+  main.webContents.once('did-finish-load', () => setTimeout(() => {
+    if (quitting || main.isDestroyed()) return;
+    if (main.isVisible()) restoreExtraWindows();
+    else main.once('show', restoreExtraWindows);
+  }, 1500));
 
   // Development aid: IAGENTHUB_TEST_MODAL=settings|git|history|new opens that window after loading.
   const testModal = process.env.IAGENTHUB_TEST_MODAL;
@@ -1407,7 +1577,8 @@ async function askMaintenance(s: HubSession, body: string): Promise<{ status: nu
     snapsOn = !snaps.length || r.checkboxChecked !== false;
     return r.response === 0;
   };
-  const p = askChain.then(run, run);
+  const approve = () => withApproval(s.id, 'Maintenance time needs approval.', run);
+  const p = askChain.then(approve, approve);
   askChain = p.catch(() => undefined);
   if (!(await p)) return { status: 403, text: 'The user did not approve it. Nothing was planned. Do not ask again unless the user asks you to.' };
   const name = `Maintenance: ${t.names.join(', ')}`.slice(0, 80);
@@ -1502,7 +1673,7 @@ async function watchMonitoring() {
         cols: 140,
         rows: 38,
       });
-      if (Notification.isSupported()) new Notification({ title: `iMonitoring: ${p.lines.length} new problem${p.lines.length === 1 ? '' : 's'} in ${p.tenant}`, body: `A ${who} chat is looking into ${p.lines.length === 1 ? 'it' : 'them'}, reading only.` }).show();
+      showNotice(`iMonitoring: ${p.lines.length} new problem${p.lines.length === 1 ? '' : 's'} in ${p.tenant}`, `A ${who} chat is looking into ${p.lines.length === 1 ? 'it' : 'them'}, reading only.`);
       selectChat(id);
     } catch (e) {
       console.error('[imonitoring] could not open the chat', e);
@@ -1633,7 +1804,8 @@ async function handleSchedules(c: AccessCall & { method: string }): Promise<{ st
     });
     return res.response === 0;
   };
-  const pending = askChain.then(ask, ask);
+  const approve = () => withApproval(me.id, 'A scheduled task needs approval.', ask);
+  const pending = askChain.then(approve, approve);
   askChain = pending.catch(() => undefined);
   if (!(await pending)) return { status: 403, text: 'The user did not approve it, so nothing was planned. Do not ask again unless the user asks you to.' };
   const before = new Set(schedules.all().map((x) => x.id));
@@ -1664,27 +1836,28 @@ async function handleSchedules(c: AccessCall & { method: string }): Promise<{ st
       'iAgentHub keeps it across restarts, so do not also plan it with your own scheduling.',
   };
 }
-function askOpenChat(a: { opener: string; name: string; agent: string; folder: string; task: string }, openerId: string): Promise<'yes' | 'always' | 'no'> {
+function askOpenChat(a: Ask, openerId: string): Promise<'yes' | 'always' | 'no'> {
   const run = async (): Promise<'yes' | 'always' | 'no'> => {
     if (!win || win.isDestroyed()) return 'no';
     focusWindow();
     selectChat(openerId);
-    const task = a.task.length > 900 ? `${a.task.slice(0, 900)}…` : a.task;
+    const task = !a.device && a.task.length > 900 ? `${a.task.slice(0, 900)}…` : a.task;
     const r = await dialog.showMessageBox(win, {
       type: 'question',
       title: 'Open a new chat?',
-      message: `"${a.opener}" wants to open a new chat`,
+      message: `"${a.opener}" wants to open a new chat${a.device ? ` on ${a.device}` : ''}`,
       detail: `Name: ${a.name}\nAgent: ${a.agent}\nFolder: ${a.folder}\n\nTask:\n${task}`,
       buttons: ['Open it', 'No'],
-      defaultId: 0,
+      defaultId: a.device ? 1 : 0,
       cancelId: 1,
       noLink: true,
-      checkboxLabel: 'Let this chat open more chats without asking for 30 minutes',
+      ...(a.device ? {} : { checkboxLabel: 'Let this chat open more chats without asking for 30 minutes' }),
     });
     if (r.response !== 0) return 'no';
     return r.checkboxChecked ? 'always' : 'yes';
   };
-  const p = askChain.then(run, run);
+  const approve = () => withApproval(openerId, 'Opening another chat needs approval.', run);
+  const p = askChain.then(approve, approve);
   askChain = p.catch(() => undefined);
   return p;
 }
@@ -1790,10 +1963,11 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'sounds', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'limitHandover', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'sounds', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'limitHandover', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background'];
     const clean = cleanPrefs(patch ?? {}, allowed);
     prefs.set(clean);
-    if ('openAtLogin' in clean) applyOpenAtLogin();
+    if ('background' in clean) applyBackground();
+    if ('openAtLogin' in clean || 'background' in clean) applyOpenAtLogin();
     const p = fullPrefs();
     send('hub:prefs', p);
     return p;
@@ -2186,6 +2360,12 @@ function registerIpc() {
   ipcMain.handle('hub:restoreDismiss', () => manager.restoreDismiss());
   ipcMain.handle('hub:list', () => sessionsForWindow());
   ipcMain.handle('hub:devices', () => devices.getState());
+  ipcMain.handle('hub:devicesAllowChats', (_e, peerId: string, allow: boolean) => devices.allowChats(peerId, allow));
+  ipcMain.handle('hub:remoteChats', () => devices.remoteChats());
+  ipcMain.handle('hub:remoteChatStart', (_e, peerId: string, input: RemoteChatStart) => devices.startChat(peerId, input));
+  ipcMain.handle('hub:remoteChatAction', (_e, peerId: string, id: string, action: RemoteChatAction, text?: string) =>
+    devices.chatAction(peerId, id, action, text),
+  );
   ipcMain.handle('hub:devicesPair', () => devices.startPairing());
   ipcMain.handle('hub:devicesStopPair', () => devices.stopPairing());
   ipcMain.handle('hub:devicesScan', () => devices.scan());

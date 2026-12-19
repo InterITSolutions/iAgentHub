@@ -41,13 +41,13 @@ export function AgentScope({ value, onChange, codexNote, geminiNote }: { value: 
 }
 
 /** One button per agent. Codex and Gemini say when they are not installed yet. */
-export function AgentPicker({ value, onChange, codex }: { value: AgentKind; onChange: (a: AgentKind) => void; codex?: CodexState | null }) {
+export function AgentPicker({ value, onChange, codex, remote }: { remote?: boolean; value: AgentKind; onChange: (a: AgentKind) => void; codex?: CodexState | null }) {
   const [gemini] = useGeminiState();
   const st: Partial<Record<AgentKind, CodexState | null | undefined>> = { codex, gemini };
   return (
     <div className="segmented agent-picker" role="radiogroup" aria-label="Agent">
       {AGENT_KINDS.map((a) => {
-        const missing = a !== 'claude' && !!st[a] && !st[a]!.installed;
+        const missing = !remote && a !== 'claude' && !!st[a] && !st[a]!.installed;
         return (
           <button
             key={a}

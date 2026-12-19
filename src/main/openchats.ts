@@ -1,3 +1,4 @@
+import type { DeviceManager } from './devices/devices';
 import type { AgentKind, CreateOptions, HubSession, TeamModel } from '../shared/types';
 import { HOOK_PORT } from './hooks';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
@@ -30,7 +31,9 @@ export function openChatsPrompt(): string {
     `Send it more (a next task, a fix, an answer to its question): write the text to a file, then ${c} -X POST ${u}/send ${h} -H "X-To: <name>" --data-binary "@<file>". ` +
     `See the chats you opened and what they do: ${c} ${u}/status ${h}. ` +
     `Stop its current step: ${c} -X POST ${u}/stop ${h} -H "X-To: <name>". ` +
-    'A chat you opened can not open more chats.'
+    'A chat you opened can not open more chats. ' +
+    'Only when the user asks for a paired computer, add "device":"its exact name" to /chats/new and leave separate false. ' +
+    'This always asks here first. The user follows that chat in On other computers. Remote chats do not report back to you or accept follow-up calls.'
   );
 }
 
@@ -64,9 +67,10 @@ export function fromChatPrompt(from: string, said: string, file: string | undefi
     : `${head}\nAnswer with a short summary of where things stand (three to five sentences, in the language the user wrote in), then wait for the user.`;
 }
 
-export type Ask = { opener: string; name: string; agent: string; folder: string; task: string };
+export type Ask = { device?: string; opener: string; name: string; agent: string; folder: string; task: string };
 
 export type OpenChatsDeps = {
+  devices: Pick<DeviceManager, 'getState' | 'startChat' | 'remoteChats'>;
   sessions: {
     create(o: CreateOptions): string;
     list(): HubSession[];
@@ -91,6 +95,20 @@ const labelOf = (s: HubSession) => s.name || s.aiTitle || s.firstPrompt?.slice(0
 export class OpenChats {
   /** Instances the user let open more chats without asking, until then. */
   private allowed = new Map<string, number>();
+  private remote = new Set<{ opener: string; peerId: string; name: string; id?: string }>();
+
+  private remoteNames(opener: string) {
+    if (!this.remote.size) return [];
+    const live = this.d.devices.remoteChats();
+    const online = new Set(this.d.devices.getState().peers.filter((p) => p.online).map((p) => p.id));
+    const names: string[] = [];
+    for (const r of this.remote) {
+      // Keep the slot during a disconnect and while the start is in flight.
+      if (r.id && online.has(r.peerId) && !live.some((c) => c.peerId === r.peerId && c.id === r.id)) this.remote.delete(r);
+      else if (r.opener === opener) names.push(r.name);
+    }
+    return names;
+  }
 
   constructor(private d: OpenChatsDeps) {}
 
@@ -164,37 +182,66 @@ export class OpenChats {
     return { status: 404, text: 'Use /chats/new, /chats/send, /chats/status, /chats/stop or /chats/models.' };
   }
 
-  private async open(me: HubSession, c: { hubId: string; body: string; cols?: number; rows?: number }): Promise<{ status: number; text: string }> {
+  private async open(me: HubSession, c: { hubId: string; token: string; body: string; cols?: number; rows?: number }): Promise<{ status: number; text: string }> {
     let raw: Record<string, unknown>;
     try {
       raw = JSON.parse(c.body) as Record<string, unknown>;
     } catch {
       return { status: 400, text: 'The request is not valid JSON. Write it to a file and send it with --data-binary "@<file>".' };
     }
+    if (!raw || typeof raw !== 'object') return { status: 400, text: 'Send a JSON object.' };
     const name = String(raw.name ?? '').trim();
     if (!NAME_RE.test(name)) return { status: 400, text: '"name" must be 1 to 40 letters, numbers, spaces, . _ -.' };
     const agent: AgentKind | '' = raw.agent === undefined ? 'claude' : asAgent(raw.agent, '' as AgentKind);
     if (!agent) return { status: 400, text: '"agent" must be claude, codex or gemini.' };
-    if (agent === 'codex' && !this.d.codexInstalled()) return { status: 400, text: 'Codex is not installed on this computer. Use claude, or tell the user.' };
-    if (agent === 'gemini' && !(this.d.geminiInstalled?.() ?? false)) return { status: 400, text: 'Gemini (the Antigravity CLI) is not installed on this computer. Use claude, or tell the user.' };
+    const device = typeof raw.device === 'string' ? raw.device.trim() : '';
+    if ('device' in raw && (!device || /[\x00-\x1f]/.test(device))) return { status: 400, text: 'Choose a paired computer by its exact name.' };
+    const matches = device ? this.d.devices.getState().peers.filter((p) => p.name === device) : [];
+    if (device && (matches.length !== 1 || !matches[0].online))
+      return { status: 400, text: 'Choose one connected computer with a unique name in Settings → Devices.' };
+    const target = matches[0];
+    if (!target && agent === 'codex' && !this.d.codexInstalled()) return { status: 400, text: 'Codex is not installed on this computer. Use claude, or tell the user.' };
+    if (!target && agent === 'gemini' && !(this.d.geminiInstalled?.() ?? false)) return { status: 400, text: 'Gemini (the Antigravity CLI) is not installed on this computer. Use claude, or tell the user.' };
     const model = String(raw.model ?? '').trim();
     if (model && !this.d.models().some((m) => m.agent === agent && m.model === model))
       return { status: 400, text: `Model "${model}" is not on the list for ${agent}. Leave it empty for the default, or see /chats/models.` };
     const task = String(raw.task ?? '').trim();
     if (!task) return { status: 400, text: '"task" is empty.' };
     const separate = raw.separate === true;
+    if (target && separate) return { status: 400, text: 'Separate working copies are only available here.' };
+    const remoteNames = this.remoteNames(c.hubId);
     const mine = this.opened(c.hubId);
+    if (remoteNames.some((n) => n.toLowerCase() === name.toLowerCase())) return { status: 409, text: 'That chat name is in use on another computer.' };
     if (mine.some((s) => s.alive && s.openedBy!.name.toLowerCase() === name.toLowerCase()))
       return { status: 409, text: `You already have an open chat called "${name}". Send it the task with /chats/send, or use another name.` };
-    if (mine.filter((s) => s.alive).length >= MAX_OPENED) return { status: 409, text: `You have ${MAX_OPENED} chats open already. Use them, or ask the user to close some.` };
+    if (remoteNames.length + mine.filter((s) => s.alive).length >= MAX_OPENED) return { status: 409, text: `You have ${MAX_OPENED} chats open already. Use them, or ask the user to close some.` };
     const cwd = me.worktreePath || me.cwd;
     const opener = labelOf(me);
     const until = this.allowed.get(c.hubId) ?? 0;
-    if (until < Date.now()) {
+    if (target || until < Date.now()) {
       const model0 = model ? this.d.models().find((m) => m.agent === agent && m.model === model)?.label ?? model : `${AGENT_LABEL[agent]} (its default model)`;
-      const answer = await this.d.ask({ opener, name, agent: model0, folder: separate ? `its own Git branch, from ${cwd}` : cwd, task }, c.hubId);
+      const answer = await this.d.ask({ device: target?.name, opener, name, agent: model0, folder: separate ? `its own Git branch, from ${cwd}` : cwd, task }, c.hubId);
       if (answer === 'no') return { status: 403, text: 'The user did not allow it, so no chat was opened. Do not ask again unless the user asks you to.' };
-      if (answer === 'always') this.allowed.set(c.hubId, Date.now() + ALLOW_MS);
+      if (!target && answer === 'always') this.allowed.set(c.hubId, Date.now() + ALLOW_MS);
+    }
+    if (target) {
+      // Pin the approved peer and opener across the native dialog.
+      const current = this.d.devices.getState().peers.find((p) => p.id === target.id && p.online && p.name === device);
+      if (!current || !this.d.sessions.chatsTokenMatches(c.hubId, c.token))
+        return { status: 409, text: 'The chat or computer changed while waiting for approval.' };
+      const names = this.remoteNames(c.hubId);
+      const local = this.opened(c.hubId).filter((s) => s.alive);
+      if (names.length + local.length >= MAX_OPENED || [...names, ...local.map((s) => s.openedBy!.name)].some((n) => n.toLowerCase() === name.toLowerCase()))
+        return { status: 409, text: 'The chat name or slot is no longer available.' };
+      const slot = { opener: c.hubId, peerId: target.id, name, id: '' };
+      this.remote.add(slot);
+      try {
+        slot.id = await this.d.devices.startChat(target.id, { agent, cwd, name, model, prompt: task }, true);
+        return { status: 200, text: `Opened "${name}" on ${device}. The user follows it under On other computers. No report returns here.` };
+      } catch (e) {
+        this.remote.delete(slot);
+        return { status: 400, text: (e as Error).message };
+      }
     }
     let id: string;
     try {

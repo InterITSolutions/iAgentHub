@@ -14,7 +14,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 - **Agents that work together.** A shared chat where Claude, Codex and Gemini hear each other, a manager with a team of workers on their own Git branches, and Cross-check: one agent reviews another's changes before anything is pushed.
 - **Project notes all agents share.** What one agent learns about a project (how to build it, decisions, things to avoid) the next chat reads, whichever agent it is and on whichever of your computers.
 - **No waiting for a limit.** When a usage limit stops a chat, another agent can go on with the work right away, with a handover made from the conversation.
-- **Your computers in sync.** Pair your PC and your laptop: conversations, settings, project files and Git projects stay the same, and a chat from one computer can be continued on the other.
+- **Your computers in sync.** Pair your PC and your laptop: conversations, settings, project files and Git projects stay the same, a chat from one computer can be continued on the other, and from your laptop you can start a chat that runs on your PC, which keeps working in the background.
 - **Safe server work.** Agents run commands on your servers through Remote Desktop Manager or Devolutions Server without ever seeing a password, only after you approve, and every command is listed.
 - **While you are away.** A queue of next messages, tasks at a set time, and Telegram: answer your agents from your phone.
 - **Files, Git and an editor** next to each chat, with undo for what an agent changed.
@@ -81,7 +81,8 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 
 ### Your computers
 
-- **Your other computers.** Pair iAgentHub on your other computers, in the same network or over a VPN, and they keep each other up to date: conversations, the instance list, settings and instructions. A conversation open on one computer can be taken over on another, always with its latest messages. The files of projects without Git can be kept the same on both, and Git projects are pulled to the same version before you go on (see [Devices](#devices)).
+- **Keep running in the background.** Settings → General: closing the window hides it, and chats, scheduled tasks and your other computers go on. The tray icon (the menu bar on a Mac) opens it again and shows how many chats need you; with Start when you sign in, iAgentHub starts without a window.
+- **Your other computers.** Pair iAgentHub on your other computers, in the same network or over a VPN, and they keep each other up to date: conversations, the instance list, settings and instructions. A conversation open on one computer can be taken over on another, always with its latest messages. The files of projects without Git can be kept the same on both, and Git projects are pulled to the same version before you go on. From one computer you can start a chat that runs on the other, for example on the one with your servers, and follow and answer it from where you are (see [Devices](#devices)).
 
 ### Connections (all optional)
 
@@ -183,6 +184,18 @@ What is kept the same:
 - Project files, for the projects you choose (**Sync files**, see below).
 
 It syncs every few minutes (you choose how often, or only with **Sync now**), and an instance you close goes to the other computers right away. A conversation open on one computer shows **Open on …** on the others; **Take over** closes it there and continues it here. Before any conversation continues, its latest state is brought from the other computers first, with the project's files when they are synced; if that does not work, you are asked whether to continue with the version you have. If the same conversation was continued on two computers anyway, both versions are kept, one of them as a copy.
+
+### Start a chat on your other computer
+
+Sit at one computer and let the other one do the work, for example the one that has your servers in Remote Desktop Manager.
+
+1. On the computer that should run the chats, open Settings → Devices and turn on **Let <computer> start chats on this computer** for the computer you trust. It is off until you turn it on, and the other computer can not turn it on.
+2. On the other computer, open **New instance**, choose that computer under **Run on**, the agent and the project, and write the first task.
+3. The chat runs there, in its folder of the same project (a folder you mapped, the same Git project, or the same path). Here it shows under **On other computers**: whether it works or needs you, and its last answer. Queue the next message, stop its current step or close it from here.
+
+The other computer controls only the chats it started there. Questions, server access and other approvals are answered on the computer where the chat runs. A chat never starts in a whole drive, a folder of the system or a hidden folder of the home folder. Turning the permission off ends the control at once; a chat that already runs goes on there. An agent can open such a chat too, when you ask it to, and you are asked every time.
+
+Turn on **Keep running in the background** (Settings → General) on that computer, so it goes on working with its window closed.
 
 ### Git projects on the same version
 

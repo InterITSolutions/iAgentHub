@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.51 (19 Dec 2026)
+
+- Keep running in the background (Settings → General): closing the window hides it, and chats, scheduled tasks, your other computers and Telegram go on. An icon in the tray (the menu bar on a Mac) opens it again and shows how many chats need you; Quit iAgentHub there, or Ctrl+Q, really quits. With Start when you sign in turned on too, iAgentHub starts without a window
+- Start a chat on your other computer: in New instance, Run on chooses a paired computer that is online, for example the one that has your servers. The chat runs there in the same project; here you see under On other computers whether it works or needs you and its last answer, queue the next message, stop its current step or close it. The other computer has to allow it first: Settings → Devices → Let <computer> start chats on this computer, off until you turn it on. It controls only the chats it started, approvals stay on the computer where the chat runs, and a chat never starts in a whole drive or a folder of the system
+- An agent can open a chat on your other computer too, when you ask it to ("open a chat on the office PC that checks the servers"); you are asked every time
+- Project notes of a Git worktree come from its project only when Git itself says the worktree belongs to it, so a copied .git file can not reach another project's notes
+
 ## 1.6.50 (19 Dec 2026)
 
 - Project notes belong to a project's folder: a folder that only has the same name or the same Git origin never sees them, and a Git worktree uses the notes of the project it was made from. On your other computers a note goes only to a folder you mapped in Settings → Devices, the same way as conversations

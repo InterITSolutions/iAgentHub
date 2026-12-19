@@ -423,6 +423,15 @@ function PeerRow({ p, busy, act }: { p: DevicePeer; busy: string | null; act: (l
           {status}
           {p.online && p.openThere > 0 ? ` · ${p.openThere} conversation${p.openThere === 1 ? '' : 's'} open there` : ''}
         </div>
+        <div className="folder-row">
+          <Toggle
+            checked={p.allowChats}
+            label={`Let ${p.name} start chats on this computer`}
+            onChange={(v) => void act('allowChats', () => hub.devicesAllowChats(p.id, v))}
+          />
+          <span>Let {p.name} start chats on this computer</span>
+        </div>
+        <div className="set-desc">It can read replies, send tasks, stop steps and close the chats it starts. Approvals stay here.</div>
         {p.lastSync && (
           <div className="set-desc">
             Last sync {dateLabel(p.lastSync)}: {p.lastResult}

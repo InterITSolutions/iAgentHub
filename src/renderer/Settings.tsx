@@ -436,10 +436,16 @@ function TerminalSection({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partia
       </Row>
       <SoundsRows prefs={prefs} onPrefs={onPrefs} />
       <Row
-        title={isMac ? 'Open at login' : 'Start when you sign in to Windows'}
+        title={isMac ? 'Open at login' : 'Start when you sign in'}
         desc="iAgentHub starts by itself when you sign in, so scheduled tasks run after the computer started again. After a restart someone has to sign in (or the computer signs in by itself); until then nothing runs."
       >
         <Toggle checked={!!prefs.openAtLogin} onChange={(v) => onPrefs({ openAtLogin: v })} label="Start at sign-in" />
+      </Row>
+      <Row
+        title="Keep running in the background when the window is closed"
+        desc={`Chats and scheduled tasks keep running. Right-click the ${isMac ? 'menu bar' : 'tray'} icon to quit. At sign-in, the window stays hidden.`}
+      >
+        <Toggle checked={!!prefs.background} onChange={(v) => onPrefs({ background: v })} label="Keep running in the background" />
       </Row>
       <Row title="After a restart" desc="What to do with instances that were open when iAgentHub closed.">
         <div className="segmented">

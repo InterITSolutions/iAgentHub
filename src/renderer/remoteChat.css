@@ -1,0 +1,13 @@
+.remote-chat { overflow-wrap: anywhere; }
+.remote-answer {
+  padding: 12px;
+  max-height: 36vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  user-select: text;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--ink-0);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+}

@@ -32,8 +32,10 @@ function mainOfWorktree(dir: string): string | null {
     const gitdir = path.resolve(dir, m[1].trim());
     const worktrees = path.dirname(gitdir);
     const dotGit = path.dirname(worktrees);
-    if (path.basename(worktrees) !== 'worktrees' || path.basename(dotGit) !== '.git') return null;
-    return path.dirname(dotGit);
+    if (path.basename(worktrees) !== 'worktrees' || path.basename(dotGit) !== '.git' || !fs.statSync(dotGit).isDirectory()) return null;
+    // Only a real worktree: Git notes in the main working copy where each of its worktrees is. A copied .git file is not one.
+    const back = path.resolve(gitdir, fs.readFileSync(path.join(gitdir, 'gitdir'), 'utf8').trim());
+    return samePath(back, path.join(dir, '.git')) ? path.dirname(dotGit) : null;
   } catch {
     return null;
   }

@@ -260,7 +260,36 @@ export interface SyncOptions {
   git?: boolean;
 }
 
+export interface RemoteChatStart {
+  agent: AgentKind;
+  cwd: string;
+  model?: string;
+  name?: string;
+  prompt?: string;
+}
+
+export type RemoteChatAction = 'say' | 'stop' | 'close';
+
+/** A view of a running chat. Its id belongs to the host, never to a local terminal. */
+export interface RemoteChatView {
+  id: string;
+  agent: AgentKind;
+  name: string;
+  status: SessionStatus;
+  reason?: string;
+  answer?: string;
+  queued: number;
+  paused?: boolean;
+  conversation?: string;
+}
+
+export interface RemoteChat extends RemoteChatView {
+  peerId: string;
+  peerName: string;
+}
+
 export interface DevicePeer {
+  allowChats: boolean;
   id: string;
   name: string;
   platform: string;
@@ -443,6 +472,8 @@ export interface Prefs {
   crossCheck?: boolean;
   /** iAgentHub starts when the user signs in to the computer. */
   openAtLogin?: boolean;
+  background?: boolean;
+  backgroundNoticeSeen?: boolean;
 }
 
 /** Cross-check: the other agent checking a chat's changes before they go out. */
@@ -1300,6 +1331,11 @@ export interface HubApi {
   dismissMissed(id: string): Promise<Schedule[]>;
   onSchedules(cb: (s: Schedule[]) => void): () => void;
   devices(): Promise<DevicesState>;
+  devicesAllowChats(peerId: string, allow: boolean): Promise<DevicesState>;
+  remoteChats(): Promise<RemoteChat[]>;
+  onRemoteChats(cb: (chats: RemoteChat[]) => void): () => void;
+  remoteChatStart(peerId: string, input: RemoteChatStart): Promise<string>;
+  remoteChatAction(peerId: string, id: string, action: RemoteChatAction, text?: string): Promise<void>;
   devicesPair(): Promise<DevicesState>;
   devicesStopPair(): Promise<DevicesState>;
   devicesScan(): Promise<DevicesState>;
