@@ -1862,6 +1862,39 @@ async function viaMain(what: 'access' | 'imon', s: HubSession, args: Record<stri
   return r;
 }
 
+/**
+ * Switching computers: every chat open on that computer closes there and its latest state comes here. Returns the
+ * chats here to start again, in the order that keeps their structure (one that opened others first, a team's manager
+ * before its workers), and what did not work, for the user to decide.
+ */
+async function takeOverAll(where: string): Promise<{ ids: string[]; missing: number; problems?: string }> {
+  const there = devices.openElsewhere().find((p) => p.name === where);
+  if (!there) return { ids: [], missing: 0 };
+  const keys = new Set(there.keys.map((k) => k.toLowerCase()));
+  const all = manager.list();
+  const key = (s: HubSession) => `${asAgent(s.agent)}:${String(s.claudeSessionId ?? '').toLowerCase()}`;
+  const mine = all.filter((s) => s.managed && !s.alive && s.claudeSessionId && keys.has(key(s)));
+  const depth = (s: HubSession) => {
+    let d = 0;
+    for (let p: HubSession | undefined = s, seen = new Set<string>(); p?.openedBy && d < 8 && !seen.has(p.id); d++) {
+      seen.add(p.id);
+      p = all.find((x) => x.id === p!.openedBy!.id);
+    }
+    return d;
+  };
+  mine.sort((a, b) => depth(a) - depth(b) || (a.team?.role === 'manager' ? 0 : 1) - (b.team?.role === 'manager' ? 0 : 1) || a.createdAt - b.createdAt);
+  let problems: string | undefined;
+  try {
+    await devices.takeOverMany(
+      mine.map((s) => ({ kind: asAgent(s.agent), id: s.claudeSessionId })),
+      (text) => send('hub:takeOverProgress', { where, text }),
+    );
+  } catch (e) {
+    problems = (e as Error).message;
+  }
+  return { ids: mine.map((s) => s.id), missing: keys.size - mine.length, ...(problems ? { problems } : {}) };
+}
+
 /** Claude asking to use a server. Only instances this app started may ask. */
 async function handleAccess(c: AccessCall): Promise<{ status: number; text: string }> {
   const s = manager.list().find((x) => x.id === c.hubId && x.managed && x.alive);
@@ -3015,6 +3048,7 @@ function registerIpc() {
   });
   ipcMain.handle('hub:resume', (_e, o: ResumeOptions) => manager.resume(o));
   ipcMain.handle('hub:restart', (_e, id: string, cols: number, rows: number) => manager.restart(id, cols, rows));
+  ipcMain.handle('hub:takeOverAll', (_e, where: string) => takeOverAll(String(where ?? '')));
   ipcMain.handle('hub:kill', (_e, id: string) => manager.kill(id));
   ipcMain.handle('hub:remove', (_e, id: string) => {
     const r = manager.remove(id);

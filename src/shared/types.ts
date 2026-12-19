@@ -1521,6 +1521,9 @@ export interface HubApi {
   onProjectNotes(cb: (g: ProjectNotesGroup[]) => void): () => void;
   /** Closes the conversation on the other computer where it is open, and brings it here. */
   takeOver(agent: AgentKind, id: string): Promise<void>;
+  /** Switching computers: everything open on that computer closes there; the chats here to start again, in order. */
+  takeOverAll(where: string): Promise<{ ids: string[]; missing: number; problems?: string }>;
+  onTakeOverProgress(cb: (p: { where: string; text: string }) => void): () => void;
   /** Name of the other computer where this conversation is open now. */
   openOn(id: string): Promise<string | null>;
   onDevices(cb: (s: DevicesState) => void): () => void;

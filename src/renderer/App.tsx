@@ -1033,6 +1033,42 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
       }
     }
   };
+  // Switching computers: everything open on another computer comes here at once.
+  const openThere = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const s of sessions) if (s.managed && !s.alive && s.openOn) m.set(s.openOn, (m.get(s.openOn) ?? 0) + 1);
+    return [...m.entries()];
+  }, [sessions]);
+  const [moving, setMoving] = useState<{ where: string; text: string } | null>(null);
+  useEffect(() => hub.onTakeOverProgress((p) => setMoving((m) => (m && m.where === p.where ? { ...m, text: p.text } : m))), []);
+  const takeAll = async (where: string, n: number) => {
+    if (moving) return;
+    if (!window.confirm(`Take over all ${n} chat${n === 1 ? '' : 's'} from ${where}?\n\nThey close on ${where} and continue here where they stopped, as they were: groups, teams and the chats one opened.`)) return;
+    setMoving({ where, text: `Closing them on ${where}…` });
+    try {
+      const r = await hub.takeOverAll(where);
+      if (r.problems && !window.confirm(`${r.problems}\n\nStart them here anyway?`)) return;
+      let i = 0;
+      for (const id of r.ids) {
+        const name = sessions.find((x) => x.id === id);
+        setMoving({ where, text: `Starting ${++i} of ${r.ids.length}${name ? ': ' + displayName(name) : ''}` });
+        try {
+          await hub.restart(id, sizeRef.current.cols, sizeRef.current.rows);
+        } catch (e) {
+          setToast(errorText(e));
+        }
+      }
+      if (r.ids[0]) select(r.ids[0]);
+      setToast(
+        `${r.ids.length} chat${r.ids.length === 1 ? '' : 's'} taken over from ${where}.` +
+          (r.missing ? ` ${r.missing} more open there ${r.missing === 1 ? 'is' : 'are'} not in the list here; turn on Instances in Settings → Devices on both.` : ''),
+      );
+    } catch (e) {
+      setToast(errorText(e));
+    } finally {
+      setMoving(null);
+    }
+  };
   const [groupMenu, setGroupMenu] = useState<{ s: HubSession; x: number; y: number } | null>(null);
   const [newFrom, setNewFrom] = useState<HubSession | null>(null);
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
@@ -1498,6 +1534,19 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                 )}
               </p>
             )}
+            {!q &&
+              openThere.map(([where, n]) => (
+                <div key={where} className="takeover-bar" role="status">
+                  {moving?.where === where ? (
+                    <span className="tb-text"><span className="rc-pulse" aria-hidden="true" />{moving.text}</span>
+                  ) : (
+                    <span className="tb-text">{n} chat{n === 1 ? '' : 's'} open on {where}</span>
+                  )}
+                  <button className="btn small primary" disabled={!!moving} onClick={() => void takeAll(where, n)} title={`Close them on ${where} and continue them here, as they were`}>
+                    Take over all
+                  </button>
+                </div>
+              ))}
             <Group title="On other computers" count={seenRemote.length}>
               {seenRemote.map((c) => (
                 <RemoteRow key={c.peerId + c.id} chat={c} selected={remote?.peerId === c.peerId && remote.id === c.id} onOpen={() => setRemote({ peerId: c.peerId, id: c.id })} />

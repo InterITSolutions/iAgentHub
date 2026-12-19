@@ -350,3 +350,5 @@ input, textarea { font: inherit; }
 .new-from .nf-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .new-from textarea { resize: vertical; min-height: 80px; }
 .new-from select, .time-grant select { color: var(--text); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); padding: 6px 8px; font: inherit; font-size: 13px; }
+.takeover-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 4px 10px; padding: 9px 10px 9px 12px; border-radius: var(--radius-m); background: rgba(143, 162, 255, 0.08); border: 1px solid rgba(143, 162, 255, 0.28); }
+.takeover-bar .tb-text { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

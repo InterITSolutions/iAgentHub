@@ -2129,14 +2129,38 @@ export class DeviceManager extends EventEmitter {
    * when they are synced. Throws when that did not work, so the user can decide whether to continue anyway.
    */
   async takeOver(kind: ConvKind, id: string): Promise<void> {
-    const k = `${kind}:${id.toLowerCase()}`;
-    for (const [peerId, l] of this.live) {
-      if (!l.open.has(k)) continue;
-      const r = await this.request<{ ok: boolean }>(l, 'takeover', { kind, id }, 30_000);
-      if (!r.ok) throw new Error(`${this.peer(peerId)?.name ?? 'The other computer'} could not close it.`);
-      l.open.delete(k);
+    return this.takeOverMany([{ kind, id }]);
+  }
+
+  /**
+   * The same for several conversations at once (switching computers): each closes where it is open, then the latest
+   * state comes here once from every connected computer, the files and Git of each project once.
+   */
+  async takeOverMany(list: { kind: ConvKind; id: string }[], progress?: (text: string) => void): Promise<void> {
+    const items = list.map((x) => ({ kind: x.kind, id: x.id.toLowerCase() }));
+    const problems: string[] = [];
+    let closed = 0;
+    for (const { kind, id } of items) {
+      const k = `${kind}:${id}`;
+      for (const [peerId, l] of this.live) {
+        if (!l.open.has(k)) continue;
+        const name = this.peer(peerId)?.name ?? 'The other computer';
+        progress?.(`Closing on ${name}: ${++closed}`);
+        try {
+          const r = await this.request<{ ok: boolean }>(l, 'takeover', { kind, id }, 30_000);
+          if (!r.ok) throw new Error('it did not close');
+          l.open.delete(k);
+        } catch (e) {
+          // One conversation alone: the old message, so the user decides as before.
+          if (items.length === 1) throw new Error(`${name} could not close it.`);
+          problems.push(`${name} could not close one of them (${(e as Error).message}).`);
+        }
+      }
     }
     this.emit('presence');
+    progress?.('Bringing the latest state here…');
+    const convs = await this.index.list();
+    const cwdOf = (kind: ConvKind, id: string) => convs.find((c) => c.kind === kind && c.id === id)?.cwd;
     const failed: string[] = [];
     await Promise.all(
       [...this.live.entries()]
@@ -2144,43 +2168,59 @@ export class DeviceManager extends EventEmitter {
         .map(async ([peerId]) => {
           const name = this.peer(peerId)?.name ?? 'the other computer';
           try {
-            // A sync that started before the conversation closed there would miss its last lines: always a new one.
-            await within(this.syncWith(peerId, true), 90_000, 'it took too long');
-            const cwd = (await this.index.list()).find((c) => c.kind === kind && c.id === id.toLowerCase())?.cwd;
-            if (cwd && Object.keys(this.data.files[peerId] ?? {}).some((f) => under(cwd, f))) await this.syncFiles(peerId, true);
+            // A sync that started before the conversations closed there would miss their last lines: always a new one.
+            await within(this.syncWith(peerId, true), 90_000 + 10_000 * Math.min(items.length, 30), 'it took too long');
+            const fresh = await this.index.list();
+            const cwds = items.map((x) => fresh.find((c) => c.kind === x.kind && c.id === x.id)?.cwd).filter((c): c is string => !!c);
+            if (cwds.some((cwd) => Object.keys(this.data.files[peerId] ?? {}).some((fo) => under(cwd, fo)))) await this.syncFiles(peerId, true);
           } catch (e) {
             failed.push(`${name} (${(e as Error).message})`);
           }
         }),
     );
-    const problems: string[] = [];
     if (failed.length) problems.push(`The latest state could not be brought here from ${failed.join(', ')}. What was written there since is not in the conversation here.`);
-    // Git: the same version of the project as on the other computer.
+    // Git: the same version of each project as on the other computer, once per project.
     if (this.data.options.git !== false) {
-      const cwd = (await this.index.list()).find((c) => c.kind === kind && c.id === id.toLowerCase())?.cwd;
-      if (cwd && isDir(cwd) && hasGit(cwd)) {
-        // Not two Git runs in the same project at once.
-        if (this.gitRunning) await within(this.gitRunning, 60_000, '').catch(() => {});
-        const r = await within(pullRepo(cwd), 150_000, 'Git took too long').catch((e: Error) => ({ ok: false, result: e.message, got: 0 }));
-        this.noteGit(cwd, r);
-        if (!r.ok) problems.push(`Git: ${r.result}.`);
+      const fresh = await this.index.list();
+      const byCwd = new Map<string, { kind: ConvKind; id: string }>();
+      for (const x of items) {
+        const cwd = fresh.find((c) => c.kind === x.kind && c.id === x.id)?.cwd ?? cwdOf(x.kind, x.id);
+        if (cwd && !byCwd.has(cwd.toLowerCase())) byCwd.set(cwd.toLowerCase(), x);
       }
-      await Promise.all(
-        [...this.live.entries()]
-          .filter(([, l]) => !l.ch.isClosed)
-          .map(async ([peerId, l]) => {
-            const s = await this.request<{ branch: string; ahead: number; changed: number; upstream: boolean; folder: string } | null>(l, 'git-state', { kind, id }, 20_000).catch(() => null);
-            if (!s || (!s.ahead && !s.changed && s.upstream)) return;
-            const name = this.peer(peerId)?.name ?? 'the other computer';
-            const what: string[] = [];
-            if (!s.upstream) what.push(`branch ${s.branch} is not on the Git server`);
-            if (s.ahead) what.push(`${s.ahead} commit${s.ahead === 1 ? '' : 's'} not pushed`);
-            if (s.changed) what.push(`${s.changed} changed file${s.changed === 1 ? '' : 's'} not committed`);
-            problems.push(`On ${name}, ${s.folder} has ${what.join(' and ')}: that is not here. Commit and push it there first.`);
-          }),
-      );
+      for (const [, { kind, id }] of byCwd) {
+        const cwd = fresh.find((c) => c.kind === kind && c.id === id)?.cwd ?? cwdOf(kind, id);
+        if (cwd && isDir(cwd) && hasGit(cwd)) {
+          progress?.(`Git: ${path.basename(cwd)}`);
+          // Not two Git runs in the same project at once.
+          if (this.gitRunning) await within(this.gitRunning, 60_000, '').catch(() => {});
+          const r = await within(pullRepo(cwd), 150_000, 'Git took too long').catch((e: Error) => ({ ok: false, result: e.message, got: 0 }));
+          this.noteGit(cwd, r);
+          if (!r.ok) problems.push(`Git (${path.basename(cwd)}): ${r.result}.`);
+        }
+        await Promise.all(
+          [...this.live.entries()]
+            .filter(([, l]) => !l.ch.isClosed)
+            .map(async ([peerId, l]) => {
+              const st = await this.request<{ branch: string; ahead: number; changed: number; upstream: boolean; folder: string } | null>(l, 'git-state', { kind, id }, 20_000).catch(() => null);
+              if (!st || (!st.ahead && !st.changed && st.upstream)) return;
+              const name = this.peer(peerId)?.name ?? 'the other computer';
+              const what: string[] = [];
+              if (!st.upstream) what.push(`branch ${st.branch} is not on the Git server`);
+              if (st.ahead) what.push(`${st.ahead} commit${st.ahead === 1 ? '' : 's'} not pushed`);
+              if (st.changed) what.push(`${st.changed} changed file${st.changed === 1 ? '' : 's'} not committed`);
+              problems.push(`On ${name}, ${st.folder} has ${what.join(' and ')}: that is not here. Commit and push it there first.`);
+            }),
+        );
+      }
     }
     if (problems.length) throw new Error(problems.join('\n\n'));
+  }
+
+  /** The conversations open on a connected computer now ("claude:<id>"), by that computer. */
+  openElsewhere(): { peerId: string; name: string; keys: string[] }[] {
+    const out: { peerId: string; name: string; keys: string[] }[] = [];
+    for (const [peerId, l] of this.live) if (!l.ch.isClosed && l.open.size) out.push({ peerId, name: this.peer(peerId)?.name ?? 'other computer', keys: [...l.open] });
+    return out;
   }
 
   // ---------- Git projects ----------

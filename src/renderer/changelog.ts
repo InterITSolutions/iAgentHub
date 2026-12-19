@@ -1,6 +1,13 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.62',
+    date: '20 Dec 2026',
+    items: [
+      "Switching computers: when chats are open on another computer, the list shows how many, with Take over all. They close there, their latest state comes here once (conversations, synced files and Git), and they start here where they stopped, in their groups, teams and under the chat that opened them, the one that opened others first. The bar shows how far it is",
+    ],
+  },
+  {
     version: '1.6.61',
     date: '19 Dec 2026',
     items: [

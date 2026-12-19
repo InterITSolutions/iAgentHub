@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.62 (20 Dec 2026)
+
+- Switching computers: when chats are open on another computer, the list shows how many, with Take over all. They close there, their latest state comes here once (conversations, synced files and Git), and they start here where they stopped, in their groups, teams and under the chat that opened them, the one that opened others first. The bar shows how far it is
+
 ## 1.6.61 (19 Dec 2026)
 
 - Voice dictation in a chat on another computer: the microphone in its message box (or the one in the title bar, or the shortcut) puts what you say into that box, and with Send right away it is sent. Before, the text could go to a chat of this computer hidden under it
