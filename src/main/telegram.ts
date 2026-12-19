@@ -67,6 +67,54 @@ type TgMessage = {
 /** A voice message turned into text keeps waiting for its Send button this long. */
 const HEARD_TTL = 30 * 60_000;
 
+/** Lower case, without accents (č → c) and punctuation, single spaces: how a spoken or typed name is compared. */
+export function plain(s: string): string {
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'dj').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+/** Numbers as speech turns them into words: English, Serbian, German. */
+const NUMBER_WORDS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  jedan: 1, jedna: 1, jedno: 1, prvi: 1, dva: 2, dve: 2, drugi: 2, tri: 3, treci: 3, cetiri: 4, cetvrti: 4, pet: 5, peti: 5, sest: 6, sesti: 6, sedam: 7, osam: 8, devet: 9, deset: 10,
+  eins: 1, zwei: 2, drei: 3, vier: 4, funf: 5, sechs: 6, sieben: 7, acht: 8, neun: 9, zehn: 10,
+};
+
+/**
+ * "chat 2 text", "chat two, text", "čet dva text" or "chat <its name> text": the chat a message is for, said the way
+ * one speaks it in a voice message. The number is the one from the list; a name is matched from its start, the
+ * longest name wins. Null when the message does not start that way; missing when it does but nothing matches.
+ */
+export function pickChat(text: string, chats: { id: string; name: string }[], numbered: string[]): { id: string; body: string; missing?: false } | { missing: true } | null {
+  const m = /^\s*(?:chat|chatu|chet|cet|cetu|instance|instanca|instanci|instanz)\b[\s,:.-]*/i.exec(text.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+  if (!m) return null;
+  // The same position in the original text (removing accents does not change the length of plain letters).
+  const rest = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(m[0].length);
+  const original = text.slice(text.length - rest.length);
+  const tail = (n: number) => original.slice(n).replace(/^[\s,:.;!?-]+/, '').trim();
+  const num = /^(?:(?:number|broj|nummer)\s+)?(\d{1,2}|[a-z]+)\b/i.exec(rest);
+  if (num) {
+    const n = /^\d+$/.test(num[1]) ? Number(num[1]) : NUMBER_WORDS[plain(num[1])];
+    if (n) {
+      const id = numbered[n - 1];
+      return id ? { id, body: tail(num[0].length) } : { missing: true };
+    }
+  }
+  // A name: the words of the message from here, against each chat's name.
+  let best: { id: string; len: number; words: number } | undefined;
+  const said = plain(rest).split(' ');
+  for (const c of chats) {
+    const words = plain(c.name).split(' ').filter(Boolean);
+    if (!words.length || words.length > said.length) continue;
+    if (words.every((w, i) => said[i] === w) && (!best || words.length > best.words)) best = { id: c.id, len: 0, words: words.length };
+  }
+  // Words after "chat" that name no chat: an ordinary message that happens to start with the word.
+  if (!best) return null;
+  // Skip as many words of the original as the name had.
+  const re = new RegExp(`^(?:[^\\p{L}\\p{N}]*[\\p{L}\\p{N}]+){${best.words}}`, 'u');
+  const cut = re.exec(rest);
+  return { id: best.id, body: tail(cut ? cut[0].length : rest.length) };
+}
+
 /** Tests point it at a stand-in on this computer; nothing else is taken. */
 const TEST_API = process.env.IAGENTHUB_TEST_TELEGRAM_API ?? '';
 const API = /^http:\/\/127\.0\.0\.1:\d+$/.test(TEST_API) ? TEST_API : 'https://api.telegram.org';
@@ -527,17 +575,25 @@ export class TelegramManager extends EventEmitter {
       }
       return;
     }
-    if (/^\/list\b/i.test(text) || /^\/start\b/i.test(text)) return this.sendList();
+    // Spoken commands, for voice messages: the whole message is just the word.
+    const word = plain(text);
+    if (/^(list|lista|spisak|liste|chats|chatovi)$/.test(word) || /^\/list\b/i.test(text) || /^\/start\b/i.test(text)) return this.sendList();
+    if (/^(today|danas|heute)$/.test(word)) return this.send(await this.h.today().catch(() => 'Today could not be put together.'));
     if (/^\/today\b/i.test(text)) return this.send(await this.h.today().catch(() => 'Today could not be put together.'));
     if (/^\/help\b/i.test(text))
-      return this.send('Reply to a notification to type into that instance.\n/list shows the instances with numbers.\n/today shows what was done today.\n/send 2 your text types into instance 2.');
+      return this.send('Reply to a notification to type into that instance.\n/list (or just "list") shows the instances with numbers.\n/today shows what was done today.\n"chat 2 your text" or "chat <its name> your text" types into that one, also spoken in a voice message; "chat 2" alone sends your next messages there. /send 2 text and /2 text work too.');
     if (this.data.allowReplies === false) return this.send('Answering from Telegram is turned off in iAgentHub → Settings → Telegram.');
     let target: string | undefined;
     let body = text;
     // "/send 2 text", or shorter "/2 text".
     const sendCmd = /^\/(?:send\s+)?(\d+)\s+([\s\S]+)$/i.exec(text);
     const alive = () => this.h.list().filter((x) => x.managed && x.alive);
-    if (sendCmd) {
+    const spoken = sendCmd ? null : pickChat(text, alive().map((x) => ({ id: x.id, name: this.h.name(x) })), this.listed.length ? this.listed : alive().map((x) => x.id));
+    if (spoken) {
+      if (spoken.missing) return this.send('No chat with that number or name. Send "list" to see them.');
+      target = spoken.id;
+      body = spoken.body;
+    } else if (sendCmd) {
       if (!this.listed.length) this.listed = alive().map((x) => x.id);
       target = this.listed[Number(sendCmd[1]) - 1];
       body = sendCmd[2].trim();
@@ -558,7 +614,7 @@ export class TelegramManager extends EventEmitter {
       this.data.lastTarget = s.id;
       this.save();
     }
-    if (!body) return;
+    if (!body) return this.send(`Your next messages go to ${this.h.name(s)}.`);
     // A single key (a menu choice) is pressed as it is. An answer to a question it shows is typed in and confirmed.
     // Other text is sent like a message lined up in iAgentHub: Enter only once the agent has all of it (an Enter
     // that came sooner became a new line, and the message stayed in its input).
@@ -592,6 +648,6 @@ export class TelegramManager extends EventEmitter {
     const alive = this.h.list().filter((s) => s.managed && s.alive);
     this.listed = alive.map((s) => s.id);
     if (!alive.length) return this.send('No instance is running.');
-    await this.send(alive.map((s, i) => `${i + 1}. ${this.h.name(s)} (${AGENT_LABEL[asAgent(s.agent)]}) · ${statusWord(s)}`).join('\n') + '\n\n/send <number> <text> (or /<number> <text>) types into one of them. A plain message goes to the one you last wrote to.');
+    await this.send(alive.map((s, i) => `${i + 1}. ${this.h.name(s)} (${AGENT_LABEL[asAgent(s.agent)]}) · ${statusWord(s)}`).join('\n') + '\n\n"chat 2 your text" (or "chat <its name> your text", also spoken) types into one of them; "chat 2" alone sends your next messages there. A plain message goes to the one you last wrote to.');
   }
 }

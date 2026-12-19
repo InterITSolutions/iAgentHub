@@ -180,7 +180,7 @@ To run one at a set time, choose **Workflow** in a task in **Settings → Schedu
 2. Paste the token it gives you in Settings → **Telegram**. It is stored encrypted by your operating system.
 3. Open the bot from the link shown there and press Start (or send it the code shown). Only that chat gets messages and can answer.
 
-Choose which events send a message and whether only while you are away from iAgentHub. Reply to a message to type into that instance; a single key such as `1` or `y` is pressed as it is. `/list` shows what runs, `/today` what was done today, and `/send 2 text` (or just `/2 text`) types into instance 2. A message without a command goes to the instance you last wrote to, or to the only one running.
+Choose which events send a message and whether only while you are away from iAgentHub. Reply to a message to type into that instance; a single key such as `1` or `y` is pressed as it is. `/list` (or just **list**) shows what runs with numbers, `/today` (or **today**) what was done today. **chat 2 your text** types into instance 2, and so does **chat two**, **čet dva** or **Chat zwei**; **chat** and the chat's name works too, for example *chat checkout, add the tests*. **chat 2** alone sends your next messages there. All of it works in a voice message, so you can talk to your chats. `/send 2 text` and `/2 text` still work. A message without a command goes to the instance you last wrote to, or to the only one running.
 
 **Approve server access from Telegram** is off by default. Turned on, a server request comes with the whole command and buttons to allow that command, allow 30 minutes, or refuse. The command and the server name and address then go through Telegram, and whoever has your unlocked phone can answer.
 

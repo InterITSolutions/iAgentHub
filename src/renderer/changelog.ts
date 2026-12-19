@@ -1,9 +1,10 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
-    version: '1.6.55',
+    version: '1.6.56',
     date: '19 Dec 2026',
     items: [
+      "Telegram: say or type \"chat 2 …\" (also \"chat two\", \"čet dva\", \"Chat zwei\") or \"chat\" and the chat's name, for example \"chat checkout, add the tests\", instead of /2; \"chat 2\" alone sends your next messages there. \"List\" and \"today\" work without a slash, so a voice message can do all of it",
       "A paired computer that may answer the agent's questions never answers a question iAgentHub itself asks (an email with your signature, a command in a chat whose role only reads, a protected file): those stay on the computer where the chat runs",
       "A chat whose role only reads can not open other chats or plan scheduled tasks, and is not handed over to another agent at a usage limit; agents can not change the saved roles",
       "A workflow that stops early stops the chats of its other steps that run at the same time, also a chat it was just starting on a paired computer",
