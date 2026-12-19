@@ -1627,22 +1627,29 @@ export class DeviceManager extends EventEmitter {
 
   // ---------- approvals of a chat started from another computer: asked there ----------
 
-  /** The computer that started this chat here, while it is connected and may still use it. */
-  startedBy(chatId: string): { id: string; name: string } | undefined {
+  /**
+   * The computer that started this chat here, while it is connected and may answer its questions (Answers on), and
+   * for questions about servers also use the servers here. Otherwise the question stays on this computer.
+   */
+  startedBy(chatId: string, servers = false): { id: string; name: string } | undefined {
     const run = this.chatRuns.get(chatId);
     const l = run && this.live.get(run.peerId);
     const p = run && this.peer(run.peerId);
-    return l && !l.ch.isClosed && p?.allowChats === true ? { id: p.id, name: p.name } : undefined;
+    if (!l || l.ch.isClosed || !p || p.allowChats !== true || p.allowAnswers !== true) return undefined;
+    if (servers && p.allowServices !== true) return undefined;
+    return { id: p.id, name: p.name };
   }
 
-  /** The chats here that computer started and still runs. */
+  /** The chats here that computer started and still runs, whose server requests it may answer. */
   startedChats(peerId: string): string[] {
+    const p = this.peer(peerId);
+    if (p?.allowChats !== true || p.allowAnswers !== true || p.allowServices !== true) return [];
     return [...this.chatRuns].filter(([, r]) => r.peerId === peerId).map(([id]) => id);
   }
 
   /** Asks on the computer that started the chat: you are there, not here. Throws when it cannot be asked there. */
-  async askStarter(chatId: string, q: AskThere, timeout = 30 * 60_000): Promise<{ response: number; checkboxChecked: boolean }> {
-    const by = this.startedBy(chatId);
+  async askStarter(chatId: string, q: AskThere, servers = false, timeout = 30 * 60_000): Promise<{ response: number; checkboxChecked: boolean }> {
+    const by = this.startedBy(chatId, servers);
     const l = by && this.live.get(by.id);
     if (!by || !l) throw new Error('Not started from another computer.');
     this.askedThere.add(chatId);

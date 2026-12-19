@@ -2048,7 +2048,7 @@ async function askMaintenance(s: HubSession, body: string, token: string): Promi
       defaultId: 1,
       cancelId: 1,
       noLink: true,
-    }, () => chatAlive(s.id) && manager.tokenMatches(s.id, token) && access.usable(agent) && start.getTime() > Date.now());
+    }, () => chatAlive(s.id) && manager.tokenMatches(s.id, token) && access.usable(agent) && start.getTime() > Date.now(), true);
     snapsOn = !snaps.length || r.checkboxChecked !== false;
     return r.response === 0;
   };
@@ -2235,8 +2235,8 @@ function waitingOnDesktop(kind: string) {
  * A question of a chat: on the computer that started it when it came from another one (you are there), else here.
  * When that computer cannot be asked (gone, or an older version), it is asked here.
  */
-async function askForChat(chatId: string, options: Electron.MessageBoxOptions, current: () => boolean, timeout?: number) {
-  if (devices?.startedBy(chatId)) {
+async function askForChat(chatId: string, options: Electron.MessageBoxOptions, current: () => boolean, servers = false, timeout?: number) {
+  if (devices?.startedBy(chatId, servers)) {
     try {
       const r = await devices.askStarter(chatId, {
         title: options.title ?? '', message: options.message, detail: options.detail ?? '',
@@ -2244,6 +2244,7 @@ async function askForChat(chatId: string, options: Electron.MessageBoxOptions, c
       });
       return current() && r.response >= 0 ? r : { response: options.cancelId ?? 1, checkboxChecked: false };
     } catch (e) {
+      // Not allowed there (any more), gone, or an older version: asked here.
       console.error('[devices] could not ask on the computer that started the chat', e);
       if (!current()) return { response: options.cancelId ?? 1, checkboxChecked: false };
     }
