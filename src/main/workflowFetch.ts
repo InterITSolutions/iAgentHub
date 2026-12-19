@@ -42,7 +42,7 @@ export function workflowFetch(url: string, ownPort: number): Promise<string> {
     });
   };
   const get = u.protocol === 'https:' ? https.get : http.get;
-  return new Promise((resolve, reject) => {
+  return new Promise<string>((resolve, reject) => {
     const fail = (e: Error) => reject(e.message === refused().message ? e : new Error(`${u.host} could not be read: ${e.message}.`));
     const req = get(u, { lookup, agent: false, timeout: 30_000, headers: { accept: 'application/json, text/plain;q=0.9, */*;q=0.5' } }, (res) => {
       if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400) {
@@ -67,5 +67,8 @@ export function workflowFetch(url: string, ownPort: number): Promise<string> {
     });
     req.on('timeout', () => req.destroy(new Error('no answer in 30 seconds')));
     req.on('error', fail);
+    // 30 seconds for all of it, also when an answer comes in a drop at a time.
+    const all = setTimeout(() => req.destroy(new Error('no full answer in 30 seconds')), 30_000);
+    req.on('close', () => clearTimeout(all));
   });
 }

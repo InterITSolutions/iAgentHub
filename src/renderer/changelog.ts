@@ -1,6 +1,13 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.67',
+    date: '20 Dec 2026',
+    items: [
+      "Workflows: Get data stops reading a web address after 30 seconds in all, also when the answer comes very slowly, so a run does not hang",
+    ],
+  },
+  {
     version: '1.6.66',
     date: '20 Dec 2026',
     items: [

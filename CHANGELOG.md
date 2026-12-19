@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.67 (20 Dec 2026)
+
+- Workflows: Get data stops reading a web address after 30 seconds in all, also when the answer comes very slowly, so a run does not hang
+
 ## 1.6.66 (20 Dec 2026)
 
 - Workflows: Get data reads iMonitoring (read-only), a web address (GET) or a file of the project for the next steps; Save writes a result to a file in the project or the project notes
