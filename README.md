@@ -6,7 +6,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 
 ![iAgentHub with chats of Claude, Codex and Gemini in four projects](docs/images/main.png)
 
-**[Download the latest version](../../releases/latest)** for Windows, macOS or Linux. Free and open source.
+**[Download the latest version](../../releases/latest)** for Windows, macOS or Linux. Free to use, with the source code open to read.
 
 ## At a glance
 
@@ -419,4 +419,16 @@ Bug reports and ideas are welcome as [issues](../../issues). The project does no
 
 ## License
 
-[MIT](LICENSE)
+From version 1.6.57 on, iAgentHub is under the [PolyForm Shield License 1.0.0](LICENSE). Versions 1.6.56 and earlier stay under the MIT License they were released with.
+
+**You may**, free of charge:
+- use iAgentHub privately, in your company and for your customers' work
+- run it on your own computers and servers
+- read the source code, change it and build it for your own use
+
+**You may not**, without a commercial license:
+- sell iAgentHub or a changed copy of it, or offer it under another name (white label)
+- offer it, or a product based on it, as a product or service that competes with iAgentHub
+- remove the copyright and license notices
+
+For a commercial license, write to info@interit.tech.
