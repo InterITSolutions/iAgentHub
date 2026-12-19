@@ -80,14 +80,13 @@ export function chatFolder(remote: string, origin: string, mappings: Record<stri
   if (match) {
     const base = mappings[match];
     const cwd = rebase(remote, match, base);
-    if (localPath(base) && under(cwd, base) && isDir(cwd)) return cwd;
+    return localPath(base) && under(cwd, base) && isDir(cwd) ? cwd : null;
   }
   // Linked on the other computer: its folder is this one here. With Git, only the same project.
   if (there && localPath(there) && isDir(there)) {
     const here = origin && gitRemoteOf(there);
     if (!here || here === origin) return path.resolve(there);
   }
-  if (match) return null;
   // The projects here: the ones iAgentHub knows and the folders in the projects folder.
   const candidates = new Set(projects);
   if (localPath(root)) {

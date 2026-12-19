@@ -1841,7 +1841,7 @@ function wireMainComputer() {
   });
   devices.on('services', (peerId: string) => {
     const p = devices.getState().peers.find((x) => x.id === peerId);
-    if (!p?.online || !p.servesHere.access) access.mirror(`via:${peerId}`, [], () => {});
+    if (!p?.online || !p.servesHere.access || !p.useServices) access.mirror(`via:${peerId}`, [], () => {});
     keepApprovals();
   });
   devices.on('services-off', () => keepApprovals());
@@ -2922,6 +2922,7 @@ function registerIpc() {
   ipcMain.handle('hub:devicesAllowAnswers', (_e, peerId: string, allow: boolean) => devices.allowAnswers(peerId, allow));
   ipcMain.handle('hub:devicesAllowServices', (_e, peerId: string, allow: boolean) => devices.allowServices(String(peerId), allow === true));
   ipcMain.handle('hub:devicesAllowControl', (_e, peerId: string, allow: boolean) => devices.allowControl(String(peerId), allow === true));
+  ipcMain.handle('hub:devicesUseServices', (_e, peerId: string, use: boolean) => devices.useServices(String(peerId), use === true));
   ipcMain.handle('hub:remoteChatAnswer', (_e, peerId: string, id: string, question: string, choice: number) =>
     devices.answerChat(peerId, id, question, choice),
   );

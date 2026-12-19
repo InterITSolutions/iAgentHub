@@ -337,6 +337,8 @@ export interface DevicePeer {
   allowServices: boolean;
   /** Its Telegram may see the chats here and type into them (set here). */
   allowControl: boolean;
+  /** Agents here use its server access / iMonitoring when it offers them (set here). */
+  useServices: boolean;
   /** It lets agents here use its server access / iMonitoring (set there). */
   servesHere: { access: boolean; imon: boolean };
   /** It lets this computer's Telegram see its chats (set there). */
@@ -1483,6 +1485,7 @@ export interface HubApi {
   devicesAllowAnswers(peerId: string, allow: boolean): Promise<DevicesState>;
   devicesAllowServices(peerId: string, allow: boolean): Promise<DevicesState>;
   devicesAllowControl(peerId: string, allow: boolean): Promise<DevicesState>;
+  devicesUseServices(peerId: string, use: boolean): Promise<DevicesState>;
   remoteChatAnswer(peerId: string, id: string, question: string, choice: number): Promise<void>;
   remoteChats(): Promise<RemoteChat[]>;
   onRemoteChats(cb: (chats: RemoteChat[]) => void): () => void;

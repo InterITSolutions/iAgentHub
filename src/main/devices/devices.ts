@@ -133,6 +133,8 @@ interface PeerRec {
   allowServices?: boolean;
   /** That computer's Telegram may see the chats here and type into them. */
   allowControl?: boolean;
+  /** Agents here use that computer's server access and iMonitoring when it offers them (chosen here). */
+  useServices?: boolean;
   allowChats?: boolean;
   allowAnswers?: boolean;
   id: string;
@@ -430,6 +432,7 @@ export class DeviceManager extends EventEmitter {
           allowAnswers: p.allowChats === true && p.allowAnswers === true,
           allowServices: p.allowServices === true,
           allowControl: p.allowControl === true,
+          useServices: p.useServices === true,
           servesHere: { access: !!l && !l.ch.isClosed && l.serves.access.length > 0, imon: !!l && !l.ch.isClosed && l.serves.imon.length > 0 },
           controlHere: !!l && !l.ch.isClosed && l.control,
           online: !!l && !l.ch.isClosed,
@@ -506,6 +509,18 @@ export class DeviceManager extends EventEmitter {
     this.save(true);
     if (!p.allowServices) this.emit('services-off', peerId);
     this.sendServices();
+    this.changed();
+    return this.getState();
+  }
+
+  /** Agents here use that computer's server access and iMonitoring, when it offers them. */
+  useServices(peerId: string, use: boolean) {
+    const p = this.peer(peerId);
+    if (!p) throw new Error('This computer is not paired any more.');
+    p.useServices = use === true;
+    this.save(true);
+    if (!p.useServices) this.emit('svc-pending', peerId, []);
+    this.emit('services', peerId);
     this.changed();
     return this.getState();
   }
@@ -1098,7 +1113,8 @@ export class DeviceManager extends EventEmitter {
       }
       case 'svc-pending': {
         // Server requests from chats here, waiting on that computer: answered here too.
-        this.emit('svc-pending', peerId, l.serves.access.length && Array.isArray(m.list) ? (m.list as AccessRequest[]).slice(0, 50) : []);
+        const use = this.peer(peerId)?.useServices === true;
+        this.emit('svc-pending', peerId, use && l.serves.access.length && Array.isArray(m.list) ? (m.list as AccessRequest[]).slice(0, 50) : []);
         return;
       }
       case 'svc-alive': {
@@ -1625,8 +1641,9 @@ export class DeviceManager extends EventEmitter {
   servedBy(what: 'access' | 'imon', agent: AgentKind): { id: string; name: string } | undefined {
     for (const [peerId, l] of this.live) {
       if (l.ch.isClosed || !l.serves[what].includes(agent)) continue;
+      // Only a computer the user chose here: another one offering it is not enough.
       const p = this.peer(peerId);
-      if (p) return { id: p.id, name: p.name };
+      if (p?.useServices === true) return { id: p.id, name: p.name };
     }
     return undefined;
   }
@@ -1635,6 +1652,7 @@ export class DeviceManager extends EventEmitter {
   async callService(peerId: string, args: Record<string, unknown>): Promise<{ status: number; text: string }> {
     const l = this.live.get(peerId);
     if (!l || l.ch.isClosed) return { status: 503, text: `${this.peer(peerId)?.name ?? 'The other computer'} is not reachable right now.` };
+    if (this.peer(peerId)?.useServices !== true) return { status: 403, text: 'Using the servers of that computer is turned off in Settings → Devices.' };
     try {
       const r = await this.request<{ status?: unknown; text?: unknown }>(l, 'svc', args, SERVICE_TIMEOUT);
       return { status: Number(r?.status) || 500, text: String(r?.text ?? '') };

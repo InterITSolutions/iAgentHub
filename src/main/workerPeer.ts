@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -71,24 +70,15 @@ async function programOf(pid: number): Promise<string | undefined> {
   return undefined;
 }
 
-const hashes = new Map<string, string>();
-function hashOf(file: string): string {
-  const st = fs.statSync(file);
-  const key = `${file}|${st.size}|${st.mtimeMs}`;
-  const known = hashes.get(key);
-  if (known) return known;
-  const h = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-  hashes.set(key, h);
-  return h;
-}
-
-/** Whether a program file is this same iAgentHub: the same file, or a file with exactly the same content (an AppImage runs from its own mount). */
+/**
+ * Whether a program file is this same iAgentHub: exactly the installed file. A copy elsewhere does not count, even with
+ * the same content: its app code next to it could be anything.
+ */
 export function sameProgram(file: string, own = process.execPath): boolean {
   try {
-    if (process.platform === 'win32') {
-      if (path.resolve(file).toLowerCase() === path.resolve(own).toLowerCase()) return true;
-    } else if (process.platform === 'linux' && fs.realpathSync(file) === fs.realpathSync(own)) return true;
-    return hashOf(file) === hashOf(own);
+    const a = fs.realpathSync.native(file);
+    const b = fs.realpathSync.native(own);
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
   } catch {
     return false;
   }

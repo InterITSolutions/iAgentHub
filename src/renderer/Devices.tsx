@@ -458,6 +458,17 @@ function PeerRow({ p, busy, act, prefs, onPrefs }: { p: DevicePeer; busy: string
         </div>
         <div className="folder-row">
           <Toggle
+            checked={!!p.useServices}
+            label={`Use the server access and iMonitoring of ${p.name}`}
+            onChange={(v) => void act('useServices', () => hub.devicesUseServices(p.id, v))}
+          />
+          <span>Use the server access and iMonitoring of {p.name}</span>
+        </div>
+        <div className="set-desc">
+          When a server or iMonitoring is not set up here for an agent, its requests go to {p.name}{p.online && !p.servesHere?.access && !p.servesHere?.imon ? `, once ${p.name} allows it (the switch above, on ${p.name})` : ''}.
+        </div>
+        <div className="folder-row">
+          <Toggle
             checked={!!p.allowControl}
             label={`Let the Telegram of ${p.name} see the chats here and type into them`}
             onChange={(v) => void act('allowControl', () => hub.devicesAllowControl(p.id, v))}
@@ -465,11 +476,11 @@ function PeerRow({ p, busy, act, prefs, onPrefs }: { p: DevicePeer; busy: string
           <span>Let the Telegram of {p.name} see the chats here and type into them</span>
         </div>
         <div className="set-desc">One bot for all your computers: the chats here show in its list, and their answers and questions come there.</div>
-        {p.online && (p.servesHere?.access || p.servesHere?.imon || p.controlHere) && (
+        {p.online && ((p.useServices && (p.servesHere?.access || p.servesHere?.imon)) || p.controlHere) && (
           <div className="set-desc dev-main">
             {[
-              p.servesHere?.access && `Agents here use the servers of ${p.name}`,
-              p.servesHere?.imon && `read iMonitoring through ${p.name}`,
+              p.useServices && p.servesHere?.access && `Agents here use the servers of ${p.name}`,
+              p.useServices && p.servesHere?.imon && `read iMonitoring through ${p.name}`,
               p.controlHere && `the chats of ${p.name} show in the Telegram here`,
             ].filter(Boolean).join('; ')}.
           </div>

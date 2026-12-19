@@ -141,6 +141,7 @@ const api: HubApi = {
   devicesAllowAnswers: (peerId, allow) => ipcRenderer.invoke('hub:devicesAllowAnswers', peerId, allow),
   devicesAllowServices: (peerId, allow) => ipcRenderer.invoke('hub:devicesAllowServices', peerId, allow),
   devicesAllowControl: (peerId, allow) => ipcRenderer.invoke('hub:devicesAllowControl', peerId, allow),
+  devicesUseServices: (peerId, use) => ipcRenderer.invoke('hub:devicesUseServices', peerId, use),
   remoteChatAnswer: (peerId, id, question, choice) => ipcRenderer.invoke('hub:remoteChatAnswer', peerId, id, question, choice),
   remoteChats: () => ipcRenderer.invoke('hub:remoteChats'),
   onRemoteChats: (cb) => listen('hub:remoteChats', cb),

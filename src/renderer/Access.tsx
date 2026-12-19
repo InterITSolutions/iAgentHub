@@ -522,7 +522,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
   // A paired main computer whose servers the agents here use when this one has none.
   const [mainPc, setMainPc] = useState<string[]>([]);
   useEffect(() => {
-    const pick = (d: DevicesState) => setMainPc(d.peers.filter((p) => p.online && p.servesHere?.access).map((p) => p.name));
+    const pick = (d: DevicesState) => setMainPc(d.peers.filter((p) => p.online && p.useServices && p.servesHere?.access).map((p) => p.name));
     void hub.devices().then(pick).catch(() => {});
     return hub.onDevices(pick);
   }, []);

@@ -90,7 +90,9 @@ export function recordStart(error?: string) {
 export function state(running: boolean): WorkerState {
   let history: Pick<WorkerState, 'lastStart' | 'error'> = {};
   try { history = read(statusFile()); } catch { /* first start */ }
-  const supported = !process.env.IAGENTHUB_USER_DATA && !process.env.IAGENTHUB_DATA_DIR && (windows || process.platform === 'linux') && app.isPackaged && !process.env.PORTABLE_EXECUTABLE_FILE;
+  const supported = !process.env.IAGENTHUB_USER_DATA && !process.env.IAGENTHUB_DATA_DIR && (windows || process.platform === 'linux') && app.isPackaged && !process.env.PORTABLE_EXECUTABLE_FILE &&
+    // An AppImage runs from a new mount each time, so the window could not prove to the worker that it is the same app.
+    !process.env.APPIMAGE;
   return { ...history, supported, platform: process.platform, installed: installed(), running };
 }
 
