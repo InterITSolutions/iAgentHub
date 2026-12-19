@@ -69,9 +69,10 @@ export function cleanWorkflow(w: Workflow, id: string): Workflow {
     else {
       const sameAs = step.sameAs;
       const { agent, model } = sameAs === undefined ? step : earlier(sameAs);
-      if (!AGENT_KINDS.includes(agent) || typeof model !== 'string' || (model && !/^[a-z0-9][a-z0-9._:-]{0,79}$/i.test(model)))
+      if ((agent !== 'auto' && !AGENT_KINDS.includes(agent)) || typeof model !== 'string' || (model && !/^[a-z0-9][a-z0-9._:-]{0,79}$/i.test(model)))
         throw fail('Choose an agent and model.');
       const { peerId, together } = step;
+      if (agent === 'auto' && (peerId || model)) throw fail('Auto uses a local chat and its default model.');
       if (peerId !== undefined && (typeof peerId !== 'string' || !UUID_RE.test(peerId))) throw fail('Choose a paired computer.');
       if (together !== undefined && typeof together !== 'boolean') throw fail('Invalid parallel step.');
       steps.push({ kind: 'agent', agent, model, sameAs, message, ask: step.ask === true, peerId, together: together || undefined });
@@ -181,7 +182,7 @@ export class WorkflowStore extends EventEmitter {
   syncItems() {
     // Older readers must not turn a remote step into a local one or drop a group.
     return { items: Object.fromEntries([...this.definitions].map(([id, definition]) => {
-      const extended = definition.steps.some((s) => s.kind === 'agent' && (s.peerId || s.together));
+      const extended = definition.steps.some((s) => s.kind === 'agent' && (s.peerId || s.together || s.agent === 'auto'));
       return [id, extended ? { definitionV2: definition } : { definition }];
     })) };
   }

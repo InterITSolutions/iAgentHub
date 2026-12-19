@@ -72,6 +72,23 @@ export function plain(s: string): string {
   return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'dj').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
+/** "send" said at the start of what goes to a chat: send it now, without the Heard step. Speech often writes "sent". */
+const SEND_WORD = /^(?:send|sent|po[sš]alji|[sš]alji|senden|schick\w*)\b[\s,:.;!-]*/i;
+
+/**
+ * A voice message that says "send" right after the chat (or at its start): the same text without that word, so it is
+ * sent at once. Null when it does not say so.
+ */
+export function sendNow(text: string, chats: { id: string; name: string }[], numbered: string[]): string | null {
+  const t = text.trim();
+  if (SEND_WORD.test(t)) return t.replace(SEND_WORD, '').trim() || null;
+  const p = pickChat(t, chats, numbered);
+  if (!p || p.missing || !SEND_WORD.test(p.body)) return null;
+  const head = t.slice(0, t.length - p.body.length).replace(/[\s,:.;-]+$/, '');
+  const rest = p.body.replace(SEND_WORD, '').trim();
+  return rest ? `${head} ${rest}` : null;
+}
+
 /** Numbers as speech turns them into words: English, Serbian, German. */
 const NUMBER_WORDS: Record<string, number> = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
@@ -254,6 +271,7 @@ export class TelegramManager extends EventEmitter {
     const me = (await this.call(token, 'getMe', {})) as { username?: string };
     this.stopPolling();
     const secure = safeStorage.isEncryptionAvailable();
+    if (!secure && process.argv.includes('--headless-worker')) throw new Error('The worker needs an unlocked OS key store.');
     this.data = {
       ...this.data,
       token: secure ? safeStorage.encryptString(token).toString('base64') : token,
@@ -516,7 +534,8 @@ export class TelegramManager extends EventEmitter {
     }
   }
 
-  private async onMessage(token: string, m: TgMessage): Promise<void> {
+  /** `viaVoice`: a voice message (its note), sent as it was heard; the answer then shows what was sent. */
+  private async onMessage(token: string, m: TgMessage, viaVoice?: string): Promise<void> {
     const text = (m.text ?? '').trim();
     // Linking: the first private chat that sends the code becomes the one we talk to.
     if (!this.data.chatId) {
@@ -553,10 +572,11 @@ export class TelegramManager extends EventEmitter {
       }
       if (!heard) return this.send('Nothing could be heard in that voice message.');
       const typed: TgMessage = { ...m, voice: undefined, audio: undefined, text: heard };
-      if (this.h.dictationMode() === 'send') {
-        await this.send(`Heard: ${heard}${note}`);
-        return this.onMessage(token, typed);
-      }
+      // "chat 4, send, …" (or "send, …"): straight to the chat, without the Heard step.
+      const alive = this.h.list().filter((x) => x.managed && x.alive);
+      const now = sendNow(heard, alive.map((x) => ({ id: x.id, name: this.h.name(x) })), this.listed.length ? this.listed : alive.map((x) => x.id));
+      if (now !== null) return this.onMessage(token, { ...typed, text: now }, note);
+      if (this.h.dictationMode() === 'send') return this.onMessage(token, typed, note);
       for (const [k, h] of this.heard) if (Date.now() - h.at > HEARD_TTL) this.heard.delete(k);
       const key = randomBytes(6).toString('hex');
       const entry: { m: TgMessage; at: number; messageId?: number } = { m: typed, at: Date.now() };
@@ -627,7 +647,7 @@ export class TelegramManager extends EventEmitter {
     }
     // Its answer comes back here as a reply to this message.
     this.awaiting.set(s.id, { messageId: m.message_id, at: Date.now() });
-    await this.send(`Sent to ${this.h.name(s)}. The answer comes here.`);
+    await this.send(viaVoice !== undefined ? `Sent to ${this.h.name(s)}: ${body}${viaVoice}\n\nThe answer comes here.` : `Sent to ${this.h.name(s)}. The answer comes here.`);
     void token;
   }
 

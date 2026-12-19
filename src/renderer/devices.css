@@ -21,6 +21,11 @@
 .notes-list { margin: 4px 0 14px 22px; display: flex; flex-direction: column; gap: 10px; }
 .notes-item { border-left: 2px solid var(--border, #444); padding-left: 10px; }
 .notes-text { white-space: pre-wrap; line-height: 1.45; margin-bottom: 2px; }
+.notes-item.pinned { border-left-color: var(--accent, #7aa2f7); }
+.notes-pin { margin-right: 6px; }
+.notes-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.notes-search { flex: 1 1 220px; min-width: 160px; }
+.notes-tools select { width: auto; }
 .notes-add, .notes-edit { display: flex; flex-direction: column; gap: 6px; }
 .notes-add textarea, textarea.notes-edit { width: 100%; resize: vertical; font: inherit; font-size: 12.5px; line-height: 1.5; padding: 8px 10px; color: var(--text); background: var(--ink-0); border: 1px solid var(--line); border-radius: var(--radius-s); outline: none; }
 .notes-add textarea:focus, textarea.notes-edit:focus { border-color: var(--focus); }

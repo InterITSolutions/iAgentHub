@@ -104,6 +104,9 @@
   Function hubWelcomeLeave
     ; Close an open iAgentHub the normal way, so it keeps which instances were open and offers them
     ; again when it starts. Versions before 1.2.1 do not know this; the usual closing takes over then.
+    ; The worker (Settings → General → Run when nobody is signed in) is stopped too, so the files can be replaced;
+    ; its startup task stays and runs the new version at the next start (or when the window asks for it).
+    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -C "$n = 'iAgentHub-Worker-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; schtasks.exe /End /TN $n 2>&1 | Out-Null"`
     ${if} $hubRunning == "1"
       ${VersionCompare} "$hubOld" "1.2.1" $1
       ${if} $1 != 2
@@ -152,4 +155,14 @@
   !define MUI_FINISHPAGE_RUN_TEXT "Open iAgentHub"
   !define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"
   !insertmacro MUI_PAGE_FINISH
+!macroend
+
+; Uninstalling removes the worker's startup task of this user, so nothing tries to start a program that is gone.
+; An update also runs the old uninstaller: then the task is only stopped and kept.
+!macro customUnInstall
+  ${ifNot} ${isUpdated}
+    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -C "$$n = 'iAgentHub-Worker-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; schtasks.exe /End /TN $$n 2>&1 | Out-Null; schtasks.exe /Delete /TN $$n /F 2>&1 | Out-Null"`
+  ${else}
+    nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -C "$$n = 'iAgentHub-Worker-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; schtasks.exe /End /TN $$n 2>&1 | Out-Null"`
+  ${endif}
 !macroend

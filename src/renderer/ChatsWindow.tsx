@@ -124,7 +124,7 @@ export function ChatsWindow() {
             <div className="cw-menu" role="menu" onMouseLeave={() => setMenu(false)}>
               {addable.map((s) => (
                 <button key={s.id} type="button" role="menuitem" className={`cw-item s-${s.status}`} onClick={() => add(s.id)}>
-                  <AgentBadge agent={s.agent} compact />
+                  <AgentBadge agent={s.agent} compact reason={s.autoReason} />
                   <span className="truncate">{displayName(s)}</span>
                 </button>
               ))}

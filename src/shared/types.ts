@@ -1,6 +1,13 @@
 export type SessionStatus = 'starting' | 'working' | 'waiting' | 'idle' | 'ended' | 'error';
 
 export type AgentKind = 'claude' | 'codex' | 'gemini';
+export type AgentChoice = AgentKind | 'auto';
+export type RouterTask = 'review' | 'security' | 'tests' | 'code' | 'writing' | 'ops' | 'research';
+
+export interface RoutePreview {
+  agent: AgentKind | null;
+  reason: string;
+}
 
 export interface TokenCounts {
   input: number;
@@ -143,6 +150,8 @@ export interface HubSession {
   reviewerOf?: string;
   /** The role the user started it with (Settings → Agent roles): told to the agent at every start. */
   role?: ChatRole;
+  /** Local explanation shown after Auto starts the chat. */
+  autoReason?: string;
 }
 
 /** A role as a chat keeps it, so it still applies when the role is changed or removed later. */
@@ -479,6 +488,8 @@ export interface Prefs {
   setupSeen?: boolean;
   /** Agent picked first for a new instance. */
   defaultAgent?: AgentKind;
+  autoStart?: boolean;
+  routerPreferences?: Partial<Record<RouterTask, AgentKind>>;
   /** Look for a new version on GitHub (on start and every few hours). */
   checkUpdates?: boolean;
   /** Which agents may use Server access (default: Claude only). */
@@ -683,8 +694,14 @@ export interface CreateOptions {
   roleId?: string;
   /** Set by iAgentHub from roleId. */
   role?: ChatRole;
+  autoReason?: string;
   cols: number;
   rows: number;
+}
+
+export interface NewChatOptions extends Omit<CreateOptions, 'agent' | 'autoReason'> {
+  agent?: AgentChoice;
+  expectedAgent?: AgentKind;
 }
 
 export interface ResumeOptions {
@@ -1077,6 +1094,10 @@ export interface ProjectNote {
   chat?: string;
   /** The computer it was written on. */
   device?: string;
+  /** Always given to agents, before the newest notes (rules and decisions). */
+  pinned?: boolean;
+  /** When it was last pinned or unpinned. */
+  changed?: number;
 }
 
 export interface ProjectNotesGroup {
@@ -1088,7 +1109,7 @@ export interface ProjectNotesGroup {
 /** Step numbers start at 1, just as shown in the editor. */
 export type WorkflowAction = 'next' | 'stop' | number;
 export type WorkflowStep =
-  | { kind: 'agent'; agent: AgentKind; model: string; sameAs?: number; peerId?: string; together?: boolean; message: string; ask: boolean }
+  | { kind: 'agent'; agent: AgentChoice; model: string; sameAs?: number; peerId?: string; together?: boolean; message: string; ask: boolean }
   | { kind: 'check'; source: number; text: string; negate: boolean; yes: WorkflowAction; no: WorkflowAction; maxJumps: number }
   | { kind: 'notify'; message: string };
 
@@ -1110,6 +1131,8 @@ export interface WorkflowStepRun {
   label: string;
   status: 'pending' | 'approval' | 'running' | 'waiting' | 'done' | 'paused' | 'stopped' | 'skipped';
   visits: number;
+  autoReason?: string;
+  routedAgent?: AgentKind;
   together?: boolean;
   peerId?: string;
   peerName?: string;
@@ -1281,11 +1304,23 @@ export interface DictationStats {
   summary: { via: 'server' | 'openai'; count: number; failed: number; seconds: number; waitMs: number; timed: number; timedWaitMs: number }[];
 }
 
+export interface WorkerState {
+  platform: string;
+  supported: boolean;
+  installed: boolean;
+  running: boolean;
+  lastStart?: number;
+  error?: string;
+}
+
 export interface HubApi {
   platform: string;
   info(): Promise<AppInfo>;
+  workerState(): Promise<WorkerState>;
+  workerChange(install: boolean): Promise<WorkerState>;
   list(): Promise<HubSession[]>;
-  create(o: CreateOptions): Promise<string>;
+  create(o: NewChatOptions): Promise<string>;
+  routePreview(prompt: string, cwd?: string): Promise<RoutePreview>;
   /** New chat from here: same folder and group, shown under that chat; context gives it the end of that conversation. */
   newChatFrom(o: { fromId: string; agent: AgentKind; model?: string; name?: string; message?: string; context: boolean; cols: number; rows: number }): Promise<string>;
   resume(o: ResumeOptions): Promise<string>;
@@ -1461,6 +1496,9 @@ export interface HubApi {
   addProjectNote(project: string, name: string, text: string): Promise<ProjectNotesGroup[]>;
   /** A note for the project of this folder. */
   addProjectNoteFor(cwd: string, text: string): Promise<ProjectNotesGroup[]>;
+  pinProjectNote(id: string, pinned: boolean): Promise<ProjectNotesGroup[]>;
+  /** Starts a chat in the project's folder that proposes how to tidy its notes up and changes them only after the user's OK. */
+  tidyProjectNotes(project: string, agent: AgentKind): Promise<string>;
   editProjectNote(id: string, text: string): Promise<ProjectNotesGroup[]>;
   removeProjectNote(id: string): Promise<ProjectNotesGroup[]>;
   onProjectNotes(cb: (g: ProjectNotesGroup[]) => void): () => void;

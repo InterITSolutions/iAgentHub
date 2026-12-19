@@ -109,3 +109,98 @@
 .wf-detail { white-space: pre-wrap; user-select: text; max-height: 120px; overflow: auto; font-size: 12px; color: var(--text-2); padding: 4px 0 0 28px; }
 .wf-top-actions { display: flex; gap: 8px; margin-left: auto; align-self: flex-start; }
 .workflows > .wf-line:first-child .set-intro { margin: 0; max-width: 640px; }
+
+/* Studio: the steps as a flow on a canvas, the selected step set up beside it. */
+.wf-studio { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: 14px; align-items: start; }
+@media (max-width: 860px) { .wf-studio { grid-template-columns: minmax(0, 1fr); } }
+.wf-canvas {
+  display: flex; flex-direction: column; align-items: center; padding: 22px 16px 26px; min-width: 0;
+  border: 1px solid var(--ink-4); border-radius: var(--radius-m);
+  background-color: var(--ink-0);
+  background-image: radial-gradient(circle, rgba(255, 255, 255, 0.07) 1px, transparent 1.2px);
+  background-size: 18px 18px;
+}
+.wf-row { display: flex; flex-direction: column; align-items: center; width: 100%; }
+.wf-terminal {
+  display: inline-flex; align-items: baseline; gap: 8px; padding: 6px 14px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  color: var(--text-2); background: var(--ink-2); border: 1px solid var(--ink-4);
+}
+.wf-terminal span { font-weight: 400; color: var(--text-3); }
+.wf-terminal.start { color: var(--idle); border-color: rgba(116, 211, 154, 0.35); }
+.wf-terminal.end { margin-top: 0; }
+
+/* The line between two steps, with its "+". */
+.wf-link { position: relative; width: 2px; height: 46px; background: var(--ink-4); flex: none; }
+.wf-link::after { content: ''; position: absolute; left: -4px; bottom: -1px; border: 5px solid transparent; border-top-color: var(--ink-4); border-bottom: 0; }
+.wf-link-add { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2; }
+.wf-plus {
+  display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border-radius: 50%; cursor: pointer; font: 600 14px/1 inherit;
+  color: var(--text-3); background: var(--ink-1); border: 1px solid var(--ink-4); opacity: 0.6; transition: opacity 0.12s, color 0.12s, border-color 0.12s;
+}
+.wf-canvas:hover .wf-plus, .wf-plus:focus-visible, .wf-plus[aria-expanded='true'] { opacity: 1; }
+.wf-plus:hover, .wf-plus[aria-expanded='true'] { color: var(--focus); border-color: var(--focus); }
+.wf-plus-menu {
+  position: absolute; left: 30px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; min-width: 190px; padding: 4px;
+  background: var(--ink-2); border: 1px solid var(--ink-4); border-radius: var(--radius-m); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+.wf-plus-menu button {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 10px; text-align: left; font: inherit; cursor: pointer;
+  color: var(--text); background: none; border: 0; border-radius: var(--radius-s);
+}
+.wf-plus-menu button span { font-size: 11px; color: var(--text-3); }
+.wf-plus-menu button:hover:not(:disabled), .wf-plus-menu button:focus-visible { background: var(--ink-3); }
+.wf-plus-menu button:disabled { opacity: 0.45; cursor: default; }
+
+/* A step on the canvas. */
+.wf-node {
+  position: relative; display: flex; flex-direction: column; gap: 4px; width: 280px; max-width: 100%; padding: 10px 12px 11px; text-align: left;
+  font: inherit; color: var(--text); cursor: pointer; background: var(--ink-1); border: 1px solid var(--ink-4); border-radius: 10px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+button.wf-node:not([aria-pressed]) { cursor: default; }
+.wf-node:hover[aria-pressed] { border-color: var(--text-3); }
+.wf-node.on { border-color: var(--focus); box-shadow: 0 0 0 3px rgba(143, 162, 255, 0.18), 0 6px 18px rgba(0, 0, 0, 0.25); }
+.wf-node-head { display: flex; align-items: center; gap: 8px; }
+.wf-node-icon {
+  display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 7px; font-size: 13px; font-weight: 700;
+  color: var(--text-2); background: var(--ink-3);
+}
+.ag-claude > .wf-node-head .wf-node-icon, .wf-node-icon.ag-claude { color: var(--claude); background: rgba(232, 138, 111, 0.14); }
+.ag-codex > .wf-node-head .wf-node-icon, .wf-node-icon.ag-codex { color: var(--codex); background: rgba(179, 156, 240, 0.14); }
+.ag-gemini > .wf-node-head .wf-node-icon, .wf-node-icon.ag-gemini { color: var(--gemini); background: rgba(106, 169, 255, 0.14); }
+.k-check > .wf-node-head .wf-node-icon, .wf-node-icon.k-check { color: var(--waiting); background: rgba(240, 190, 100, 0.12); }
+.k-notify > .wf-node-head .wf-node-icon, .wf-node-icon.k-notify { color: var(--idle); background: rgba(116, 211, 154, 0.12); }
+.wf-node-title { font-weight: 600; flex: 1; min-width: 0; }
+.wf-node-n { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.wf-node-meta { font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-node-body {
+  font-size: 12px; line-height: 1.45; color: var(--text-2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: pre-wrap;
+}
+.wf-node-body.wf-empty { color: var(--waiting); }
+.wf-node.k-check { border-style: dashed; }
+.wf-node-branches { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.wf-node-branches span { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--ink-3); color: var(--text-2); }
+.wf-node-branches .yes { color: var(--idle); }
+.wf-node-status { position: absolute; top: -9px; right: 10px; font-size: 10px; padding: 1px 7px; border-radius: 999px; background: var(--ink-2); border: 1px solid var(--ink-4); }
+.wf-node.st-running { border-color: var(--working); }
+.wf-node.st-waiting, .wf-node.st-approval, .wf-node.st-paused { border-color: var(--waiting); }
+.wf-node.st-done, .wf-node.st-skipped { opacity: 0.6; }
+
+/* Steps that start together. */
+.wf-group { display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: 100%; padding: 8px 10px 10px; border: 1px dashed rgba(143, 162, 255, 0.4); border-radius: 14px; }
+.wf-group-label { font-size: 11px; color: var(--focus); }
+.wf-group-nodes { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+.wf-group-nodes .wf-node { width: 220px; }
+
+/* The selected step. */
+.wf-inspector {
+  position: sticky; top: 0; display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 14px;
+  background: var(--ink-1); border: 1px solid var(--ink-4); border-radius: var(--radius-m);
+}
+.wf-inspector-head { align-items: flex-start; flex-wrap: nowrap; }
+.wf-inspector-actions { border-top: 1px solid var(--line); padding-top: 10px; }
+.wf-inspector-empty { display: flex; flex-direction: column; gap: 4px; padding: 20px 0; text-align: center; }
+.wf-inspector .wf-fields { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.wf-count { font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .wf-plus { transition: none; } }
+.ag-auto > .wf-node-head .wf-node-icon, .wf-node-icon.ag-auto { color: var(--focus); background: rgba(143, 162, 255, 0.14); }

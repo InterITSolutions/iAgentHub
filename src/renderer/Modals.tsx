@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { AgentKind, DevicePeer, GitState, HistoryItem, HubSession, ProjectInfo, SearchHit } from '../shared/types';
+import type { AgentChoice, AgentKind, DevicePeer, GitState, HistoryItem, HubSession, NewChatOptions, ProjectInfo, RoutePreview, SearchHit } from '../shared/types';
 import { AgentBadge, AgentPicker, AGENT_LABEL, useCodexState, useGeminiState } from './Agents';
 import { useRoles } from './Roles';
+import { chatAgent } from '../shared/router';
 import { errorText, hub, isMac } from './api';
 import { ConfirmButton } from './ui';
 import { dateLabel, displayName, firstLine, folderName } from './util';
@@ -156,9 +157,11 @@ export function NewSessionModal({
   initialCwd?: string;
   onClose: () => void;
   onRemote: (peerId: string, id: string) => void;
-  onCreate: (o: { cwd: string; name?: string; prompt?: string; worktree?: boolean; agent: AgentKind; roleId?: string }) => Promise<void>;
+  onCreate: (o: Omit<NewChatOptions, 'cols' | 'rows'>) => Promise<void>;
 }) {
-  const [agent, setAgent] = useState<AgentKind>('claude');
+  const [choice, setChoice] = useState<AgentChoice>();
+  const [defaultAgent, setDefaultAgent] = useState<AgentKind>('claude');
+  const [autoStart, setAutoStart] = useState(false);
   const roles = useRoles();
   const [roleId, setRoleId] = useState('');
   const role = roles?.find((r) => r.id === roleId);
@@ -179,6 +182,8 @@ export function NewSessionModal({
   const [cwd, setCwd] = useState(initialCwd ?? '');
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
+  const [preview, setPreview] = useState<(RoutePreview & { key: string }) | null>(null);
+  const [previewAttempt, retryPreview] = useState(0);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [projects, setProjects] = useState<ProjectInfo[] | null>(null);
@@ -190,6 +195,36 @@ export function NewSessionModal({
   const [worktreeTouched, setWorktreeTouched] = useState(false);
   const [gitBusy, setGitBusy] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement>(null);
+  const localChoice = chatAgent(choice, role?.agent, autoStart ? 'auto' : defaultAgent);
+  const auto = !peerId && localChoice === 'auto';
+  const routeFolder = kind === 'project' ? cwd.trim() : undefined;
+  const routePrompt = prompt.trim().slice(0, 20_000);
+  const previewKey = JSON.stringify([routeFolder, routePrompt, previewAttempt]);
+  const route = preview?.key === previewKey ? preview : null;
+  // With Auto, the texts below name the agent it chose (until it has chosen, the default one).
+  const agent = peerId
+    ? (choice && choice !== 'auto' ? choice : defaultAgent)
+    : (localChoice === 'auto' ? route?.agent ?? defaultAgent : localChoice);
+
+  useEffect(() => {
+    if (!auto) return;
+    let active = true;
+    let request = 0;
+    const refresh = () => {
+      const current = ++request;
+      void hub.routePreview(routePrompt, routeFolder).then(
+        (result) => { if (active && request === current) setPreview({ ...result, key: previewKey }); },
+        (e) => { if (active && request === current) setPreview({ agent: null, reason: errorText(e), key: previewKey }); },
+      );
+    };
+    const timer = setTimeout(refresh, 250);
+    const unsubscribe = hub.onUsage(refresh);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [auto, routePrompt, routeFolder, previewKey]);
 
   useEffect(() => {
     void hub.info().then((i) => {
@@ -197,7 +232,10 @@ export function NewSessionModal({
       setCwd((c) => c || i.lastCwd || i.projectsRoot || i.home);
     });
     void hub.projects().then(setProjects);
-    void hub.prefs().then((p) => setAgent(p.defaultAgent ?? 'claude'));
+    void hub.prefs().then((p) => {
+      setDefaultAgent(p.defaultAgent ?? 'claude');
+      setAutoStart(!!p.autoStart);
+    });
     void loadHistory(true).then((items) => {
       const m = new Map<string, number>();
       for (const s of sessions) m.set(s.cwd.toLowerCase(), Math.max(m.get(s.cwd.toLowerCase()) ?? 0, s.updatedAt));
@@ -265,7 +303,7 @@ export function NewSessionModal({
   const ready = kind === 'none' || (kind === 'new' ? !!newName.trim() : !!cwd.trim());
 
   const submit = async () => {
-    if (!ready || busy) return;
+    if (!ready || busy || (auto && !route?.agent)) return;
     setBusy(true);
     setError('');
     try {
@@ -275,17 +313,18 @@ export function NewSessionModal({
         onRemote(peerId, id);
         return;
       }
-      if (agent === 'gemini' && gemini && !gemini.installed) throw new Error('Gemini (the Antigravity CLI) is not installed yet. Install it in Settings → Claude, Codex and Gemini, then start the instance.');
-      if (agent === 'codex' && codex && !codex.installed) throw new Error('Codex is not installed yet. Install it in Settings → Claude, Codex and Gemini, then start the instance.');
+      if (!auto && agent === 'gemini' && gemini && !gemini.installed) throw new Error('Gemini (the Antigravity CLI) is not installed yet. Install it in Settings → Claude, Codex and Gemini, then start the instance.');
+      if (!auto && agent === 'codex' && codex && !codex.installed) throw new Error('Codex is not installed yet. Install it in Settings → Claude, Codex and Gemini, then start the instance.');
       const dir = kind === 'none' ? await hub.chatFolder() : kind === 'new' ? await hub.newProject(newName, newIn.trim() || undefined) : cwd.trim();
       // Made now: if starting fails, the next try uses the same folder.
       if (kind === 'new') {
         setCwd(dir);
         setKind('project');
       }
-      await onCreate({ cwd: dir, name: name.trim() || undefined, prompt: prompt.trim() || undefined, worktree: kind === 'project' && worktree && !!git?.isRepo, agent, roleId: role?.id });
+      await onCreate({ cwd: dir, name: name.trim() || undefined, prompt: prompt.trim() || undefined, worktree: kind === 'project' && worktree && !!git?.isRepo, agent: localChoice, expectedAgent: auto ? route?.agent ?? undefined : undefined, roleId: role?.id });
     } catch (e) {
       setError(errorText(e));
+      if (auto) retryPreview((n) => n + 1);
       setBusy(false);
     }
   };
@@ -316,17 +355,19 @@ export function NewSessionModal({
         )}
         <div className="field agent-field">
           <span>Agent</span>
-          <AgentPicker value={agent} onChange={(a) => { setAgent(a); setModel(''); }} codex={codex} remote={!!peerId} />
-          {!peerId && agent === 'codex' && codex?.installed && codex.loggedIn === false && <span className="warn-inline">Codex is not signed in; it asks you to sign in when it starts.</span>}
-          {!peerId && agent === 'gemini' && gemini?.installed && gemini.loggedIn === false && <span className="warn-inline">Gemini is not signed in; it asks you to sign in with Google when it starts.</span>}
+          <AgentPicker value={agent} onChange={(a) => { setChoice(a); setModel(''); setError(''); }} codex={codex} remote={!!peerId}
+            auto={{ selected: auto, choose: () => { setChoice('auto'); setError(''); retryPreview((n) => n + 1); } }} />
+          {auto && <small className="muted" aria-live="polite">{route?.reason ?? 'Checking which agent can start...'}</small>}
+          {!peerId && !auto && agent === 'codex' && codex?.installed && codex.loggedIn === false && <span className="warn-inline">Codex is not signed in; it asks you to sign in when it starts.</span>}
+          {!peerId && !auto && agent === 'gemini' && gemini?.installed && gemini.loggedIn === false && <span className="warn-inline">Gemini is not signed in; it asks you to sign in with Google when it starts.</span>}
         </div>
         {!peerId && !!roles?.length && (
           <label className="field">
             <span>Role (optional)</span>
             <select value={roleId} disabled={busy} onChange={(e) => {
-              const r = roles.find((x) => x.id === e.target.value);
               setRoleId(e.target.value);
-              if (r) setAgent(r.agent);
+              setChoice((previous) => previous === 'auto' ? previous : undefined);
+              setError('');
             }}>
               <option value="">No role</option>
               {roles.map((r) => <option key={r.id} value={r.id}>{r.name}{r.readOnly ? ' (only reads)' : ''}</option>)}
@@ -498,7 +539,7 @@ export function NewSessionModal({
         </label>
         <label className="field">
           <span>Name in the list</span>
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder={`Leave empty and ${AGENT_LABEL[agent]} names it`} />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder={`Leave empty and ${auto ? (route?.agent ? AGENT_LABEL[route.agent] : 'the agent') : AGENT_LABEL[agent]} names it`} />
         </label>
         {error && <p className="form-error">{error}</p>}
         <div className="form-actions">
@@ -506,7 +547,7 @@ export function NewSessionModal({
           <button type="button" className="btn ghost" disabled={busy} onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn primary" disabled={!ready || busy || (!!peerId && !target)}>
+          <button type="submit" className="btn primary" disabled={!ready || busy || (!!peerId && !target) || (auto && !route?.agent)}>
             {busy ? 'Starting…' : 'Start instance'}
           </button>
         </div>

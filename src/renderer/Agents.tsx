@@ -3,15 +3,16 @@ import type { AgentKind, CodexState, Prefs, ToolState } from '../shared/types';
 import { errorText, hub } from './api';
 import { CodexUpdateButton, useCodexUpdates } from './Extras';
 import { Toggle } from './ui';
+import { cleanRouterPrefs, ROUTER_TASK_KEYS, ROUTER_TASKS } from '../shared/router';
 import { AGENT_KINDS, AGENT_LABEL, AGENT_MAKER, AGENT_NAME, AGENT_SHORT, asAgent } from '../shared/agents';
 
 export { AGENT_LABEL };
 
 /** Small tag that tells which agent runs in an instance or wrote a conversation. */
-export function AgentBadge({ agent, compact }: { agent?: AgentKind; compact?: boolean }) {
+export function AgentBadge({ agent, compact, reason }: { agent?: AgentKind; compact?: boolean; reason?: string }) {
   const a = asAgent(agent);
   return (
-    <span className={`agent-badge ag-${a} ${compact ? 'compact' : ''}`} title={AGENT_MAKER[a]}>
+    <span className={`agent-badge ag-${a} ${compact ? 'compact' : ''}`} title={reason || AGENT_MAKER[a]}>
       {compact ? AGENT_SHORT[a] : AGENT_LABEL[a]}
     </span>
   );
@@ -41,20 +42,27 @@ export function AgentScope({ value, onChange, codexNote, geminiNote }: { value: 
 }
 
 /** One button per agent. Codex and Gemini say when they are not installed yet. */
-export function AgentPicker({ value, onChange, codex, remote }: { remote?: boolean; value: AgentKind; onChange: (a: AgentKind) => void; codex?: CodexState | null }) {
+export function AgentPicker({ value, onChange, codex, remote, auto }: {
+  remote?: boolean; value: AgentKind; onChange: (a: AgentKind) => void; codex?: CodexState | null;
+  auto?: { selected: boolean; choose: () => void };
+}) {
   const [gemini] = useGeminiState();
   const st: Partial<Record<AgentKind, CodexState | null | undefined>> = { codex, gemini };
   return (
     <div className="segmented agent-picker" role="radiogroup" aria-label="Agent">
+      {!remote && auto && (
+        <button type="button" role="radio" aria-checked={auto.selected} className={auto.selected ? 'on' : ''} onClick={auto.choose}>Auto</button>
+      )}
       {AGENT_KINDS.map((a) => {
+        const selected = value === a && (remote || !auto?.selected);
         const missing = !remote && a !== 'claude' && !!st[a] && !st[a]!.installed;
         return (
           <button
             key={a}
             type="button"
             role="radio"
-            aria-checked={value === a}
-            className={value === a ? 'on' : ''}
+            aria-checked={selected}
+            className={selected ? 'on' : ''}
             onClick={() => onChange(a)}
             title={missing ? `${AGENT_LABEL[a]} is not installed yet: Settings → Claude, Codex and Gemini` : AGENT_MAKER[a]}
           >
@@ -135,6 +143,7 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
   };
 
   const agent = prefs.defaultAgent ?? 'claude';
+  const routing = cleanRouterPrefs(prefs.routerPreferences);
 
   return (
     <div className="setup">
@@ -148,9 +157,29 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
           <div className="set-desc">You can still pick another one each time you start an instance.</div>
         </div>
         <div className="set-ctl">
-          <AgentPicker value={agent} onChange={(a) => onPrefs({ defaultAgent: a })} codex={codex} />
+          <AgentPicker value={agent} onChange={(a) => onPrefs({ defaultAgent: a, autoStart: false })} codex={codex}
+            auto={{ selected: !!prefs.autoStart, choose: () => onPrefs({ autoStart: true }) }} />
         </div>
       </div>
+
+      <h3 className="setup-h">Auto agent preferences</h3>
+      <p className="set-desc">Auto checks sign-in and plan limits before using these preferences.</p>
+      <table className="router-preferences">
+        <thead><tr><th scope="col">Task</th><th scope="col">Preferred agent</th></tr></thead>
+        <tbody>
+          {ROUTER_TASK_KEYS.map((task) => (
+            <tr key={task}>
+              <th scope="row">{ROUTER_TASKS[task].label}</th>
+              <td>
+                <select aria-label={ROUTER_TASKS[task].label} value={routing[task] ?? ROUTER_TASKS[task].agent}
+                  onChange={(e) => onPrefs({ routerPreferences: { [task]: e.target.value as AgentKind } })}>
+                  {AGENT_KINDS.map((a) => <option key={a} value={a}>{AGENT_LABEL[a]}</option>)}
+                </select>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
 
       <h3 className="setup-h">Claude Code</h3>
       <div className={`tool-row ${claude?.installed ? 'ok' : 'missing'}`}>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import type { HooksState, Prefs, StorageItem, StorageState } from '../shared/types';
+import type { HooksState, Prefs, StorageItem, StorageState, WorkerState } from '../shared/types';
 import { errorText, hub, isMac } from './api';
 import { CHANGELOG } from './changelog';
 import { Modal } from './Modals';
@@ -402,6 +402,66 @@ function SoundsRows({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Pre
   );
 }
 
+function StartupRows({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Prefs>) => void }) {
+  const [status, setStatus] = useState<WorkerState>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const refresh = () => hub.workerState().then(setStatus).catch((e) => setError(errorText(e)));
+  useEffect(() => { void refresh(); }, []);
+  const change = async () => {
+    if (!status || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      setStatus(await hub.workerChange(!status.installed));
+    } catch (e) {
+      setError(errorText(e));
+      await refresh();
+    } finally { setBusy(false); }
+  };
+  return (
+    <>
+      <Row
+        title="Run when nobody is signed in"
+        desc={!status ? 'Checking…' : isMac ? 'On macOS, sign in first. A login agent stops when you sign out.' : <>
+          {status.platform === 'win32'
+            ? 'A Windows startup task runs under your account. Enter your password only in the Windows prompt.'
+            : 'A systemd user service uses lingering. It needs Xvfb, xauth and an OS keyring that unlocks at boot.'}
+          {' '}Schedules, workflows, remote chats, sync, Telegram and iMonitoring keep running. Sign in to see those same chats.
+          {' '}Link Telegram for approval notices. Local questions may expire without approval.
+          <br />
+          <strong>{status.running ? 'Running' : status.installed ? 'Installed · stopped' : 'Not installed'}</strong>
+          {status.lastStart && <> · Last start {new Date(status.lastStart).toLocaleString()}</>}
+          {status.error && <><br /><span className="err-text">Last error · {status.error}</span></>}
+          {!status.supported && !status.installed && <><br />Use an installed Windows or Linux copy at a fixed location.</>}
+          {status.installed && <><br />Remove the worker before updating or uninstalling iAgentHub.</>}
+        </>}
+      >
+        {status && !isMac && (status.installed || status.supported) && (
+          <button className="btn small ghost" onClick={() => void change()} disabled={busy}>
+            {busy ? 'Please wait…' : status.installed ? 'Remove worker…' : 'Install worker…'}
+          </button>
+        )}
+      </Row>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <Row
+        title={isMac ? 'Open at login' : 'Start when you sign in'}
+        desc={status?.installed ? 'The window opens at sign-in and connects to the worker.' : 'Open iAgentHub automatically when you sign in.'}
+      >
+        {status?.installed ? <span className="muted">On with worker</span> :
+          <Toggle checked={!!prefs.openAtLogin} onChange={(v) => onPrefs({ openAtLogin: v })} label="Start at sign-in" />}
+      </Row>
+      <Row
+        title="Keep running in the background when the window is closed"
+        desc={status?.installed ? 'Keep the tray icon for reopening the window. The worker runs even if you quit from the tray.' :
+          `Chats and scheduled tasks keep running until you sign out or quit from the ${isMac ? 'menu bar' : 'tray'}. With Start when you sign in, the window stays hidden.`}
+      >
+        <Toggle checked={!!prefs.background} onChange={(v) => onPrefs({ background: v })} label="Keep running in the background" />
+      </Row>
+    </>
+  );
+}
+
 function TerminalSection({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Prefs>) => void }) {
   const size = prefs.fontSize ?? 13;
   const [hw, setHw] = useState<boolean | null>(null);
@@ -439,18 +499,7 @@ function TerminalSection({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partia
         <Toggle checked={prefs.notifications !== false} onChange={(v) => onPrefs({ notifications: v })} label="Notifications" />
       </Row>
       <SoundsRows prefs={prefs} onPrefs={onPrefs} />
-      <Row
-        title={isMac ? 'Open at login' : 'Start when you sign in'}
-        desc="iAgentHub starts by itself when you sign in, so scheduled tasks and chats your other computers start here run after the computer started again. After a restart someone has to sign in (or the computer signs in by itself); until then nothing runs."
-      >
-        <Toggle checked={!!prefs.openAtLogin} onChange={(v) => onPrefs({ openAtLogin: v })} label="Start at sign-in" />
-      </Row>
-      <Row
-        title="Keep running in the background when the window is closed"
-        desc={`Chats, scheduled tasks, workflows and chats your other computers start here keep running. Right-click the ${isMac ? 'menu bar' : 'tray'} icon to quit. With Start when you sign in, it starts without a window.`}
-      >
-        <Toggle checked={!!prefs.background} onChange={(v) => onPrefs({ background: v })} label="Keep running in the background" />
-      </Row>
+      <StartupRows prefs={prefs} onPrefs={onPrefs} />
       <Row title="After a restart" desc="What to do with instances that were open when iAgentHub closed.">
         <div className="segmented">
           {(

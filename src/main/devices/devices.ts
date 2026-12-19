@@ -688,6 +688,7 @@ export class DeviceManager extends EventEmitter {
   private addPeer(id: string, name: string, platform: string, secret: Buffer, addr?: string) {
     this.clearRuns(id);
     const secure = safeStorage.isEncryptionAvailable();
+    if (!secure && process.argv.includes('--headless-worker')) throw new Error('The worker needs an unlocked OS key store.');
     const rec: PeerRec = {
       id,
       name: name.slice(0, 80) || 'Other computer',
@@ -1050,7 +1051,9 @@ export class DeviceManager extends EventEmitter {
             const pending = this.pendingFolders.get(key) ?? { peerId, cwd: input.cwd, count: 1, claude: 0, codex: 0 };
             this.pendingFolders.set(key, { ...pending, chat: true });
             this.changed();
-            throw new Error(`No matching project on ${this.name}. Open Settings → Devices there and choose Use existing folder for ${input.cwd}.`);
+            // Said here too: the folder is set up on this computer, not on the one that asked.
+            if (!pending.chat) this.emit('notice', `${p.name} wants to start a chat in ${path.basename(input.cwd) || input.cwd}, but that project has no folder here yet. Choose one in Settings → Devices → Projects not found on this computer.`);
+            throw new Error(`${path.basename(input.cwd) || 'This project'} has no folder on ${this.name} yet. On ${this.name}, open Settings → Devices → Projects not found on this computer: for ${input.cwd} choose Use existing folder…, Create here, Create with files or Get from Git. Then start the chat again.`);
           }
           // Never in a whole drive, a folder of the system, AppData or a hidden folder of the home folder; the home folder itself is fine (chats without a project run there).
           // Checked on the folder as it really is (junctions, short names like PROGRA~1 and trailing dots resolved), and that is where it runs.

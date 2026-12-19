@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DeviceManager } from './devices/devices';
 import { agentPrompt, groupEnd } from '../shared/workflowSteps';
-import type { RemoteChatStart, HubSession, SavedWorkflow, WorkflowRun } from '../shared/types';
-import { AGENT_LABEL } from '../shared/agents';
+import type { RemoteChatStart, HubSession, RoutePreview, SavedWorkflow, WorkflowRun } from '../shared/types';
+import { agentChoiceLabel, AGENT_LABEL } from '../shared/agents';
 import type { SessionManager } from './sessions';
 import { isNetworkPath } from './media';
 import { expand, type WorkflowStore } from './workflowStore';
@@ -13,7 +13,8 @@ type Host = {
   devices(): Pick<DeviceManager, 'getState' | 'startChat' | 'chatAction' | 'remoteChats'>;
   sessions: Pick<SessionManager, 'create' | 'setGroup' | 'list' | 'running' | 'agentEnded' | 'hasDraft' | 'say' | 'interrupt'>;
   checkAgent(agent: HubSession['agent']): void;
-  ask(workflow: SavedWorkflow, step: number, cwd: string, message: string, current: () => boolean): Promise<boolean>;
+  route(prompt: string, cwd: string): Promise<RoutePreview>;
+  ask(workflow: SavedWorkflow, step: number, cwd: string, message: string, current: () => boolean, route?: RoutePreview): Promise<boolean>;
   notice(title: string, body: string, telegram: boolean): void;
   approval(id: string): string | undefined;
   quitting(): boolean;
@@ -55,7 +56,7 @@ export class WorkflowRunner {
       id: randomUUID(), workflowId: id, name: w.name, started: Date.now(), cwd,
       status: 'running', current: 1, count: 0,
       steps: w.steps.map((s) => ({
-        label: s.kind === 'agent' ? AGENT_LABEL[s.agent] + (s.sameAs ? ` · chat from step ${s.sameAs}` : '') : s.kind === 'check' ? `Check step ${s.source}` : 'Notify',
+        label: s.kind === 'agent' ? agentChoiceLabel(s.agent) + (s.sameAs ? ` · chat from step ${s.sameAs}` : '') : s.kind === 'check' ? `Check step ${s.source}` : 'Notify',
         ...(s.kind === 'agent' ? {
           together: s.together, peerId: s.peerId,
           peerName: s.peerId ? this.host.devices().getState().peers.find((p) => p.id === s.peerId)?.name || 'Unavailable computer' : undefined,
@@ -210,6 +211,11 @@ export class WorkflowRunner {
       row.visits++;
       row.chatId = undefined;
       row.detail = undefined;
+      if (step.kind === 'agent' && step.agent === 'auto') {
+        row.routedAgent = undefined;
+        row.autoReason = undefined;
+        row.label = step.sameAs ? `Auto · chat from step ${step.sameAs}` : 'Auto';
+      }
       row.status = step.kind === 'agent' && step.ask ? 'approval' : 'running';
       a.outputs.delete(n);
     }
@@ -262,19 +268,37 @@ export class WorkflowRunner {
     // A task beginning with an option or slash command must still reach the agent as text.
     const prompt = agentPrompt(message);
     if (prompt.length > 20_000) throw new Error('The task exceeds 20,000 characters.');
+    let agent = step.agent;
+    let route: RoutePreview | undefined;
+    if (agent === 'auto') {
+      const earlier = step.sameAs ? run.steps[step.sameAs - 1] : undefined;
+      const visit = row.visits;
+      route = earlier
+        ? { agent: earlier.routedAgent ?? null, reason: earlier.autoReason ?? 'The earlier chat has no Auto choice yet.' }
+        : await this.host.route(message, run.cwd);
+      if (row.visits !== visit || !this.owns(a)) return;
+      if (!this.live(a)) return this.pause(a, n, 'Resume to start this step.');
+      if (!route.agent) throw new Error(route.reason);
+      agent = route.agent;
+      row.routedAgent = agent;
+      row.autoReason = route.reason;
+      row.label = 'Auto: ' + AGENT_LABEL[agent] + (step.sameAs ? ` · chat from step ${step.sameAs}` : '');
+      this.record(a);
+      if (!this.owns(a)) return;
+    }
     if (step.ask) {
-      const yes = await this.host.ask(w, n, run.cwd, prompt, () => this.live(a));
+      const yes = await this.host.ask(w, n, run.cwd, prompt, () => this.live(a), route);
       if (!this.live(a)) return this.pause(a, n, 'Confirm this step again when resuming.');
       if (!yes) return this.finish(a, `Step ${n} was declined.`);
       row.status = 'running';
     }
 
-    const input = { cwd: run.cwd, agent: step.agent, model: step.model, prompt, name: `${w.name.slice(0, 68)} · Step ${n}` };
+    const input = { cwd: run.cwd, agent, model: step.model, prompt, name: `${w.name.slice(0, 68)} · Step ${n}` };
     if (step.peerId) return this.sendRemote(a, n, step.peerId, step.sameAs, input);
     const sessions = this.host.sessions;
     if (!step.sameAs) {
-      this.host.checkAgent(step.agent);
-      const id = sessions.create({ ...input, cols: 140, rows: 38 });
+      this.host.checkAgent(agent);
+      const id = sessions.create({ ...input, autoReason: route?.reason, cols: 140, rows: 38 });
       row.chatId = id;
       a.watches.set(n, { id, since: Date.now(), worked: false });
       sessions.setGroup([id], w.name);

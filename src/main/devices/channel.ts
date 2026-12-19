@@ -230,10 +230,10 @@ function parseHello(b: Buffer): Hello {
  * Connects to another computer. `secret` is the pairing secret of that computer, or the one-time code while pairing.
  * With `expectId`, the other side must be exactly that paired computer.
  */
-export async function connect(o: { host: string; port: number; me: Me; mode: 'peer' | 'pair'; secret: Buffer; expectId?: string }): Promise<Channel> {
-  const socket = net.connect({ host: o.host, port: o.port });
+export async function connect(o: { socket?: net.Socket; host: string; port: number; me: Me; mode: 'peer' | 'pair'; secret: Buffer; expectId?: string }): Promise<Channel> {
+  const socket = o.socket ?? net.connect({ host: o.host, port: o.port });
   socket.setNoDelay(true);
-  await withTimeout(
+  if (!o.socket) await withTimeout(
     new Promise<void>((resolve, reject) => {
       socket.once('connect', resolve);
       socket.once('error', reject);

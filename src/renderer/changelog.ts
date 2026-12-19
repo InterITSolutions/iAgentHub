@@ -1,6 +1,23 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.57',
+    date: '19 Dec 2026',
+    items: [
+      "Telegram voice messages: say \"send\" after the chat, for example \"chat 4, send, fix the login bug\" (also \"pošalji\", \"senden\"), and it goes to that chat at once, without the Heard step and its Send button. The answer says what was sent. With voice messages set to send right away, the extra Heard message is gone too",
+      "Run when nobody is signed in (Windows and Linux): Settings → General → Install worker runs iAgentHub as a startup task under your own account on Windows (Windows asks for your password itself, iAgentHub never sees it) or as a systemd user service on Linux. Scheduled tasks, workflows, chats started from your other computers, sync, Telegram and iMonitoring keep working after a restart, before anyone signs in. When you sign in, the window connects to the same running chats; closing it or signing out leaves them running. When something needs your approval and you are away, Telegram tells you (and server access can be approved there when you allowed it); nothing is approved by itself. Remove worker undoes it. A Mac keeps working in the background only while you are signed in",
+      "Starting a chat on another computer now also finds a project without Git there by its folder name, for example iDrac on the Mac and iDrac in the projects folder of the Windows computer. Only when exactly one folder has that name and it has no Git of its own; a project with Git is still matched by its Git origin",
+      "Auto in New instance: iAgentHub picks Claude, Codex or Gemini for a new chat on this computer. It looks at which agents are signed in, the limits they have left (5-hour and weekly) and the kind of work in the first task (review, security, tests, code, docs, servers, research; English, Serbian and German), and uses how chats in the project went before only as a tie-breaker. The window shows the choice and why before you start; on the chat the agent badge shows it too",
+      "Settings → Claude, Codex and Gemini: choose which agent you prefer for each kind of work, and whether New instance starts with Auto. Workflow steps on this computer can use Auto too: the agent is chosen when the step runs, and the run shows which one and why",
+      "Workflows: a new editor. The steps are a flow on a canvas, steps that start together side by side, a check with its Yes and No. Press + between two steps to add one there, and a step to set it up in the panel beside it; + Run one alongside adds a step that starts at the same time. Preview & run shows the same flow",
+      "Starting a chat on another computer in a project that has no folder there says what to do on that computer, and that computer shows a notice: the project is in Settings → Devices → Projects not found on this computer, with Use existing folder, Create here, Create with files and Get from Git",
+      "Project notes: pin a note so every agent always gets it, such as a rule or your decision. Agents get the pinned and the newest notes and search the older ones by words. Search the notes of a project in Settings → Project notes",
+      "Tidy up (Settings → Project notes) starts a chat that proposes what to merge, remove or pin, and changes nothing before you agree. Notes are no longer removed by themselves: at 500 a project is full until it is tidied up",
+      "License: from this version on, iAgentHub is under the PolyForm Shield License 1.0.0. You may use it freely, also in your company and for customers, and change it for your own use. Selling it, offering it under another name or as a competing product needs a commercial license. 1.6.56 and earlier stay MIT",
+      "A roadmap on GitHub: what is being built now and what comes next",
+    ],
+  },
+  {
     version: '1.6.56',
     date: '19 Dec 2026',
     items: [

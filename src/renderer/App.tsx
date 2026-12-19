@@ -500,7 +500,7 @@ function SessionHeader({
       <div className="head-top">
         <div className="head-id">
           <div className="title-row">
-            <AgentBadge agent={s.agent} />
+            <AgentBadge agent={s.agent} reason={s.autoReason} />
             <TitleEditor s={s} />
           </div>
           <div className="head-meta">

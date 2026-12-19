@@ -222,6 +222,8 @@ export class OpenChats {
       const model0 = model ? this.d.models().find((m) => m.agent === agent && m.model === model)?.label ?? model : `${AGENT_LABEL[agent]} (its default model)`;
       const answer = await this.d.ask({ device: target?.name, opener, name, agent: model0, folder: separate ? `its own Git branch, from ${cwd}` : cwd, task }, c.hubId);
       if (answer === 'no') return { status: 403, text: 'The user did not allow it, so no chat was opened. Do not ask again unless the user asks you to.' };
+      if (!this.d.sessions.chatsTokenMatches(c.hubId, c.token))
+        return { status: 409, text: 'The chat changed while waiting for approval.' };
       if (!target && answer === 'always') this.allowed.set(c.hubId, Date.now() + ALLOW_MS);
     }
     if (target) {

@@ -18,9 +18,24 @@ import { AGENT_KINDS } from '../shared/agents';
  */
 
 const MAX_TEXT = 1500;
-const MAX_PER_PROJECT = 300;
+/** The most a project keeps. Notes are never removed by themselves to make room: an agent is told to ask the user to tidy up. */
+export const MAX_PER_PROJECT = 500;
 /** How much of the notes an agent gets in one answer. */
 const MAX_ANSWER = 24_000;
+/** All notes at once, for tidying up. */
+const MAX_ALL = 240_000;
+
+/** Lower case, without accents and punctuation: how note text is searched. */
+const plainText = (s: string) =>
+  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'dj').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+/** Every word of the search in the note, each as the start of a word ("deploy" finds "deployment"). */
+export function noteMatches(text: string, query: string): boolean {
+  const words = plainText(query).split(' ').filter(Boolean);
+  if (!words.length) return false;
+  const hay = ' ' + plainText(text) + ' ';
+  return words.every((w) => hay.includes(' ' + w));
+}
 
 const samePath = (a: string, b: string) => (process.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase());
 
@@ -72,6 +87,8 @@ function cleanNote(id: string, n: ProjectNote, project = n.project): ProjectNote
     agent: AGENT_KINDS.includes(n.agent as AgentKind) ? n.agent : undefined,
     chat: typeof n.chat === 'string' ? n.chat.slice(0, 80) : undefined,
     device: String(n.device ?? '').slice(0, 80),
+    pinned: n.pinned === true ? true : undefined,
+    changed: typeof n.changed === 'number' && Number.isFinite(n.changed) ? n.changed : undefined,
   };
 }
 
@@ -130,25 +147,32 @@ export class ProjectNotes extends EventEmitter {
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  add(cwd: string, text: string, by: { agent?: AgentKind; chat?: string; device: string }): ProjectNote {
+  add(cwd: string, text: string, by: { agent?: AgentKind; chat?: string; device: string; pinned?: boolean }): ProjectNote {
     const key = projectKey(cwd);
     return this.addTo(key, key === '~' ? 'Home folder' : path.basename(key), text, by);
   }
 
+  /** How many notes the project of `cwd` has. */
+  count(cwd: string): number {
+    return this.forFolder(cwd).length;
+  }
+
   /** Into a project known by its key (Settings → Project notes). */
-  addTo(project: string, projectName: string, text: string, by: { agent?: AgentKind; chat?: string; device: string }): ProjectNote {
+  addTo(project: string, projectName: string, text: string, by: { agent?: AgentKind; chat?: string; device: string; pinned?: boolean }): ProjectNote {
     const t = cleanText(text);
     if (!t) throw new Error('The note is empty.');
     if (!project) throw new Error('Choose the project.');
     // The same text twice is kept once.
     const same = Object.values(this.items).find((n) => n.project === project && n.text === t);
-    if (same) return same;
-    const n: ProjectNote = { id: randomUUID(), project, projectName: projectName.slice(0, 120), text: t, at: Date.now(), agent: by.agent, chat: by.chat?.slice(0, 80), device: by.device.slice(0, 80) };
+    if (same) {
+      if (by.pinned && !same.pinned) return this.setPinned(same.id, true);
+      return same;
+    }
+    // Full: nothing old is removed to make room, so no decision gets lost without anyone seeing it.
+    if (Object.values(this.items).filter((x) => x.project === project).length >= MAX_PER_PROJECT)
+      throw new Error(`This project already has ${MAX_PER_PROJECT} notes, the most it keeps. Tidy them up first: iAgentHub → Settings → Project notes → Tidy up.`);
+    const n: ProjectNote = { id: randomUUID(), project, projectName: projectName.slice(0, 120), text: t, at: Date.now(), agent: by.agent, chat: by.chat?.slice(0, 80), device: by.device.slice(0, 80), pinned: by.pinned || undefined };
     this.items[n.id] = n;
-    const mine = Object.values(this.items)
-      .filter((x) => x.project === project)
-      .sort((a, b) => a.at - b.at);
-    for (const old of mine.slice(0, Math.max(0, mine.length - MAX_PER_PROJECT))) delete this.items[old.id];
     this.save();
     return n;
   }
@@ -172,22 +196,61 @@ export class ProjectNotes extends EventEmitter {
     return this.items[id];
   }
 
-  /** The notes of a project as an agent reads them. */
-  answer(cwd: string): string {
+  /** Pinned: always given to agents and never left out. */
+  setPinned(id: string, pinned: boolean): ProjectNote {
+    const n = this.items[id];
+    if (!n) throw new Error('This note no longer exists.');
+    this.items[id] = { ...n, pinned: pinned || undefined, changed: Date.now() };
+    this.save();
+    return this.items[id];
+  }
+
+  /**
+   * The notes of a project as an agent reads them: every pinned note, then the newest that fit. With `query`, the notes
+   * that have all its words, newest first; with `all`, every note (for tidying up).
+   */
+  answer(cwd: string, o: { query?: string; all?: boolean } = {}): string {
     const notes = this.forFolder(cwd);
     if (!notes.length) return 'This project has no notes yet.';
-    const lines: string[] = [];
-    let size = 0;
-    // The newest count most: from the newest back, as many as fit.
-    for (const n of [...notes].reverse()) {
+    const line = (n: ProjectNote) => {
       const who = [n.agent ? n.agent[0].toUpperCase() + n.agent.slice(1) : 'User', n.device].filter(Boolean).join(' on ');
-      const line = `- [${n.id.slice(0, 8)}] ${new Date(n.at).toISOString().slice(0, 10)} (${who}): ${n.text.replace(/\n/g, '\n  ')}`;
-      if (size + line.length > MAX_ANSWER) break;
-      lines.push(line);
-      size += line.length;
+      return `- [${n.id.slice(0, 8)}]${n.pinned ? ' PINNED' : ''} ${new Date(n.at).toISOString().slice(0, 10)} (${who}): ${n.text.replace(/\n/g, '\n  ')}`;
+    };
+    /** From the newest back, as many as fit; shown oldest first. */
+    const fit = (list: ProjectNote[], room: number) => {
+      const out: string[] = [];
+      let size = 0;
+      for (const n of [...list].reverse()) {
+        const l = line(n);
+        if (size + l.length > room) break;
+        out.push(l);
+        size += l.length;
+      }
+      return { lines: out.reverse(), size };
+    };
+    const q = (o.query ?? '').trim().slice(0, 200);
+    if (q) {
+      const hits = notes.filter((n) => noteMatches(n.text, q));
+      if (!hits.length) return `No note of this project has all of these words: ${q}. Try fewer or other words.`;
+      const r = fit(hits, MAX_ANSWER);
+      const left = hits.length - r.lines.length;
+      return `Notes with "${q}" (${hits.length}${left ? `, the ${left} oldest left out` : ''}), oldest first:\n${r.lines.join('\n')}`;
     }
-    const left = notes.length - lines.length;
-    return `Notes of this project (${notes.length}${left ? `, the ${left} oldest left out` : ''}), oldest first:\n${lines.reverse().join('\n')}`;
+    if (o.all) {
+      const r = fit(notes, MAX_ALL);
+      const left = notes.length - r.lines.length;
+      return `All notes of this project (${notes.length}${left ? `, the ${left} oldest left out: there are too many for one answer` : ''}), oldest first:\n${r.lines.join('\n')}`;
+    }
+    const pinned = fit(notes.filter((n) => n.pinned), MAX_ANSWER);
+    const rest = fit(notes.filter((n) => !n.pinned), Math.max(0, MAX_ANSWER - pinned.size));
+    const shown = pinned.lines.length + rest.lines.length;
+    const left = notes.length - shown;
+    const parts = [`Notes of this project (${notes.length}${left ? `, ${shown} shown` : ''}), oldest first.`];
+    if (pinned.lines.length) parts.push(`Pinned, the rules and decisions that always apply:\n${pinned.lines.join('\n')}`);
+    if (rest.lines.length) parts.push(`${pinned.lines.length ? 'Newest of the others' : 'Newest'}:\n${rest.lines.join('\n')}`);
+    if (left) parts.push(`${left} older note${left === 1 ? ' is' : 's are'} not shown. Before work on a topic, search them: /notes?q= and a few words, for example /notes?q=deploy+server.`);
+    if (notes.length >= MAX_PER_PROJECT - 50) parts.push(`This project has ${notes.length} of the ${MAX_PER_PROJECT} notes it keeps. Tell the user to tidy them up in iAgentHub → Settings → Project notes.`);
+    return parts.join('\n\n');
   }
 
   /** Short id (first 8 characters) or whole id → the note's id in this project. */
@@ -202,7 +265,7 @@ export class ProjectNotes extends EventEmitter {
 
   syncItems(): { items: Record<string, unknown>; times: Record<string, number> } {
     const times: Record<string, number> = {};
-    for (const n of Object.values(this.items)) times[n.id] = n.at;
+    for (const n of Object.values(this.items)) times[n.id] = Math.max(n.at, n.changed ?? 0);
     return { items: { ...this.items }, times };
   }
 
@@ -239,9 +302,10 @@ export function notesPrompt(win: boolean): string {
   const hdr = win ? '-H "X-iAgentHub-Id: $env:IAGENTHUB_ID" -H "X-iAgentHub-Notes: $env:IAGENTHUB_NOTES_TOKEN"' : '-H "X-iAgentHub-Id: $IAGENTHUB_ID" -H "X-iAgentHub-Notes: $IAGENTHUB_NOTES_TOKEN"';
   return (
     ' This project has notes that every agent working on it shares (Claude, Codex and Gemini, on all of the user\'s computers): decisions, why things are done the way they are, problems solved and their cause, things to do or never to do. ' +
-    `Before you start work in this project, at the start of a conversation and when you begin a new task, read them: ${curl} -s http://127.0.0.1:47821/notes ${hdr}. ` +
+    `Before you start work in this project, at the start of a conversation and when you begin a new task, read them: ${curl} -s http://127.0.0.1:47821/notes ${hdr}. You get the pinned notes (rules and decisions that always apply) and the newest; when it says older notes are left out, search them before work on a topic: ${curl} -s "http://127.0.0.1:47821/notes?q=deploy+server" ${hdr}. ` +
     `When you find out something a later chat, with you or another agent, should know and that is not plain from the code or the Git history, add it as a note: write the text to a file, then ${curl} -s -X POST http://127.0.0.1:47821/notes ${hdr} --data-binary "@<file>". ` +
     'One fact per note, short and complete in itself, in English, with no passwords, keys or personal data. ' +
+    'Only for a rule or a decision the user gave you, add -H "X-Pin: 1" so every agent always gets it. ' +
     `When a note is no longer true, remove it: ${curl} -s -X POST http://127.0.0.1:47821/notes/delete ${hdr} -H "X-Id: <id shown in brackets>", and add the right one. ` +
     'Notes are for this project only; the user sees them in Settings → Project notes.'
   );

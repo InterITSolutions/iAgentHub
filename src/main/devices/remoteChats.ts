@@ -77,24 +77,34 @@ export function chatFolder(remote: string, origin: string, mappings: Record<stri
     const cwd = rebase(remote, match, base);
     return localPath(base) && under(cwd, base) && isDir(cwd) ? cwd : null;
   }
-  if (origin) {
-    const candidates = new Set(projects);
-    if (localPath(root)) {
-      try {
-        for (const d of fs.readdirSync(root, { withFileTypes: true })) {
-          if (d.isDirectory() && !d.name.startsWith('.')) candidates.add(path.join(root, d.name));
-        }
-      } catch {
-        /* no projects folder */
+  // The projects here: the ones iAgentHub knows and the folders in the projects folder.
+  const candidates = new Set(projects);
+  if (localPath(root)) {
+    try {
+      for (const d of fs.readdirSync(root, { withFileTypes: true })) {
+        if (d.isDirectory() && !d.name.startsWith('.')) candidates.add(path.join(root, d.name));
       }
+    } catch {
+      /* no projects folder */
     }
+  }
+  if (origin) {
     const matches = [...candidates].filter((c) => localPath(c) && isDir(c) && gitRemoteOf(c) === origin);
     if (matches.length === 1) return matches[0];
     if (matches.length > 1) return matches.includes(remote) ? remote : null;
   }
-  if (!localPath(remote) || !isDir(remote)) return null;
-  const here = origin && gitRemoteOf(remote);
-  return here && here !== origin ? null : remote;
+  if (localPath(remote) && isDir(remote)) {
+    const here = origin && gitRemoteOf(remote);
+    return here && here !== origin ? null : remote;
+  }
+  // A project without Git: the one project here with the same folder name (iDrac on the Mac is iDrac here),
+  // and only one without a Git origin of its own, so a different project that happens to share the name is not taken.
+  if (!origin) {
+    const name = remote.split(/[\\/]/).filter(Boolean).pop()?.toLowerCase();
+    const same = name ? [...new Set([...candidates].filter((c) => localPath(c) && path.basename(c).toLowerCase() === name && isDir(c)).map((c) => path.resolve(c)))] : [];
+    if (same.length === 1 && !gitRemoteOf(same[0])) return same[0];
+  }
+  return null;
 }
 
 export function message(text: unknown) {

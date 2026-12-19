@@ -191,6 +191,10 @@
 .imonitor-note { margin: 6px 0 12px; color: var(--text-2); }
 .imonitor-daily, .imonitor-log { margin-top: 18px; }
 .imonitor-daily .set-desc { margin-bottom: 8px; }
+.router-preferences { border-collapse: collapse; }
+.router-preferences th, .router-preferences td { padding: 4px 12px 4px 0; text-align: left; }
+.router-preferences tbody th { font-weight: normal; }
+
 .imonitor-table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12px; }
 .imonitor-table th { text-align: left; font-weight: 500; color: var(--text-3); padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); }
 .imonitor-table td { padding: 5px 8px 5px 0; color: var(--text-2); border-bottom: 1px solid var(--line); vertical-align: top; }

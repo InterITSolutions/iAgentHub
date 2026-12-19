@@ -39,6 +39,8 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 
 ![Settings, Workflows, with a run on its fourth step](docs/images/workflows.png)
 
+![The workflow editor: the steps as a flow, a check that sends the work back, and the selected step set up beside it](docs/images/workflow-editor.png)
+
 **Project notes: what every agent knows about a project.**
 
 ![Settings, Project notes](docs/images/project-notes.png)
@@ -82,6 +84,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 - **Overview.** A live map of every open instance, grouped by team and group, with what each one does, what it last said and who needs you. Click one and its chat unfolds over the map from where it stands, with a light between them; up to 4 can be open, moved, resized and folded. Watch them work, type in their terminals or send them a message. Above the list it shows what needs an eye: a server an agent asks for (allow or deny it right there), approved times, the next scheduled tasks, iMonitoring and Cross-check. Scroll to zoom, drag to move.
 - **Two screens.** Open the whole app a second time (the two-squares button at the top, or **New window** above a chat), with its own list of chats, and put it on your other screen; the overview can have a window of its own too. In the overview, rest the pointer on an agent for a small live look at its chat. They open again where they were when iAgentHub starts. When the same chat shows in two windows, the one you use sets its size and the other follows.
 - **Agent roles.** In Settings → Agent roles, save how an agent should work: a name, the agent and model, instructions, and **Only reads**. Choose one in **New instance**. The agent gets the role's instructions at every start, also when the chat is continued later, and the role shows above its terminal. A role that only reads is held to it like a Cross-check: edits, commits, pushes and deploys are stopped, every command that may change something asks you first, and Codex runs in its read-only sandbox. iAgentHub starts with Code reviewer, Security analyst, Proxmox admin, Windows admin and Docs writer, which you can change or remove; roles go to your paired computers with your settings.
+- **Auto choice of the agent.** Choose **Auto** in **New instance** and iAgentHub picks Claude, Codex or Gemini: only agents that are signed in, the one with room left in its limits, and for the kind of work in your first task the agent you prefer (**Settings → Claude, Codex and Gemini**, where you can also make Auto the default). How chats in the project went before only decides a tie. The window shows the choice and why before you start, and the chat's agent badge shows it later. Workflow steps on this computer can use Auto as well.
 - **Voice dictation.** Speak instead of typing: the microphone above every chat turns what you say into text, through your own speech server, ours, or OpenAI (see [Voice dictation](#voice-dictation)).
 - **Past conversations.** Claude and Codex conversations in one list, also the older Codex conversations Codex packs to save space. Search them by title and full text and continue them (old packed Codex conversations by title, first request and folder). Right-click one to remove it from the list (it stays saved) or to delete it for good, after a confirmation.
 - **Today, Board and Statistics.** What was done on a day by project, with commits; all instances by what they are doing; tokens by day, project and agent.
@@ -116,6 +119,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 ### Your computers
 
 - **Keep running in the background.** Settings → General: closing the window hides it, and chats, scheduled tasks and your other computers go on. The tray icon (the menu bar on a Mac) opens it again and shows how many chats need you; with Start when you sign in, iAgentHub starts without a window.
+- **Run when nobody is signed in** (Windows and Linux). Settings → General → **Install worker** runs iAgentHub at startup under your own account: a startup task on Windows (Windows asks for your password in its own window; iAgentHub never sees it) or a systemd user service on Linux (it needs Xvfb and a keyring that unlocks at boot). Scheduled tasks, workflows, chats started from your other computers, sync, Telegram and iMonitoring then keep going after a restart, before anyone signs in, for example on a server or a VM. Sign in and the window shows the same running chats; closing it or signing out leaves them running. When something needs your OK while you are away, Telegram tells you, and nothing is approved by itself. Finish running work before installing it, since iAgentHub restarts, and use **Remove worker** before moving or uninstalling the app. A Mac runs in the background only while you are signed in.
 - **Your other computers.** Pair iAgentHub on your other computers, in the same network or over a VPN, and they keep each other up to date: conversations, the instance list, settings and instructions. A conversation open on one computer can be taken over on another, always with its latest messages. The files of projects without Git can be kept the same on both, and Git projects are pulled to the same version before you go on. From one computer you can start a chat that runs on the other, for example on the one with your servers, and follow and answer it from where you are (see [Devices](#devices)).
 
 ### Connections (all optional)
@@ -158,7 +162,7 @@ iAgentHub adds its own entry `iagenthub` to the Antigravity hooks (`~/.gemini/co
 
 ## Workflows
 
-A workflow is a list of steps you set up once and run whenever you need it. The easiest start is one of the examples in **Settings → Workflows** (Write, review, fix · Review my changes · Run the tests): it opens in the editor, and nothing runs until you save and run it. Or click **New workflow**, give it a name and a project folder (or **Ask when it runs**), and add steps:
+A workflow is a list of steps you set up once and run whenever you need it. The easiest start is one of the examples in **Settings → Workflows** (Write, review, fix · Review my changes · Run the tests): it opens in the editor, and nothing runs until you save and run it. Or click **New workflow** and give it a name and a project folder (or **Ask when it runs**). The editor shows the steps as a flow from Start to Done. Press **+** between two steps to add one there, and a step to set it up in the panel beside it. There are three kinds of steps:
 
 - **+ Agent**: a message to Claude, Codex or Gemini, with the model, in a new chat or in the same chat as an earlier step, so it goes on with what it did. The message can use `{{previous}}` (the last answer of the step before), `{{step 2}}` (the last answer of step 2) and `{{project}}` (the folder); **Insert** puts them in. Turn on **Ask me before this step** to see the message and approve it first.
 - **+ Check**: looks at the answer of an earlier agent step: does it contain a text or not (case is ignored). Then it goes on, stops, or jumps to another step, for example back to a fix. **Maximum jumps** (3 by default) keeps a fix and review loop from running forever.
@@ -168,7 +172,7 @@ A workflow is a list of steps you set up once and run whenever you need it. The 
 
 **Preview** in the editor, and **Preview & run** on a saved workflow, show each message as it will be sent, where earlier answers go and what happens on both paths of a check, before anything runs.
 
-**Start together with the step above** on an agent step starts it at the same time as the step before it, for example two reviews by Claude and Gemini at once. The next step waits for both, and a check can read either answer. Give them independent work, since they work in the same project.
+**+ Run one alongside** on an agent step, or **Start together with the step above**, starts it at the same time as the step before it, for example two reviews by Claude and Gemini at once. The next step waits for both, and a check can read either answer. Give them independent work, since they work in the same project.
 
 **Run on** sends an agent step to a paired computer that lets this one start chats (see [Start a chat on your other computer](#start-a-chat-on-your-other-computer)), for example the one with your servers. It runs there with that computer's rules and approvals, and **Open chat** shows it from here. When that computer is offline or does not allow it, the run pauses and says why; the step never runs here instead. In its message, `{{project}}` is the folder on the computer that starts the workflow, so use paths inside the project.
 
@@ -180,7 +184,7 @@ To run one at a set time, choose **Workflow** in a task in **Settings → Schedu
 2. Paste the token it gives you in Settings → **Telegram**. It is stored encrypted by your operating system.
 3. Open the bot from the link shown there and press Start (or send it the code shown). Only that chat gets messages and can answer.
 
-Choose which events send a message and whether only while you are away from iAgentHub. Reply to a message to type into that instance; a single key such as `1` or `y` is pressed as it is. `/list` (or just **list**) shows what runs with numbers, `/today` (or **today**) what was done today. **chat 2 your text** types into instance 2, and so does **chat two**, **čet dva** or **Chat zwei**; **chat** and the chat's name works too, for example *chat checkout, add the tests*. **chat 2** alone sends your next messages there. All of it works in a voice message, so you can talk to your chats. `/send 2 text` and `/2 text` still work. A message without a command goes to the instance you last wrote to, or to the only one running.
+Choose which events send a message and whether only while you are away from iAgentHub. Reply to a message to type into that instance; a single key such as `1` or `y` is pressed as it is. `/list` (or just **list**) shows what runs with numbers, `/today` (or **today**) what was done today. **chat 2 your text** types into instance 2, and so does **chat two**, **čet dva** or **Chat zwei**; **chat** and the chat's name works too, for example *chat checkout, add the tests*. **chat 2** alone sends your next messages there. All of it works in a voice message, so you can talk to your chats. Say **send** after the chat, for example *chat 4, send, fix the login bug*, and it goes at once, without asking you to confirm what was heard. `/send 2 text` and `/2 text` still work. A message without a command goes to the instance you last wrote to, or to the only one running.
 
 **Approve server access from Telegram** is off by default. Turned on, a server request comes with the whole command and buttons to allow that command, allow 30 minutes, or refuse. The command and the server name and address then go through Telegram, and whoever has your unlocked phone can answer.
 
@@ -412,6 +416,10 @@ npm run dist:mac     # Mac, Apple Silicon (run on a Mac)
 - `src/main/`: the Electron main process (terminals, hooks, Git, server access, Google)
 - `src/preload/`: the bridge between the window and the main process
 - `src/renderer/`: the interface (React, xterm.js, Monaco)
+
+## Roadmap
+
+What is being built now and what comes next: [ROADMAP.md](ROADMAP.md).
 
 ## Contributing
 

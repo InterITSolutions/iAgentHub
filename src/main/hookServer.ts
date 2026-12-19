@@ -14,6 +14,8 @@ export type Guarded = { decision: 'deny' | 'ask'; reason: string; updatedInput?:
 export type AccessCall = { route: string; hubId: string; headers: http.IncomingHttpHeaders; query: URLSearchParams; body: string };
 
 export type HookHandlers = {
+  ready?: boolean;
+  desktop?: (socket: import('node:net').Socket) => void;
   onEvent: (p: HookPayload, hubId: string) => void;
   onOpen?: (file: string, hubId: string) => void;
   /** Returns a reason to refuse a tool call, or null. */
@@ -46,6 +48,11 @@ const ALLOWED_HOSTS = new Set([`127.0.0.1:${HOOK_PORT}`, `localhost:${HOOK_PORT}
 export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?: string }> {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
+      if (h.ready === false) {
+        res.writeHead(503);
+        res.end();
+        return;
+      }
       const url = new URL(req.url ?? '/', `http://127.0.0.1:${HOOK_PORT}`);
       const route = url.pathname;
       const isOpen = route.startsWith('/open');
@@ -174,6 +181,16 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
     // Long approvals: Claude's request may wait about 100 seconds for the user.
     server.requestTimeout = 0;
     server.headersTimeout = 30_000;
+    server.on('upgrade', (req, stream, head) => {
+      if (!h.desktop || h.ready !== true || req.method !== 'GET' || req.url !== '/worker-window' ||
+          req.headers.upgrade !== 'iagenthub-desktop' || !ALLOWED_HOSTS.has(req.headers.host ?? '') ||
+          req.headers.origin !== undefined || req.socket.remoteAddress !== '127.0.0.1' || head.length) {
+        stream.destroy();
+        return;
+      }
+      stream.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: iagenthub-desktop\r\n\r\n');
+      h.desktop(req.socket);
+    });
     server.listen(HOOK_PORT, '127.0.0.1', () => resolve({ ok: true }));
   });
 }

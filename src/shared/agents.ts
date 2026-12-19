@@ -1,10 +1,14 @@
-import type { AgentKind } from './types';
+import type { AgentChoice, AgentKind } from './types';
 
 /** Every agent iAgentHub can run. A new model or provider is added here, and choices per server or tenant offer it. */
 export const AGENT_KINDS: AgentKind[] = ['claude', 'codex', 'gemini'];
 
 /** Short names for buttons. */
 export const AGENT_LABEL: Record<AgentKind, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
+
+export function agentChoiceLabel(agent: AgentChoice): string {
+  return agent === 'auto' ? 'Auto' : AGENT_LABEL[agent];
+}
 
 /** Full names for sentences. */
 export const AGENT_NAME: Record<AgentKind, string> = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini (Antigravity)' };

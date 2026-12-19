@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, Notification, Tray, screen, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain as nativeIpc, Menu, nativeImage, Notification, Tray, screen, shell, systemPreferences } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { sessionChats } from './devices/remoteChats';
 import { WorkflowStore } from './workflowStore';
 import { WorkflowRunner } from './workflowRunner';
-import type { Workflow, RemoteChatAction, RemoteChatStart, AccessState, CreateOptions, DataChunk, HooksState, HubSession, Prefs, ResumeOptions, SoundKind } from '../shared/types';
+import type { Workflow, RemoteChatAction, RemoteChatStart, AccessState, CreateOptions, DataChunk, HooksState, HubSession, NewChatOptions, Prefs, ResumeOptions, SoundKind } from '../shared/types';
 import { git, gitCommit, gitDiff, gitInit, gitPush, gitState } from './git';
 import { localDay } from '../shared/activityDate';
 import type { AccessChoice, AccessMode, AccessRequest, FileContent, GoogleKey, MailSignature, SavedWindow, TermSize, WindowInfo, WindowKind } from '../shared/types';
@@ -22,18 +22,21 @@ function readFileFor(p: string): FileContent {
   if (buf.subarray(0, 8000).includes(0)) return { ...base, unsupported: 'This is not a text file (an archive or a program), so it can not be shown here.' };
   return { ...base, content: buf.toString('utf8') };
 }
-import { startHookServer, type AccessCall, type Guarded, type HookPayload } from './hookServer';
+import { startHookServer, type AccessCall, type Guarded, type HookPayload, type HookHandlers } from './hookServer';
 import { AccessManager, guardToolUse } from './access';
 import { CrossChecks } from './crosscheck';
 import { cronCreateGuard, dueMessage, listForChat, parsePlan, schedulesPrompt, withoutContext } from './agentschedules';
-import { GoogleManager, mailWithSignature } from './google';
+import { claude, GoogleManager, mailWithSignature } from './google';
 import { MicrosoftManager, codexMailPrompt, microsoftGuard } from './microsoft';
 import { Autopilot } from './autopilot';
+import { confirmRoute, routeAgent, RouterAvailability, type RouterResult } from './agentRouter';
+import { RouterHistoryStore } from './routerHistory';
+import { chatAgent, cleanRouterPrefs } from '../shared/router';
 import { UndoStore } from './undo';
 import { UsageTracker } from './usage';
-import { codexCommand, codexLogin, codexState, github, githubLogin, githubLogout, githubPublish, githubUseIdentity, installTool, refreshPath, remoteInfo, secretScan, setVisibility, tools } from './setup';
+import { codexCommand, codexLogin, codexState, github, githubLogin, githubLogout, githubPublish, githubUseIdentity, installTool, refreshPath, remoteInfo, runCodex, secretScan, setVisibility, tools } from './setup';
 import { CODEX_HOME, codexRolloutFiles, findCodexRollout, latestCodexLimits } from './codex';
-import { geminiBrainDir, geminiCommand, geminiConversationDir, geminiHooksState, geminiLogin, geminiState, geminiTokensToday, geminiUsage, installGeminiHooks, uninstallGeminiHooks } from './gemini';
+import { geminiBrainDir, geminiCommand, geminiConversationDir, geminiHooksState, geminiLogin, geminiState, geminiTokensToday, geminiUsage, installGeminiHooks, runGemini, uninstallGeminiHooks } from './gemini';
 import { HOOK_PORT } from './hooks';
 import { ConvList } from './convlist';
 import { browserState, installChrome, installNode, openExtensionPage, removePlaywright, setupPlaywright } from './browser';
@@ -55,7 +58,7 @@ import { branchInfo, mergeBranch, removeCopy } from './team';
 import { managerPrompt, TeamManager } from './teams';
 import { OpenChats, fromChatPrompt, openChatsPrompt, type Ask } from './openchats';
 import { ChatManager, conversationFile, recentTurns, turnsText } from './chats';
-import { AGENT_LABEL, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
+import { agentChoiceLabel, AGENT_LABEL, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
 import type { AccessMaintSnapshot, AgentKind, AgentRole, IMonitoringWatch, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
 import { defaultDataDir, defaultProjectsRoot } from './paths';
@@ -71,6 +74,19 @@ import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, r
 import { DeviceManager, type Collection } from './devices/devices';
 import type { MailSignature as Signature, SyncOptions } from '../shared/types';
 
+import { askDesktop, installQuestions, routeAccess } from './workerApprovals';
+import { worker, engine } from './workerRuntime';
+import * as runtime from './workerRuntime';
+import * as service from './workerService';
+import { Link, routeIpc, type Handlers } from './workerLink';
+
+let client: Link | undefined;
+let windowPrefs: Prefs | undefined;
+let windowSessions: HubSession[] = [];
+let remoteWaiting = 0;
+const uiPrefs = () => windowPrefs ?? prefs.data;
+const uiSessions = () => client ? windowSessions : manager.list();
+
 const isMac = process.platform === 'darwin';
 const debug = !!process.env.IAGENTHUB_DEBUG;
 
@@ -78,8 +94,17 @@ let win: BrowserWindow | null = null;
 let manager: SessionManager;
 let access: AccessManager;
 let google: GoogleManager;
-const microsoft = new MicrosoftManager();
+let microsoft: MicrosoftManager;
 let usage: UsageTracker;
+let routerHistory: RouterHistoryStore;
+const routerAvailability = new RouterAvailability({
+  claude: async () => {
+    const result = await claude(['auth', 'status'], { timeout: 8_000 });
+    return result.code === 0 && JSON.parse(result.out).loggedIn === true;
+  },
+  codex: async () => (await runCodex(['login', 'status'], 8_000)).code === 0,
+  gemini: async () => (await runGemini(['login', '--status'], 8_000)).code === 0,
+});
 let autopilot: Autopilot;
 let groups: GroupStore;
 let undo: UndoStore;
@@ -174,6 +199,7 @@ async function withApproval<T>(id: string, reason: string, ask: () => Promise<T>
 let showRequested = false;
 
 function focusWindow() {
+  if (worker) return runtime.desktop?.event('focus');
   showRequested = true;
   if (!win || quitting) return;
   if (win.isMinimized()) win.restore();
@@ -183,21 +209,22 @@ function focusWindow() {
 
 function updateTray() {
   if (!tray) return;
-  const waiting = new Set(manager.list().filter((s) => s.status === 'waiting').map((s) => s.id));
+  const waiting = new Set(uiSessions().filter((s) => s.status === 'waiting').map((s) => s.id));
   for (const id of accessWaiting) waiting.add(id);
   for (const id of dialogWaiting.keys()) waiting.add(id);
-  const count = waiting.size + devices.remoteChats().filter((c) => c.status === 'waiting').length;
+  const count = waiting.size + (client ? remoteWaiting : devices.remoteChats().filter((c) => c.status === 'waiting').length);
   if (count === trayWaiting) return;
   trayWaiting = count;
   const items: Electron.MenuItemConstructorOptions[] = [{ label: 'Open iAgentHub', click: focusWindow }];
   if (count) items.push({ label: count === 1 ? '1 chat needs you' : `${count} chats need you`, enabled: false });
-  items.push({ type: 'separator' }, { label: 'Quit iAgentHub', click: () => app.quit() });
+  items.push({ type: 'separator' }, { label: client ? 'Close window and keep worker running' : 'Quit iAgentHub', click: () => app.quit() });
   trayMenu = Menu.buildFromTemplate(items);
   if (!isMac) tray.setContextMenu(trayMenu);
 }
 
 function applyBackground() {
-  if (!prefs.data.background) {
+  if (worker) return;
+  if (!uiPrefs().background) {
     tray?.destroy();
     tray = undefined;
     trayMenu = undefined;
@@ -233,7 +260,8 @@ function applyBackground() {
 }
 
 function showNotice(title: string, body: string) {
-  if (!Notification.isSupported()) return;
+  if (worker) return runtime.desktop?.event('notice', title, body);
+  if (worker || !Notification.isSupported()) return;
   const n = new Notification({ title, body });
   liveNotifications.add(n);
   n.on('click', () => {
@@ -276,6 +304,7 @@ function allWindows(): BrowserWindow[] {
 
 /** One of iAgentHub's windows is the one in front. */
 function anyFocused() {
+  if (worker) return runtime.focused;
   return allWindows().some((w) => w.isFocused());
 }
 
@@ -287,6 +316,7 @@ function frontAppWindow(): BrowserWindow | undefined {
 
 /** A menu command or file to open goes to one window: the one in front. */
 function sendFront(channel: string, ...args: unknown[]) {
+  if (worker) return runtime.desktop?.event('front', channel, ...args);
   frontAppWindow()?.webContents.send(channel, ...args);
 }
 
@@ -308,10 +338,12 @@ function playAlert(kind: SoundKind) {
   const now = Date.now();
   if (now - lastSound < 1500) return;
   lastSound = now;
+  if (worker) return runtime.desktop?.event('front', 'hub:sound', { kind, volume: s.volume ?? 0.6 });
   if (win && !win.isDestroyed()) win.webContents.send('hub:sound', { kind, volume: s.volume ?? 0.6 });
 }
 
 function send(channel: string, ...args: unknown[]) {
+  if (worker) return runtime.desktop?.event('send', channel, ...args);
   for (const w of allWindows()) w.webContents.send(channel, ...args);
 }
 
@@ -322,8 +354,20 @@ function detachedMap(): Record<string, number> {
   return out;
 }
 
+function openInWindow(id: string, file: string) {
+  if (worker) return runtime.desktop?.event('file', id, file);
+  const target = id === selectedId ? frontAppWindow() : appWindowShowing(id);
+  (target ?? win)?.webContents.send('hub:openFile', { id, path: file });
+  if (target && target !== win) {
+    if (target.isMinimized()) target.restore();
+    target.show();
+    target.focus();
+  } else if (!tray || win?.isVisible()) focusWindow();
+}
+
 /** Shows a chat where it is: in the window it was moved to, or in the main window. */
 function selectChat(id: string) {
+  if (worker) return runtime.desktop?.event('select', id);
   const wid = detachedMap()[id];
   const x = wid === undefined ? undefined : extras.get(wid);
   if (x && !x.win.isDestroyed()) {
@@ -354,7 +398,8 @@ function saveWindows() {
     const list: SavedWindow[] = [...extras.values()]
       .filter((x) => !x.win.isDestroyed())
       .map((x) => ({ kind: x.kind, ids: x.ids, bounds: x.win.getNormalBounds(), maximized: x.win.isMaximized(), fullScreen: x.win.isFullScreen() }));
-    prefs.set({ extraWindows: list });
+    if (client) client.event('desktop:windows', list);
+    else prefs.set({ extraWindows: list });
   }, 600);
 }
 
@@ -385,7 +430,7 @@ function placeWindow(saved?: SavedWindow): { bounds: { x: number; y: number; wid
 function setWindowChats(wid: number, ids: string[]) {
   const x = extras.get(wid);
   if (!x || x.kind !== 'chats') return;
-  const known = new Set(manager.list().filter((s) => s.managed).map((s) => s.id));
+  const known = new Set(uiSessions().filter((s) => s.managed).map((s) => s.id));
   const next = [...new Set(ids)].filter((id) => known.has(id)).slice(0, MAX_WINDOW_CHATS);
   for (const [k, o] of extras) {
     if (k === wid || o.kind !== 'chats') continue;
@@ -472,8 +517,8 @@ function openExtraWindow(kind: WindowKind, ids: string[], saved?: SavedWindow) {
 
 /** The other windows of the last run, where they were. */
 function restoreExtraWindows() {
-  const known = new Set(manager.list().filter((s) => s.managed).map((s) => s.id));
-  for (const saved of prefs.data.extraWindows ?? []) {
+  const known = new Set(uiSessions().filter((s) => s.managed).map((s) => s.id));
+  for (const saved of uiPrefs().extraWindows ?? []) {
     if (saved.kind === 'wall') openExtraWindow('wall', [], saved);
     else if (saved.kind === 'app') openExtraWindow('app', (saved.ids ?? []).filter((id) => known.has(id)).slice(0, 1), saved);
     else if (saved.kind === 'chats') {
@@ -501,15 +546,22 @@ function writeLocation(dataDir: string) {
  * Only for the installed or portable app; a run from source is never added.
  */
 function applyOpenAtLogin() {
-  if (!app.isPackaged || prefs.data.openAtLogin === undefined) return;
+  if (worker || !app.isPackaged || prefs.data.openAtLogin === undefined) return;
+  setLogin(!!prefs.data.openAtLogin, !!prefs.data.background, false);
+}
+
+function setLogin(login: boolean, hidden: boolean, strict = true) {
   try {
     if (process.platform === 'linux') {
       // Only manage our own entry in the signed-in user's desktop session.
       const dir = path.join(app.getPath('appData'), 'autostart');
       const file = path.join(dir, 'app.iagenthub-login.desktop');
       const header = '[Desktop Entry]\nType=Application\nName=iAgentHub\nX-iAgentHub-Managed=true\n';
-      if (fs.existsSync(file) && !fs.readFileSync(file, 'utf8').startsWith(header)) return;
-      if (!prefs.data.openAtLogin) {
+      if (fs.existsSync(file) && !fs.readFileSync(file, 'utf8').startsWith(header)) {
+        if (strict) throw new Error('An existing login entry is managed outside iAgentHub.');
+        return;
+      }
+      if (!login) {
         fs.rmSync(file, { force: true });
         return;
       }
@@ -517,17 +569,18 @@ function applyOpenAtLogin() {
       if (!path.isAbsolute(exe) || /[\x00-\x1f=]/.test(exe)) throw new Error('Invalid application path.');
       const quoted = exe.replace(/["$`\\]/g, '\\$&').replaceAll('\\', '\\\\').replaceAll('%', '%%');
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(file, `${header}Exec="${quoted}"${prefs.data.background ? ' --hidden' : ''}\n`, 'utf8');
+      fs.writeFileSync(file, `${header}Exec="${quoted}"${hidden ? ' --hidden' : ''}\n`, 'utf8');
       return;
     }
     // The portable app runs from a copy it unpacks each time; the file the user started is the one to start again.
     const portable = process.env.PORTABLE_EXECUTABLE_FILE;
     app.setLoginItemSettings({
-      openAtLogin: !!prefs.data.openAtLogin,
+      openAtLogin: login,
       ...(portable ? { path: portable } : {}),
-      ...(!isMac && prefs.data.background ? { args: ['--hidden'] } : {}),
+      ...(!isMac && hidden ? { args: ['--hidden'] } : {}),
     });
   } catch (e) {
+    if (strict) throw e;
     console.error('[login] could not change the start at sign-in', e);
   }
 }
@@ -574,6 +627,10 @@ function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Pr
     }
   }
   if ('defaultAgent' in c) c.defaultAgent = asAgent(c.defaultAgent);
+  if ('autoStart' in c && typeof c.autoStart !== 'boolean') delete c.autoStart;
+  if ('routerPreferences' in c) {
+    c.routerPreferences = { ...cleanRouterPrefs(prefs.data.routerPreferences), ...cleanRouterPrefs(c.routerPreferences) };
+  }
   if ('fontSize' in c) {
     const n = Math.round(Number(c.fontSize));
     if (Number.isFinite(n)) c.fontSize = Math.min(20, Math.max(10, n));
@@ -737,13 +794,21 @@ function hooksState(): HooksState {
 
 // Development aid: IAGENTHUB_USER_DATA and IAGENTHUB_DATA_DIR run a separate test copy next to the real one.
 if (process.env.IAGENTHUB_USER_DATA) app.setPath('userData', process.env.IAGENTHUB_USER_DATA);
+if (worker) {
+  try {
+    app.setPath('sessionData', service.sessionDir());
+  } catch {
+    app.exit(1);
+  }
+  app.disableHardwareAcceleration();
+}
 registerMediaScheme();
 
 /** The Windows installer starts the app with this before an update: the open copy closes the normal way and keeps which instances were open. */
 const QUIT_FOR_UPDATE = '--quit-for-update';
 const quitForUpdate = process.argv.includes(QUIT_FOR_UPDATE);
 
-if (!app.requestSingleInstanceLock({ quitForUpdate }) || quitForUpdate) {
+if ((!worker && !app.requestSingleInstanceLock({ quitForUpdate })) || quitForUpdate) {
   app.quit();
 } else {
   app.on('second-instance', (_e, argv, data) => {
@@ -755,7 +820,12 @@ if (!app.requestSingleInstanceLock({ quitForUpdate }) || quitForUpdate) {
     }
     focusWindow();
   });
-  app.whenReady().then(init);
+  app.whenReady().then(init).catch((e) => {
+    if (worker) {
+      try { if (service.installed()) service.recordStart((e as Error).message); } catch { /* OS restart still applies. */ }
+    } else dialog.showErrorBox('Could not start iAgentHub', (e as Error).message);
+    app.exit(1);
+  });
   if (!isMac) app.on('web-contents-created', (_e, contents) => {
     contents.on('before-input-event', (e, input) => {
       if (input.type === 'keyDown' && input.control && !input.alt && !input.shift && input.key.toLowerCase() === 'q') {
@@ -764,9 +834,10 @@ if (!app.requestSingleInstanceLock({ quitForUpdate }) || quitForUpdate) {
       }
     });
   });
-  app.on('window-all-closed', () => app.quit());
+  if (!worker) app.on('window-all-closed', () => app.quit());
+  else process.on('SIGTERM', () => app.quit());
   app.on('before-quit', (e) => {
-    if (!quitting && !confirmQuit()) {
+    if (!quitting && !runtime.restarting && !confirmQuit()) {
       e.preventDefault();
       return;
     }
@@ -816,13 +887,70 @@ function dailyOf(day: string) {
   return buildDaily(day, manager.list(), fullPrefs().projectsRoot);
 }
 
+async function attachWindow() {
+  const channel = await runtime.attach(setLogin);
+  if (!channel) return;
+  app.setAppUserModelId(APP_ID);
+  refreshPath();
+  handleMediaScheme();
+  const handlers: Handlers = new Map();
+  installQuestions(handlers, async (options) => {
+    if (!win || win.isDestroyed()) throw new Error('Window closed.');
+    focusWindow();
+    return dialog.showMessageBox(win, options);
+  });
+  handlers.set('focus', focusWindow);
+  handlers.set('select', selectChat);
+  handlers.set('front', sendFront);
+  handlers.set('notice', showNotice);
+  handlers.set('open', (p: string) => shell.openPath(p));
+  handlers.set('file', openInWindow);
+  handlers.set('send', (name, ...args) => {
+    if (name === 'hub:prefs') {
+      windowPrefs = args[0];
+      if (win) applyBackground();
+    }
+    if (name === 'hub:sessions') windowSessions = args[0];
+    if (name === 'hub:remoteChats') remoteWaiting = args[0].filter((c: { status: string }) => c.status === 'waiting').length;
+    if (name === 'hub:access') accessWaiting = new Set((args[0] as AccessState).pending.map((r) => r.hubId));
+    if (['hub:sessions', 'hub:remoteChats', 'hub:access'].includes(name)) updateTray();
+    send(name, ...args);
+  });
+  client = new Link(channel, handlers, () => {
+    if (!quitting) runtime.connectionLost();
+  });
+  windowPrefs = await client.call<Prefs>('hub:prefs');
+  windowSessions = await client.call<HubSession[]>('hub:list');
+  handlers.get('send')!('hub:remoteChats', await client.call('hub:remoteChats'));
+  const focus = () => setImmediate(() => client?.event('desktop:focus', anyFocused()));
+  app.on('browser-window-focus', focus);
+  app.on('browser-window-blur', focus);
+  registerIpc();
+  buildMenu();
+  applyBackground();
+  createWindow();
+  win!.webContents.once('did-finish-load', () => client?.event('desktop:ready'));
+  app.on('activate', focusWindow);
+}
+
 async function init() {
+  if (!worker && service.installed()) return attachWindow();
+  const key = worker ? await service.workerKey() : undefined;
+  const hooks: HookHandlers = { onEvent: () => {} };
+  hookServerError = await runtime.reserve(hooks);
+  microsoft = new MicrosoftManager();
   // First, so every call from the window is timed and a freeze is noted with what ran then.
   startLog(() => {
     const all = manager?.list() ?? [];
     return `Instances: ${all.filter((s) => s.alive).length} running, ${all.filter((s) => s.status === 'working').length} working. Terminal output in the last 10 s: ${Math.round(recentOutput() / 1024)} KB.`;
   });
   app.setAppUserModelId(APP_ID);
+  if (worker) {
+    // A corrupted engine must not keep accepting work after an uncaught exception.
+    process.once('uncaughtException', () => {
+      try { service.recordStart('The worker stopped unexpectedly. Check the app log.'); } finally { app.exit(1); }
+    });
+  }
   keepPortableShortcut();
   // Electron may write its own shortcut to the unpacked copy (for notifications); put ours back.
   for (const ms of [8000, 60000]) setTimeout(keepPortableShortcut, ms);
@@ -837,12 +965,16 @@ async function init() {
   try {
     const loc = JSON.parse(fs.readFileSync(locationFile, 'utf8')) as { dataDir?: string };
     if (loc.dataDir && !process.env.IAGENTHUB_DATA_DIR) dataDir = loc.dataDir;
+    if (worker && (!loc.dataDir || process.env.IAGENTHUB_DATA_DIR || !fs.statSync(path.join(dataDir, 'iagenthub')).isDirectory()))
+      throw new Error();
   } catch {
+    if (worker) throw new Error('The saved data folder is unavailable. Check that it is mounted at boot.');
     /* first run */
   }
   try {
     fs.mkdirSync(dataDir, { recursive: true });
   } catch (e) {
+    if (worker) throw new Error('The configured data folder is unavailable.');
     console.error('[storage] data folder unavailable, using app folder', e);
     dataDir = path.join(userData, 'data');
   }
@@ -920,7 +1052,7 @@ async function init() {
   codexUpdates.on('changed', (u) => send('hub:codexUpdate', u));
   // Each new Codex version is told once, also when the window is in the back.
   codexUpdates.on('notify', (u) => {
-    if (prefs.data.notifications === false || !Notification.isSupported()) return;
+    if (worker || prefs.data.notifications === false || !Notification.isSupported()) return;
     const n = new Notification({ title: `Codex ${u.latest} is available`, body: `You have ${u.installed}. Update it in iAgentHub: Settings → Updates.` });
     n.on('click', () => {
       focusWindow();
@@ -942,23 +1074,26 @@ async function init() {
       if (agent === 'codex' && !codexCommand()) throw new Error('Install Codex before running this step.');
       if (agent === 'gemini' && !geminiCommand()) throw new Error('Install Gemini before running this step.');
     },
-    ask: (w, n, cwd, message, current) => {
+    route: (prompt, cwd) => previewRoute(prompt, cwd, true),
+    ask: (w, n, cwd, message, current, route) => {
       const ask = async () => {
-        if (!win || win.isDestroyed() || !current()) return false;
+        if (!current()) return false;
         const step = w.steps[n - 1];
         if (step.kind !== 'agent') return false;
         focusWindow();
         const target = step.peerId ? devices.getState().peers.find((p) => p.id === step.peerId) : undefined;
         const where = step.peerId ? ' on ' + (target?.name || 'unavailable computer') : '';
-        const result = await dialog.showMessageBox(win, {
+        const result = await askHere({
           type: 'question',
           title: 'Run this step?',
-          message: `${w.name} · Step ${n} · ${AGENT_LABEL[step.agent]}${where}`,
-          detail: `${step.sameAs ? 'Chat from step ' + step.sameAs : 'New chat'} · ${step.model || 'Default model'}\n${cwd}\n\n${message}`,
+          message: `${w.name} · Step ${n} · ${route?.agent ? 'Auto: ' + AGENT_LABEL[route.agent] : agentChoiceLabel(step.agent)}${where}`,
+          detail: `${step.sameAs ? 'Chat from step ' + step.sameAs : 'New chat'} · ${step.model || 'Default model'}\n${cwd}\n\n${route ? route.reason + '\n\n' : ''}${message}`,
           buttons: ['Run step', 'Stop workflow'], defaultId: 1, cancelId: 1, noLink: true,
-        });
+        }, current, Infinity);
         return result.response === 0;
       };
+      // A detached workflow can wait for sign-in without holding up hook requests.
+      if (worker) return ask();
       const pending = askChain.then(ask, ask);
       askChain = pending.catch(() => undefined);
       return pending;
@@ -979,7 +1114,7 @@ async function init() {
   schedules.on('changed', (l: Schedule[]) => send('hub:schedules', l));
   // Missed while iAgentHub was not running: the user is told and can start them (the main window shows them too).
   schedules.on('missed', (list: Schedule[]) => {
-    if (!Notification.isSupported()) return;
+    if (worker || !Notification.isSupported()) return;
     const n = new Notification({
       title: list.length === 1 ? `Missed: ${list[0].name}` : `${list.length} scheduled tasks were missed`,
       body: 'iAgentHub was not running at their time. Open iAgentHub to start them now or let them wait for their next time.',
@@ -1002,7 +1137,7 @@ async function init() {
     scheduleRuns.set(id, { id: s.id, name: s.name });
     const inst = manager.list().find((x) => x.id === id);
     if (inst) telegram.notify(inst, 'scheduled', `Scheduled task started: ${s.name}`, s.task, anyFocused());
-    if (prefs.data.notifications === false || !Notification.isSupported()) return;
+    if (worker || prefs.data.notifications === false || !Notification.isSupported()) return;
     const n = new Notification({ title: 'Scheduled task started', body: s.name });
     liveNotifications.add(n);
     n.on('click', () => {
@@ -1060,6 +1195,10 @@ async function init() {
     showNotice('iAgentHub devices', text);
   });
   usage = new UsageTracker(hubDir, userData);
+  routerHistory = new RouterHistoryStore(path.join(userData, 'router-history.json'));
+  manager.on('chatResult', (s: HubSession, result: RouterResult) => {
+    if (!quitting && routerProject(s.cwd)) routerHistory.record(s.cwd, asAgent(s.agent), result);
+  });
   usage.on('changed', (u) => send('hub:usage', u));
   usage.on('window', (sid: string, size: number) => manager.setWindow(sid, size));
   undo = new UndoStore(path.join(userData, 'undo'), (f) => shell.trashItem(f));
@@ -1070,7 +1209,7 @@ async function init() {
     handover: () => prefs.data.limitHandover ?? 'off',
     agentReady: (a) => (a === 'codex' ? !!codexCommand() : a === 'gemini' ? !!geminiCommand() : true),
     notice: (title, body, id) => {
-      if (prefs.data.notifications === false || !Notification.isSupported()) return;
+      if (worker || prefs.data.notifications === false || !Notification.isSupported()) return;
       const n = new Notification({ title, body });
       liveNotifications.add(n);
       n.on('click', () => {
@@ -1097,7 +1236,7 @@ async function init() {
     usage: () => usage.state(),
     interrupt: (id) => manager.interrupt(id),
     notice: (title, body, id) => {
-      if (prefs.data.notifications === false || !Notification.isSupported()) return;
+      if (worker || prefs.data.notifications === false || !Notification.isSupported()) return;
       const n = new Notification({ title, body });
       liveNotifications.add(n);
       n.on('click', () => {
@@ -1140,6 +1279,10 @@ async function init() {
     geminiInstalled: () => geminiInstalled,
     name: displayName,
     notify: (title, body, id) => {
+      if (worker) {
+        waitingOnDesktop('Cross-check');
+        return showNotice(title, body);
+      }
       if (!Notification.isSupported()) return;
       const n = new Notification({ title, body });
       liveNotifications.add(n);
@@ -1175,7 +1318,7 @@ async function init() {
   geminiInstalled = !!geminiCommand();
   keepGeminiHooks();
   usage.on('available', () => {
-    if (prefs.data.notifications === false || !Notification.isSupported()) return;
+    if (worker || prefs.data.notifications === false || !Notification.isSupported()) return;
     const n = new Notification({ title: 'Claude is available again', body: 'The usage limit has reset. You can continue.' });
     liveNotifications.add(n);
     n.on('click', () => {
@@ -1199,10 +1342,11 @@ async function init() {
     showNotice('Snapshots were kept', text.slice(0, 250));
   });
   access.on('request', (r: AccessRequest) => {
-    if (r.id) void telegram.askApproval(r, anyFocused());
+    routeAccess(telegram, r, anyFocused(), worker && !runtime.attached(), () => waitingOnDesktop('Server access'));
+    if (worker) showNotice('Server access', 'Open iAgentHub to answer a server access request.');
     if (!win?.isFocused()) win?.flashFrame(true);
     if (!anyFocused()) playAlert('access');
-    if (Notification.isSupported()) {
+    if (!worker && Notification.isSupported()) {
       const n = new Notification({ title: `${AGENT_LABEL[asAgent(r.agent ?? manager.list().find((x) => x.id === r.hubId)?.agent)]} asks to use a server`, body: `${r.instance} wants to use ${r.entryName}. Open iAgentHub to answer.` });
       liveNotifications.add(n);
       n.on('click', () => {
@@ -1225,7 +1369,7 @@ async function init() {
           reason: /create_draft$/i.test(tool) ? 'iAgentHub: this saves a Gmail draft with your signature.' : 'iAgentHub: this sends an email with your signature. Check the recipients, subject and text first.',
           updatedInput: mail,
         };
-      const g = guardToolUse(p, [...access.protectedFiles(), ...(imon?.protectedFiles() ?? [])], [
+      const g = guardToolUse(p, [...service.protectedWorkerFiles(), ...access.protectedFiles(), ...(imon?.protectedFiles() ?? [])], [
         ...['prefs.json', 'telegram.json', 'teams.json', 'chats.json', 'conversations.json', 'workflows.json', 'schedules.json', 'roles.json'].map((f) => path.join(storage.hubDataDir, f)),
         localRuns, localTriggers,
       ]);
@@ -1238,7 +1382,7 @@ async function init() {
       // Cross-check: the chat that checks only reads, and the one that wrote waits for it before a push or deploy.
       return crossChecks.guard(hubId, tool, (p.tool_input ?? {}) as Record<string, unknown>);
   };
-  const srv = await startHookServer({
+  const handlers: HookHandlers = {
     onEvent: (p, hubId) => {
       if (debug) console.log('[hook]', p.hook_event_name, hubId || '-', p.session_id, p.tool_name ?? '', p.notification_type ?? '');
       guardAskSeen(p, hubId);
@@ -1249,20 +1393,13 @@ async function init() {
       // A path to another computer is not opened: looking at it would offer the user's sign-in there.
       if (!id || isNetworkPath(file)) return;
       const base = manager.folderOf(id) ?? os.homedir();
-      // In the window that shows that chat (another whole-app window, or the main one).
-      const there = id === selectedId ? frontAppWindow() : appWindowShowing(id);
-      const target = there ?? win;
-      target?.webContents.send('hub:openFile', { id, path: path.resolve(base, file) });
-      if (target && target !== win) {
-        if (target.isMinimized()) target.restore();
-        target.show();
-        target.focus();
-      } else if (!tray || win?.isVisible()) focusWindow();
+      openInWindow(id, path.resolve(base, file));
     },
     // When iAgentHub itself asks the user (an email, a read-only chat, a protected file), the question stays on this
     // computer: a paired computer that may answer the agent's questions must never answer this one.
     guard: (p, hubId) => Promise.resolve(hubGuard(p, hubId)).then((g) => {
       if (g?.decision === 'ask' && hubId) {
+        waitingOnDesktop('An iAgentHub question');
         guardAsks.set(hubId, String(p.tool_use_id ?? '') || '?');
         devices?.chatsChanged();
       }
@@ -1300,8 +1437,8 @@ async function init() {
       });
     },
     onMonitoring: (c) => handleMonitoring(c),
-  });
-  if (!srv.ok) hookServerError = srv.error;
+  };
+  Object.assign(hooks, handlers);
 
   if (!prefs.data.hooksDisabled) {
     const st = getHooksState();
@@ -1379,8 +1516,22 @@ async function init() {
   // Old Codex conversations are packed; reading their start once now keeps Past conversations quick.
   setTimeout(warmCodexHistory, 20_000).unref();
 
-  buildMenu();
   registerIpc();
+  if (key) {
+    engine!.set('desktop:windows', (extraWindows) => prefs.set({ extraWindows }));
+    engine!.set('desktop:notice', () => prefs.set({ backgroundNoticeSeen: true }));
+    engine!.set('desktop:read', markRead);
+    runtime.listen(hooks, key, () => {
+      selectedId = null;
+      if (accessWaiting.size || guardAsks.size) waitingOnDesktop('An iAgentHub request');
+    });
+    hooks.ready = true;
+    if (prefs.data.restoreMode === 'auto' && manager.restoreList().length) manager.restoreAll(140, 38);
+    service.recordStart();
+    return;
+  }
+  hooks.ready = true;
+  buildMenu();
   applyBackground();
   createWindow();
   app.on('activate', focusWindow);
@@ -1430,7 +1581,7 @@ function createWindow() {
     },
   });
   // Electron reports login launches on macOS without a command-line switch.
-  const hidden = tray && prefs.data.openAtLogin && (process.argv.includes('--hidden') || (isMac && app.getLoginItemSettings().wasOpenedAtLogin));
+  const hidden = !client && tray && uiPrefs().openAtLogin && (process.argv.includes('--hidden') || (isMac && app.getLoginItemSettings().wasOpenedAtLogin));
   win.once('ready-to-show', () => {
     if (!quitting && (!hidden || showRequested)) win?.show();
   });
@@ -1497,9 +1648,12 @@ function createWindow() {
     if (tray) {
       e.preventDefault();
       win.hide();
-      if (!prefs.data.backgroundNoticeSeen && Notification.isSupported()) {
-        showNotice('iAgentHub is still running', `Right-click the ${isMac ? 'menu bar' : 'tray'} icon and choose Quit iAgentHub to stop it.`);
-        prefs.set({ backgroundNoticeSeen: true });
+      if (!uiPrefs().backgroundNoticeSeen && Notification.isSupported()) {
+        showNotice('iAgentHub is still running', client ? 'Quit from the tray to close the window. Your worker keeps running.' : `Right-click the ${isMac ? 'menu bar' : 'tray'} icon and choose Quit iAgentHub to stop it.`);
+        if (client) {
+          client.event('desktop:notice');
+          uiPrefs().backgroundNoticeSeen = true;
+        } else prefs.set({ backgroundNoticeSeen: true });
       }
       return;
     }
@@ -1508,12 +1662,12 @@ function createWindow() {
       return;
     }
     quitting = true;
-    manager.killAll();
+    manager?.killAll();
   });
   // Windows shuts down, restarts or signs out: note which instances are open now, before it ends their programs.
   win.on('session-end', () => {
     quitting = true;
-    manager.killAll();
+    manager?.killAll();
   });
   win.on('closed', () => {
     win = null;
@@ -1610,7 +1764,7 @@ async function handleAccess(c: AccessCall): Promise<{ status: number; text: stri
   if (c.route === '/access/ps') return access.run(s.id, displayName(s), 'ps', entry, { command: c.body, timeout, full: /^full$/i.test(h('x-account')) }, agent);
   if (c.route === '/access/api')
     return access.run(s.id, displayName(s), 'api', entry, { method: h('x-method') || c.query.get('method') || 'GET', path: h('x-path') || c.query.get('path') || '', body: c.body || undefined, timeout, full: /^full$/i.test(h('x-account')) }, agent);
-  if (c.route === '/access/maintenance') return askMaintenance(s, c.body);
+  if (c.route === '/access/maintenance') return askMaintenance(s, c.body, token);
   if (c.route === '/access/maintenance/done') {
     let keep: unknown = [];
     try {
@@ -1631,7 +1785,7 @@ async function handleAccess(c: AccessCall): Promise<{ status: number; text: stri
  * iAgentHub makes a one-off scheduled task for that time, and changes on those servers run without asking only for
  * that task and only in that time.
  */
-async function askMaintenance(s: HubSession, body: string): Promise<{ status: number; text: string }> {
+async function askMaintenance(s: HubSession, body: string, token: string): Promise<{ status: number; text: string }> {
   let raw: { servers?: unknown; date?: unknown; time?: unknown; minutes?: unknown; task?: unknown; snapshots?: unknown; keepSnapshots?: unknown; wave?: unknown };
   try {
     raw = JSON.parse(body || '{}');
@@ -1675,10 +1829,9 @@ async function askMaintenance(s: HubSession, body: string): Promise<{ status: nu
   const day = start.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
   let snapsOn = true;
   const run = async (): Promise<boolean> => {
-    if (!win || win.isDestroyed()) return false;
     focusWindow();
     selectChat(s.id);
-    const r = await dialog.showMessageBox(win, {
+    const r = await askHere({
       type: 'question',
       title: 'Approve a time for changes?',
       message: `"${displayName(s)}" asks for a time to change servers`,
@@ -1703,7 +1856,7 @@ async function askMaintenance(s: HubSession, body: string): Promise<{ status: nu
       defaultId: 1,
       cancelId: 1,
       noLink: true,
-    });
+    }, () => chatAlive(s.id) && manager.tokenMatches(s.id, token) && access.usable(agent) && start.getTime() > Date.now());
     snapsOn = !snaps.length || r.checkboxChecked !== false;
     return r.response === 0;
   };
@@ -1870,6 +2023,25 @@ async function handleMonitoring(c: AccessCall): Promise<{ status: number; text: 
 /** One chat asks to open another: the user decides. Several questions wait their turn. */
 let askChain: Promise<unknown> = Promise.resolve();
 
+function chatAlive(id: string) {
+  return manager.list().some((s) => s.id === id && s.alive);
+}
+
+function waitingOnDesktop(kind: string) {
+  if (!worker || runtime.attached()) return;
+  const text = kind + ' waits for approval on ' + os.hostname() + '. Open iAgentHub there to answer.';
+  console.info('[worker]', kind, 'waits for local approval');
+  void telegram.workflowMessage(text).catch(() => console.warn('[worker] Could not send the approval notice.'));
+}
+
+async function askHere(options: Electron.MessageBoxOptions, current: () => boolean, timeout?: number) {
+  if (worker) return askDesktop(options, current, () => runtime.attached() ? runtime.desktop : undefined,
+    () => waitingOnDesktop('A request'), timeout);
+  if (!win || win.isDestroyed() || !current()) return { response: 1, checkboxChecked: false };
+  const answer = await dialog.showMessageBox(win, options);
+  return current() ? answer : { response: 1, checkboxChecked: false };
+}
+
 /**
  * A scheduled task's time has come: a new chat with the task, or, for a task a chat planned to continue itself, that
  * chat goes on with the task as a message (started again when it was closed). Returns the chat or workflow run id.
@@ -1896,6 +2068,13 @@ function runSchedule(s: Schedule): string {
   return manager.create({ cwd, agent: s.agent, prompt: withoutContext(s, why), name: s.name, cols: 140, rows: 38 });
 }
 
+/** What a chat started with Settings → Project notes → Tidy up is asked. Nothing changes before the user's OK. */
+const TIDY_NOTES =
+  'Tidy up the project notes of this project (iAgentHub project notes, as described in your instructions). First read all of them: GET /notes?all=1 with the same headers. ' +
+  'Find notes that say the same thing, notes that are no longer true (check them against the code and the Git history), and notes that can become one shorter note. ' +
+  'Do not change anything yet. Show me a numbered list: what you would remove and why, what you would merge and the new text, and which notes you would pin because they are rules or decisions that always apply. ' +
+  'Then wait for my OK. After it, make exactly the changes I agreed to with /notes and /notes/delete, and tell me what you changed. Never remove a pinned note unless I say so for that note.';
+
 /** An agent reading or adding the notes of its project (/notes, /notes/delete). */
 async function handleNotes(c: AccessCall & { method: string }): Promise<{ status: number; text: string }> {
   const v = c.headers['x-iagenthub-notes'];
@@ -1903,15 +2082,21 @@ async function handleNotes(c: AccessCall & { method: string }): Promise<{ status
   const me = manager.list().find((x) => x.id === c.hubId && x.managed);
   if (!me || !notes || !manager.notesTokenMatches(c.hubId, token))
     return { status: 403, text: 'Only a chat started in iAgentHub can use project notes. Send the headers X-iAgentHub-Id and X-iAgentHub-Notes.' };
-  if (c.method === 'GET') return { status: 200, text: notes.answer(me.cwd) };
+  if (c.method === 'GET') return { status: 200, text: notes.answer(me.cwd, { query: c.query.get('q') ?? undefined, all: c.query.get('all') === '1' }) };
   if (c.route === '/notes/delete') {
     const h = c.headers['x-id'];
     const id = notes.resolve(me.cwd, String((Array.isArray(h) ? h[0] : h) ?? ''));
     if (!id || !notes.remove(id, me.cwd)) return { status: 404, text: 'This project has no note with that id. Read /notes for the ids.' };
     return { status: 200, text: 'Removed.' };
   }
-  const n = notes.add(me.cwd, c.body, { agent: asAgent(me.agent), chat: displayName(me), device: devices?.name ?? os.hostname() });
-  return { status: 200, text: `Added as [${n.id.slice(0, 8)}]. Every agent of this project sees it from now on, also on the user's other computers.` };
+  const pin = String(c.headers['x-pin'] ?? '').trim() === '1';
+  let n;
+  try {
+    n = notes.add(me.cwd, c.body, { agent: asAgent(me.agent), chat: displayName(me), device: devices?.name ?? os.hostname(), pinned: pin });
+  } catch (e) {
+    return { status: 409, text: (e as Error).message };
+  }
+  return { status: 200, text: `Added as [${n.id.slice(0, 8)}]${n.pinned ? ', pinned' : ''}. Every agent of this project sees it from now on, also on the user's other computers.` };
 }
 
 /** A chat planning a task at a set time (/schedules/new, /schedules/list, /schedules/delete). */
@@ -1939,10 +2124,9 @@ async function handleSchedules(c: AccessCall & { method: string }): Promise<{ st
     // Tests of the app from source answer the window by a setting; a packed app always asks.
     const test = app.isPackaged ? undefined : process.env.IAGENTHUB_TEST_PLAN_ANSWER;
     if (test) return test === 'yes';
-    if (!win || win.isDestroyed()) return false;
     focusWindow();
     selectChat(me.id);
-    const res = await dialog.showMessageBox(win, {
+    const res = await askHere({
       type: 'question',
       title: 'Plan a task?',
       message: `"${displayName(me)}" asks to plan a task: ${p.name}`,
@@ -1956,7 +2140,7 @@ async function handleSchedules(c: AccessCall & { method: string }): Promise<{ st
       defaultId: 1,
       cancelId: 1,
       noLink: true,
-    });
+    }, () => chatAlive(me.id) && manager.scheduleTokenMatches(me.id, token));
     return res.response === 0;
   };
   const approve = () => withApproval(me.id, 'A scheduled task needs approval.', ask);
@@ -1993,11 +2177,10 @@ async function handleSchedules(c: AccessCall & { method: string }): Promise<{ st
 }
 function askOpenChat(a: Ask, openerId: string): Promise<'yes' | 'always' | 'no'> {
   const run = async (): Promise<'yes' | 'always' | 'no'> => {
-    if (!win || win.isDestroyed()) return 'no';
     focusWindow();
     selectChat(openerId);
     const task = !a.device && a.task.length > 900 ? `${a.task.slice(0, 900)}…` : a.task;
-    const r = await dialog.showMessageBox(win, {
+    const r = await askHere({
       type: 'question',
       title: 'Open a new chat?',
       message: `"${a.opener}" wants to open a new chat${a.device ? ` on ${a.device}` : ''}`,
@@ -2007,7 +2190,7 @@ function askOpenChat(a: Ask, openerId: string): Promise<'yes' | 'always' | 'no'>
       cancelId: 1,
       noLink: true,
       ...(a.device ? {} : { checkboxLabel: 'Let this chat open more chats without asking for 30 minutes' }),
-    });
+    }, () => chatAlive(openerId));
     if (r.response !== 0) return 'no';
     return r.checkboxChecked ? 'always' : 'yes';
   };
@@ -2019,6 +2202,7 @@ function askOpenChat(a: Ask, openerId: string): Promise<'yes' | 'always' | 'no'>
 
 /** The chat is open in front of you: what it answered is seen. */
 function markRead(id: string | null | undefined) {
+  if (client) return client.event('desktop:read', id);
   if (!id) return;
   const s = manager.list().find((x) => x.id === id);
   if (s?.unread) manager.patch(id, { unread: undefined });
@@ -2028,6 +2212,21 @@ function workflowNotice(title: string, body: string, phone: boolean) {
   send('hub:workflowNotice', `${title} · ${body.slice(0, 240)}`);
   if (prefs.data.notifications !== false) showNotice(title, body.slice(0, 240));
   if (phone) void telegram.workflowMessage(`${title}\n${body}`);
+}
+
+function routerProject(cwd?: string): string | undefined {
+  if (!cwd || !path.isAbsolute(cwd) || isNetworkPath(cwd)) return undefined;
+  const folder = path.resolve(cwd);
+  const scratch = path.join(storage.dataDir, 'No project');
+  return path.relative(scratch, folder) ? folder : undefined;
+}
+
+async function previewRoute(prompt: string, cwd?: string, fresh = false) {
+  const available = await routerAvailability.read(fresh);
+  return routeAgent({
+    prompt, available, usage: usage.state(),
+    preferences: cleanRouterPrefs(prefs.data.routerPreferences), history: routerHistory.get(routerProject(cwd)),
+  });
 }
 
 function onStatus(s: HubSession, prev: string) {
@@ -2061,13 +2260,14 @@ function onStatus(s: HubSession, prev: string) {
   if (s.managed) telegram.notify(s, kind, title, kind === 'done' ? s.lastAssistant?.trim() || body : body, anyFocused());
   // Not when you see it: in front in the main window, or in the window it was moved to while that one is in front.
   const movedTo = extras.get(detachedMap()[s.id] ?? -1)?.win;
-  if (movedTo ? movedTo.isFocused() : win?.isFocused() && selectedId === s.id) return;
+  if (movedTo ? movedTo.isFocused() : (worker ? runtime.focused : win?.isFocused()) && selectedId === s.id) return;
   // Marked in the list until you open it, so an answer that came while you were in another chat is not missed.
   if (s.managed && !s.unread) manager.patch(s.id, { unread: true });
 
   if (!win?.isFocused()) win?.flashFrame(true);
   playAlert(kind);
-  if (prefs.data.notifications === false || !Notification.isSupported()) return;
+  if (worker && prefs.data.notifications !== false) showNotice(title, body.slice(0, 180));
+  if (worker || prefs.data.notifications === false || !Notification.isSupported()) return;
   const n = new Notification({ title, body: body.length > 180 ? body.slice(0, 179) + '…' : body });
   liveNotifications.add(n);
   n.on('click', () => {
@@ -2117,18 +2317,28 @@ function isKnownFolder(p: string): boolean {
 }
 
 function registerIpc() {
+  if (!worker) {
+    nativeIpc.handle('hub:workerState', () => service.state(!!client && !client.closed));
+    nativeIpc.handle('hub:workerChange', (event, install: boolean) => {
+      if (typeof install !== 'boolean' || !allWindows().some((w) => w.webContents === event.sender && event.senderFrame === w.webContents.mainFrame))
+        throw new Error('Use Settings in the local window.');
+      return runtime.change(install, !!uiPrefs().openAtLogin, !!uiPrefs().background, setLogin, client);
+    });
+  }
+  const ipcMain = routeIpc(nativeIpc, engine, client);
   ipcMain.handle('hub:info', () => ({
     platform: process.platform,
     home: os.homedir(),
     version: app.getVersion(),
-    lastCwd: prefs.data.lastCwd,
-    projectsRoot: fullPrefs().projectsRoot,
+    lastCwd: uiPrefs().lastCwd,
+    projectsRoot: (windowPrefs ?? fullPrefs()).projectsRoot,
     gpu: gpuHardware(),
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'sounds', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'limitHandover', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'sounds', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'limitHandover', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background', 'autoStart', 'routerPreferences'];
     const clean = cleanPrefs(patch ?? {}, allowed);
+    if (worker) delete clean.openAtLogin;
     prefs.set(clean);
     if ('background' in clean) applyBackground();
     if ('openAtLogin' in clean || 'background' in clean) applyOpenAtLogin();
@@ -2201,7 +2411,7 @@ function registerIpc() {
       return null;
     }
   });
-  const log = (l: string) => win?.webContents.send('hub:setupLog', l);
+  const log = (l: string) => worker ? sendFront('hub:setupLog', l) : win?.webContents.send('hub:setupLog', l);
   ipcMain.handle('hub:tools', () => tools());
   ipcMain.handle('hub:installTool', async (_e, k: string) => {
     const r = await installTool(String(k), log);
@@ -2234,7 +2444,7 @@ function registerIpc() {
       return r.response < plans.length ? r.response + 1 : null;
     };
     const st = await geminiLogin(log, choosePlan);
-    keepGeminiHooks();
+    if (!client) keepGeminiHooks();
     return st;
   });
   const browserNow = () => browserState(!!prefs.data.claudeChrome);
@@ -2280,12 +2490,13 @@ function registerIpc() {
     return st;
   });
   ipcMain.handle('hub:updates', (_e, check?: boolean) => (check ? updates.check() : updates.state()));
-  ipcMain.handle('hub:updateInstall', () =>
-    updates.install(() => {
+  ipcMain.handle('hub:updateInstall', () => {
+    if (worker) throw new Error('Remove the worker in General before installing an update.');
+    return updates.install(() => {
       quitting = true;
       manager.killAll();
-    }),
-  );
+    });
+  });
   ipcMain.handle('hub:projectNotes', () => notes.groups());
   ipcMain.handle('hub:addProjectNote', (_e, project: string, name: string, text: string) => {
     notes.addTo(String(project ?? ''), String(name ?? ''), String(text ?? ''), { device: devices?.name ?? os.hostname() });
@@ -2302,6 +2513,18 @@ function registerIpc() {
   ipcMain.handle('hub:removeProjectNote', (_e, id: string) => {
     notes.remove(String(id ?? ''));
     return notes.groups();
+  });
+  ipcMain.handle('hub:pinProjectNote', (_e, id: string, pinned: boolean) => {
+    notes.setPinned(String(id ?? ''), pinned === true);
+    return notes.groups();
+  });
+  ipcMain.handle('hub:tidyProjectNotes', (_e, project: string, agent: AgentKind) => {
+    const key = String(project ?? '');
+    const group = notes.groups().find((g) => g.project === key);
+    if (!group) throw new Error('This project has no notes.');
+    const cwd = key === '~' ? os.homedir() : key;
+    if (!fs.existsSync(cwd)) throw new Error(`The folder ${cwd} is not on this computer any more.`);
+    return manager.create({ cwd, agent: asAgent(agent), name: `Tidy up notes: ${group.name}`, prompt: TIDY_NOTES, cols: 140, rows: 38 });
   });
   ipcMain.handle('hub:workflows', () => workflows.state());
   ipcMain.handle('hub:saveWorkflow', (_e, w: Workflow) => {
@@ -2600,15 +2823,20 @@ function registerIpc() {
   ipcMain.handle('hub:devicesCloneFolder', (_e, peerId: string, remote: string) => devices.cloneHere(String(peerId), String(remote), (l) => send('hub:setupLog', l)));
   ipcMain.handle('hub:takeOver', (_e, agent: AgentKind, id: string) => devices.takeOver(asAgent(agent), String(id ?? '')));
   ipcMain.handle('hub:openOn', (_e, id: string) => devices.openOn(String(id ?? '')) ?? null);
-  ipcMain.handle('hub:create', (_e, o: CreateOptions) => {
+  ipcMain.handle('hub:routePreview', (_e, prompt: string, cwd?: string) =>
+    previewRoute(String(prompt ?? '').slice(0, 20_000), typeof cwd === 'string' ? cwd : undefined));
+  ipcMain.handle('hub:create', async (_e, o: NewChatOptions) => {
     // Team instances start only from a team's plan.
     const role = o.roleId ? roles.get(String(o.roleId)) : undefined;
     if (o.roleId && !role) throw new Error('That role is not saved any more. Choose another one.');
+    const choice = chatAgent(o.agent, role?.agent);
+    const route = choice === 'auto' ? await previewRoute(o.prompt?.slice(0, 20_000) ?? '', o.cwd, true) : undefined;
+    const agent = route ? confirmRoute(route, o.expectedAgent) : asAgent(choice);
     const id = manager.create({
-      ...o, team: undefined, roleId: undefined,
+      ...o, team: undefined, roleId: undefined, agent, autoReason: route?.reason,
       role: role ? { name: role.name, text: role.instructions, readOnly: role.readOnly } : undefined,
       // The role's model only fits the role's agent.
-      model: o.model || (role && asAgent(o.agent) === role.agent ? role.model : '') || undefined,
+      model: (route ? '' : o.model) || (role && agent === role.agent ? role.model : '') || undefined,
     });
     prefs.set({ lastCwd: path.resolve(o.cwd) });
     return id;
@@ -2732,7 +2960,11 @@ function registerIpc() {
 
   ipcMain.on('hub:selected', (e, id: string | null) => {
     selectedId = id;
-    markRead(id);
+    if (!client) markRead(id);
+    if (worker) {
+      if (id) chats?.catchUp(String(id));
+      return;
+    }
     // A whole-app window remembers the chat it shows, to show it again at the next start.
     const w = BrowserWindow.fromWebContents(e.sender);
     const x = w ? extras.get(w.id) : undefined;
@@ -2770,7 +3002,7 @@ function registerIpc() {
     // A folder the user chose may be on another computer; any other such path is not opened.
     if (isNetworkPath(p) && !isKnownFolder(p))
       throw new Error('Files on other computers (\\\\server\\share) open only outside iAgentHub.');
-    const err = await shell.openPath(p);
+    const err = worker ? await runtime.desktop?.call<string>('open', p) : await shell.openPath(p);
     if (err) throw new Error(err);
   });
   ipcMain.on('hub:logReport', (_e, kind: string, text: string) => windowReport(String(kind), String(text)));

@@ -39,6 +39,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 interface Entry {
   meta: HubSession;
+  firstResultPending?: boolean;
   proc?: pty.IPty;
   /** When its program ended by itself, and whether the user ended it; for reopening after Windows stops the app. */
   endedAt?: number;
@@ -697,8 +698,15 @@ export class SessionManager extends EventEmitter {
     if (prev !== status) e.meta.statusSince = Date.now();
     Object.assign(e.meta, extra, { status, updatedAt: Date.now() });
     if (status === 'working') e.meta.limit = undefined;
+    if (status === 'error') this.chatResult(e, 'stopped');
     if (prev !== status) this.emit('status', { ...e.meta }, prev);
     this.changed();
+  }
+
+  private chatResult(e: Entry, result: 'done' | 'stopped') {
+    if (!e.firstResultPending || e.userEnded || this.closing) return;
+    e.firstResultPending = false;
+    this.emit('chatResult', { ...e.meta }, result);
   }
 
   // ---------- launching ----------
@@ -732,6 +740,7 @@ export class SessionManager extends EventEmitter {
       openedBy: o.openedBy,
       reviewerOf: o.reviewerOf,
       role: o.role,
+      autoReason: o.autoReason,
     };
     const args = ['--session-id', id];
     if (o.worktree) {
@@ -743,6 +752,7 @@ export class SessionManager extends EventEmitter {
     }
     if (meta.model) args.push('--model', meta.model);
     const e = this.newEntry(meta);
+    e.firstResultPending = true;
     this.entries.set(id, e);
     this.spawn(e, args, prompt, o.cols, o.rows);
     return id;
@@ -772,6 +782,7 @@ export class SessionManager extends EventEmitter {
       openedBy: o.openedBy,
       reviewerOf: o.reviewerOf,
       role: o.role,
+      autoReason: o.autoReason,
     };
     if (o.worktree) {
       // Neither has a worktree option of its own, so the app makes one the same way Claude Code does.
@@ -780,6 +791,7 @@ export class SessionManager extends EventEmitter {
       meta.worktreePath = w.dir;
     }
     const e = this.newEntry(meta);
+    e.firstResultPending = true;
     this.entries.set(id, e);
     if (agent === 'gemini') {
       // A Cross-check chat only reads: iAgentHub's hooks keep Gemini to that.
@@ -1003,8 +1015,9 @@ export class SessionManager extends EventEmitter {
     this.setStatus(e, 'starting', { activity: undefined, waitingReason: undefined });
 
     proc.onData((d) => this.pushData(e, d));
-    proc.onExit(() => {
+    proc.onExit(({ exitCode }) => {
       if (e.proc !== proc) return;
+      if (exitCode) this.chatResult(e, 'stopped');
       this.flush(e);
       e.proc = undefined;
       e.endedAt = Date.now();
@@ -1219,6 +1232,7 @@ export class SessionManager extends EventEmitter {
       case 'aborted':
         e.codexAsk = false;
         e.codexMute = Date.now() + 3000;
+        if (ev.kind === 'done') this.chatResult(e, 'done');
         this.setStatus(e, 'idle', { activity: undefined, waitingReason: undefined, lastAssistant: ev.text || m.lastAssistant });
         break;
       case 'approval':
@@ -2170,6 +2184,7 @@ export class SessionManager extends EventEmitter {
         // Its turn is over, so the helpers it waited for are too (ones in the background go on).
         for (const x of e.meta.subagents ?? []) if (x.status === 'running' && !x.background) this.finishSubagent(x, 'done');
         const last = typeof p.last_assistant_message === 'string' && p.last_assistant_message.trim() ? p.last_assistant_message.trim() : e.meta.lastAssistant;
+        this.chatResult(e, 'done');
         this.setStatus(e, 'idle', { activity: undefined, waitingReason: undefined, lastAssistant: last });
         void this.refresh(e, true);
         break;

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { AGENT_KINDS, AGENT_LABEL } from '../shared/agents';
-import type { DevicePeer, AgentKind, SavedWorkflow, TeamModel, Workflow, WorkflowAction, WorkflowRun, WorkflowState, WorkflowStep, WorkflowStepRun } from '../shared/types';
+import { agentChoiceLabel, AGENT_KINDS, AGENT_LABEL } from '../shared/agents';
+import type { DevicePeer, AgentChoice, AgentKind, SavedWorkflow, TeamModel, Workflow, WorkflowAction, WorkflowRun, WorkflowState, WorkflowStep, WorkflowStepRun } from '../shared/types';
 import { WORKFLOW_EXAMPLES as EXAMPLES } from '../shared/workflowExamples';
 import { groupStart, groupEnd, groupProblem, previewStep, reorderSteps, together } from '../shared/workflowSteps';
 import { errorText, hub } from './api';
@@ -27,7 +27,7 @@ const STEP_LABEL: Record<WorkflowStepRun['status'], string> = {
 };
 
 /** The agent a step runs on: its own, or the one of the step whose chat it continues. */
-function agentOf(steps: WorkflowStep[], i: number, seen = 0): AgentKind | undefined {
+function agentOf(steps: WorkflowStep[], i: number, seen = 0): AgentChoice | undefined {
   const s = steps[i];
   if (s?.kind !== 'agent') return undefined;
   if (s.sameAs === undefined || seen > 20) return s.agent;
@@ -48,7 +48,7 @@ function Preview({ value, cwd = value.cwd }: { value: Workflow; cwd?: string }) 
         const agent = agentOf(value.steps, i);
         return (
           <div className="wf-preview-step" key={i}>
-            <strong>{i + 1}. {agent ? AGENT_LABEL[agent] : labels[s.kind]}</strong>
+            <strong>{i + 1}. {agent ? agentChoiceLabel(agent) : labels[s.kind]}</strong>
             {s.kind === 'agent' && <>
               <span> · {computer(peers, s.peerId)} · {s.sameAs ? 'Chat from step ' + s.sameAs : s.model || 'Default model'}</span>
               {s.ask && <span> · Asks first</span>}
@@ -80,7 +80,7 @@ function StepChain({ steps, runs }: { steps: WorkflowStep[]; runs?: WorkflowStep
         return (
           <li key={i} className={`wf-chip ${together(s) ? 'wf-linked' : ''} k-${s.kind} ${agent ? 'ag-' + agent : ''} ${status ? 'st-' + status : ''}`} title={title}>
             <b>{i + 1}</b>
-            {agent ? AGENT_LABEL[agent] : labels[s.kind]}
+            {agent ? agentChoiceLabel(agent) : labels[s.kind]}
             {s.kind === 'agent' && s.peerId && <span className="wf-chip-note">{computer(peers, s.peerId)}</span>}
             {together(s) && <span className="wf-chip-note">together</span>}
             {s.kind === 'agent' && s.sameAs !== undefined && <span className="wf-chip-note">same chat</span>}
@@ -102,7 +102,7 @@ function StepFields({ step, steps, index, models, change }: {
   const input = useRef<HTMLTextAreaElement>(null);
   const first = groupStart(steps, index);
   const agents = steps.slice(0, index).flatMap((s, i) => s.kind === 'agent' ? [i + 1] : []);
-  const agentOptions = agents.map((n) => <option key={n} value={n}>Step {n} · {AGENT_LABEL[agentOf(steps, n - 1) ?? 'claude']}</option>);
+  const agentOptions = agents.map((n) => <option key={n} value={n}>Step {n} · {agentChoiceLabel(agentOf(steps, n - 1) ?? 'claude')}</option>);
   if (step.kind === 'check') {
     const branch = (label: string, key: 'yes' | 'no') => (
       <label className="field">
@@ -177,7 +177,7 @@ function StepFields({ step, steps, index, models, change }: {
             <select value={step.peerId ?? ''} onChange={(e) => change({ ...step, peerId: e.target.value || undefined, sameAs: undefined })}>
               <option value="">This computer</option>
               {step.peerId && !peers.some((p) => p.id === step.peerId) && <option disabled value={step.peerId}>Unavailable computer</option>}
-              {peers.map((p) => <option key={p.id} value={p.id}>{p.name}{p.online ? '' : ' · offline'}</option>)}
+              {peers.map((p) => <option key={p.id} value={p.id} disabled={step.agent === 'auto'}>{p.name}{p.online ? '' : ' · offline'}</option>)}
             </select>
           </label>
           <label className="field">
@@ -188,7 +188,7 @@ function StepFields({ step, steps, index, models, change }: {
               {agents.map((n) => {
                 const prev = steps[n - 1];
                 return <option value={n} key={n} disabled={n > first || prev.kind !== 'agent' || prev.peerId !== step.peerId}>
-                  Same chat as step {n} ({AGENT_LABEL[agentOf(steps, n - 1) ?? 'claude']})
+                  Same chat as step {n} ({agentChoiceLabel(agentOf(steps, n - 1) ?? 'claude')})
                 </option>;
               })}
             </select>
@@ -197,13 +197,14 @@ function StepFields({ step, steps, index, models, change }: {
             <>
               <label className="field">
                 <span>Agent</span>
-                <select value={step.agent} onChange={(e) => change({ ...step, agent: e.target.value as AgentKind, model: '' })}>
+                <select value={step.agent} onChange={(e) => change({ ...step, agent: e.target.value as AgentChoice, model: '' })}>
+                  {!step.peerId && <option value="auto">Auto</option>}
                   {AGENT_KINDS.map((a) => <option key={a} value={a}>{AGENT_LABEL[a]}</option>)}
                 </select>
               </label>
               <label className="field">
                 <span>Model</span>
-                <select value={step.model} onChange={(e) => change({ ...step, model: e.target.value })}>
+                <select value={step.model} disabled={step.agent === 'auto'} onChange={(e) => change({ ...step, model: e.target.value })}>
                   <option value="">Default model</option>
                   {step.model && !models.some((m) => m.agent === step.agent && m.model === step.model) && <option value={step.model}>{step.model}</option>}
                   {models.filter((m) => m.agent === step.agent && m.model).map((m) => <option key={m.model} value={m.model}>{m.label}</option>)}
@@ -244,6 +245,101 @@ function StepFields({ step, steps, index, models, change }: {
   );
 }
 
+/** One step on the canvas: what it is and the start of what it does. */
+function Node({ steps, i, selected, select, status }: {
+  steps: WorkflowStep[];
+  i: number;
+  selected?: boolean;
+  select?: () => void;
+  status?: WorkflowStepRun['status'];
+}) {
+  const peers = useContext(Peers);
+  const s = steps[i];
+  const ag = agentOf(steps, i);
+  const title = s.kind === 'agent' && ag ? agentChoiceLabel(ag) : labels[s.kind];
+  const meta = s.kind === 'agent'
+    ? [s.sameAs !== undefined ? `chat of step ${s.sameAs}` : s.model || 'default model', s.peerId ? computer(peers, s.peerId) : '', s.ask ? 'asks first' : ''].filter(Boolean).join(' · ')
+    : s.kind === 'check' ? `answer of step ${s.source || '…'}` : 'in iAgentHub and Telegram';
+  const body = s.kind === 'check'
+    ? `${s.negate ? 'Does not contain' : 'Contains'} "${s.text.trim() || '…'}"`
+    : s.message.trim() || (s.kind === 'agent' ? 'No task yet' : 'No message yet');
+  return (
+    <button
+      type="button"
+      className={`wf-node k-${s.kind} ${ag ? 'ag-' + ag : ''} ${selected ? 'on' : ''} ${status ? 'st-' + status : ''}`}
+      onClick={select}
+      aria-pressed={select ? !!selected : undefined}
+      aria-label={`Step ${i + 1}: ${title}`}
+    >
+      <span className="wf-node-head">
+        <span className="wf-node-icon" aria-hidden>{s.kind === 'check' ? '◇' : s.kind === 'notify' ? '✉' : (ag ?? 'a')[0].toUpperCase()}</span>
+        <span className="wf-node-title">{title}</span>
+        <span className="wf-node-n">{i + 1}</span>
+      </span>
+      <span className="wf-node-meta">{meta}</span>
+      <span className={`wf-node-body ${s.kind !== 'check' && !s.message.trim() ? 'wf-empty' : ''}`}>{body}</span>
+      {s.kind === 'check' && (
+        <span className="wf-node-branches">
+          <span className="yes">Yes: {target(s.yes)}</span>
+          <span className="no">No: {target(s.no)}</span>
+        </span>
+      )}
+      {status && <span className={`wf-node-status wf-${status}`}>{STEP_LABEL[status]}</span>}
+    </button>
+  );
+}
+
+/** Steps as a flow: one under the other, the ones that start together side by side, a "+" on each link to add a step there. */
+function Canvas({ steps, selected, select, insert, runs }: {
+  steps: WorkflowStep[];
+  selected?: number;
+  select?: (i: number) => void;
+  insert?: (at: number, kind: WorkflowStep['kind']) => void;
+  runs?: WorkflowStepRun[];
+}) {
+  const [menu, setMenu] = useState<number | null>(null);
+  const source = (at: number) => steps.slice(0, at).some((s) => s.kind === 'agent');
+  const full = steps.length >= 20;
+  const link = (at: number, last = false) => (
+    <div className={`wf-link ${last ? 'last' : ''}`}>
+      {insert && !full && (
+        <span className="wf-link-add">
+          <button type="button" className="wf-plus" aria-label={`Add a step here, as step ${at + 1}`} aria-expanded={menu === at} title="Add a step here" onClick={() => setMenu(menu === at ? null : at)}>+</button>
+          {menu === at && (
+            <span className="wf-plus-menu" role="menu">
+              <button role="menuitem" type="button" onClick={() => { setMenu(null); insert(at, 'agent'); }}><b>Agent</b><span>An agent does a task</span></button>
+              <button role="menuitem" type="button" disabled={!source(at)} title={source(at) ? undefined : 'Add an agent step before it first'} onClick={() => { setMenu(null); insert(at, 'check'); }}><b>Check</b><span>Decide by an answer</span></button>
+              <button role="menuitem" type="button" onClick={() => { setMenu(null); insert(at, 'notify'); }}><b>Notify</b><span>Tell me</span></button>
+            </span>
+          )}
+        </span>
+      )}
+    </div>
+  );
+  const rows: number[][] = [];
+  for (let i = 0; i < steps.length; i++) {
+    if (together(steps[i]) && rows.length) rows[rows.length - 1].push(i);
+    else rows.push([i]);
+  }
+  return (
+    <div className="wf-canvas">
+      <div className="wf-terminal start">Start <span>by hand, or at a set time</span></div>
+      {link(0)}
+      {rows.map((row) => {
+        const end = row[row.length - 1];
+        const nodes = row.map((i) => <Node key={i} steps={steps} i={i} selected={selected === i} select={select && (() => select(i))} status={runs?.[i]?.status} />);
+        return (
+          <div className="wf-row" key={row[0]}>
+            {row.length > 1 ? <div className="wf-group"><span className="wf-group-label">Together · the next step waits for all</span><div className="wf-group-nodes">{nodes}</div></div> : nodes}
+            {link(end + 1, end === steps.length - 1)}
+          </div>
+        );
+      })}
+      <div className="wf-terminal end">Done</div>
+    </div>
+  );
+}
+
 function Editor({ value, change, save, cancel, agent, busy, error }: {
   value: Workflow;
   change: (w: Workflow) => void;
@@ -256,15 +352,28 @@ function Editor({ value, change, save, cancel, agent, busy, error }: {
   const [models, setModels] = useState<TeamModel[]>([]);
   useEffect(() => { void hub.teamModels().then(setModels).catch(() => {}); }, []);
   const { steps } = value;
+  const [selected, setSelected] = useState(0);
   const set = (next: WorkflowStep[]) => change({ ...value, steps: next });
-  const source = steps.reduce((n, s, i) => s.kind === 'agent' ? i + 1 : n, 0);
-  const add = (step: WorkflowStep) => {
-    set([...steps, step]);
-    requestAnimationFrame(() => document.getElementById('wf-end')?.scrollIntoView({ block: 'nearest' }));
+  const fresh = (kind: WorkflowStep['kind'], at: number): WorkflowStep => {
+    if (kind === 'agent') return agentStep(agent);
+    if (kind === 'notify') return { kind: 'notify', message: '' };
+    const source = steps.slice(0, at).reduce((n, s, i) => s.kind === 'agent' ? i + 1 : n, 0);
+    return { kind: 'check', source, text: '', negate: false, yes: 'next', no: 'stop', maxJumps: 3 };
   };
-  const full = steps.length >= 20;
+  /** A new step at a place: added at the end, then moved there, so every step number in the others follows. */
+  const insert = (at: number, kind: WorkflowStep['kind'], parallel = false) => {
+    if (steps.length >= 20) return;
+    const all = [...steps, fresh(kind, at)];
+    const next = at >= steps.length ? all : reorderSteps(all, all.length - 1, at);
+    if (parallel) next[at] = { ...next[at], together: true } as WorkflowStep;
+    set(next);
+    setSelected(at);
+  };
   const [preview, setPreview] = useState(false);
   const problem = groupProblem(steps);
+  const i = Math.min(selected, steps.length - 1);
+  const step = steps[i];
+  const ag = step ? agentOf(steps, i) : undefined;
   return (
     <div className="wf-editor">
       <div className="wf-fields wf-head">
@@ -284,42 +393,38 @@ function Editor({ value, change, save, cancel, agent, busy, error }: {
           </div>
         </div>
       </div>
-      {steps.length > 1 && <StepChain steps={steps} />}
-      <div className="wf-flow">
-        {steps.map((step, i) => {
-          const ag = agentOf(steps, i);
-          return (
-            <section className={`wf-card wf-step-card k-${step.kind} ${ag ? 'ag-' + ag : ''}`} key={i}>
-              <div className="wf-line">
-                <strong className="wf-number">{i + 1}</strong>
+      <div className="wf-studio">
+        <Canvas steps={steps} selected={i} select={setSelected} insert={insert} />
+        <aside className="wf-inspector" aria-label="Selected step">
+          {step ? (
+            <>
+              <div className="wf-line wf-inspector-head">
+                <span className={`wf-node-icon k-${step.kind} ${ag ? 'ag-' + ag : ''}`} aria-hidden>{step.kind === 'check' ? '◇' : step.kind === 'notify' ? '✉' : (ag ?? 'a')[0].toUpperCase()}</span>
                 <div className="wf-grow">
-                  <strong>{step.kind === 'agent' && ag ? AGENT_LABEL[ag] : labels[step.kind]}</strong>
-                  {step.kind === 'agent' && <span className="muted"> · {step.sameAs !== undefined ? `goes on in the chat of step ${step.sameAs}` : 'new chat'}</span>}
+                  <strong>Step {i + 1} · {step.kind === 'agent' && ag ? agentChoiceLabel(ag) : labels[step.kind]}</strong>
                   <div className="wf-hint">{HINT[step.kind]}</div>
                 </div>
-                <button className="btn small ghost" disabled={!i} aria-label={`Move step ${i + 1} up`} title="Move up" onClick={() => set(reorderSteps(steps, i, i - 1))}>↑</button>
-                <button className="btn small ghost" disabled={i === steps.length - 1} aria-label={`Move step ${i + 1} down`} title="Move down" onClick={() => set(reorderSteps(steps, i, i + 1))}>↓</button>
-                <button className="btn small ghost" onClick={() => set(reorderSteps(steps, i))}>Remove</button>
               </div>
               <StepFields index={i} steps={steps} step={step} models={models} change={(s) => set(steps.map((old, j) => i === j ? s : old))} />
-            </section>
-          );
-        })}
+              <div className="wf-line wf-inspector-actions">
+                <button className="btn small ghost" disabled={!i} aria-label={`Move step ${i + 1} up`} onClick={() => { set(reorderSteps(steps, i, i - 1)); setSelected(i - 1); }}>↑ Up</button>
+                <button className="btn small ghost" disabled={i === steps.length - 1} aria-label={`Move step ${i + 1} down`} onClick={() => { set(reorderSteps(steps, i, i + 1)); setSelected(i + 1); }}>↓ Down</button>
+                {step.kind === 'agent' && (
+                  <button className="btn small ghost" disabled={steps.length >= 20} title="Adds an agent step that starts at the same time as this one" onClick={() => insert(groupEnd(steps, i) + 1, 'agent', true)}>+ Run one alongside</button>
+                )}
+                <span className="wf-grow" />
+                <ConfirmButton label="Remove step" confirmLabel="Remove this step?" onConfirm={() => { set(reorderSteps(steps, i)); setSelected(Math.max(0, i - 1)); }} />
+              </div>
+            </>
+          ) : (
+            <div className="wf-inspector-empty">
+              <strong>No steps yet</strong>
+              <span className="muted">Press + on the canvas to add the first step.</span>
+            </div>
+          )}
+        </aside>
       </div>
-      <div className="wf-add" id="wf-end">
-        <div className="wf-add-title">Add a step <span className="muted">{steps.length} / 20</span></div>
-        <div className="wf-add-grid">
-          <button className="wf-add-btn" disabled={full} onClick={() => add(agentStep(agent))}>
-            <strong>+ Agent</strong><span>An agent does a task</span>
-          </button>
-          <button className="wf-add-btn" disabled={!source || full} title={source ? undefined : 'Add an agent step first'} onClick={() => add({ kind: 'check', source, text: '', negate: false, yes: 'next', no: 'stop', maxJumps: 3 })}>
-            <strong>+ Check</strong><span>Decide by an answer</span>
-          </button>
-          <button className="wf-add-btn" disabled={full} onClick={() => add({ kind: 'notify', message: '' })}>
-            <strong>+ Notify</strong><span>Tell me</span>
-          </button>
-        </div>
-      </div>
+      <span className="muted wf-count">{steps.length} of 20 steps · press + between two steps to add one there, and a step to set it up</span>
       {preview && <Preview value={value} />}
       <div className="wf-save">
         {problem && <div role="alert" className="form-error">{problem}</div>}
@@ -368,12 +473,12 @@ function RunPanel({ run, steps, action, open, busy }: {
       {run.reason && <p className="wf-reason">{run.reason}</p>}
       <ol className="wf-steps">
         {run.steps.map((s, i) => {
-          const ag = agentOf(steps, i);
+          const ag = s.routedAgent ?? agentOf(steps, i);
           return (
             <li key={i} className={`wf-step st-${s.status} ${i + 1 >= run.current && i < last && active(run) ? 'current' : ''}`}>
               <div className="wf-line">
                 <span className="wf-step-n">{i + 1}</span>
-                <span className="wf-grow">
+                <span className="wf-grow" title={s.autoReason}>
                   {s.label}{s.peerName && ' · ' + s.peerName}
                   {(s.together || run.steps[i + 1]?.together) && <span className="wf-parallel"> · Parallel</span>}
                   {ag && steps[i]?.kind === 'agent' && <span className={`ag-dot ag-${ag}`} />}
@@ -471,7 +576,7 @@ function WorkflowList({ agent, onClose, onRemote }: PanelProps) {
     return (
       <div className="workflows">
         {w.from && <div className="wf-reason">From {w.from}, not run here yet. Check the steps and computers before running.</div>}
-        <StepChain steps={w.steps} />
+        <Canvas steps={w.steps} />
         <Preview value={w} cwd={folder} />
         {error && <div role="alert" className="form-error">{error}</div>}
         <div className="form-actions">
