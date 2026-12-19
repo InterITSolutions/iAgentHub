@@ -136,8 +136,23 @@ function approvalReason(id: string) {
   return accessWaiting.has(id) ? 'Server access needs approval.' : dialogWaiting.get(id);
 }
 
-/** Chats where iAgentHub's own hook asked the user; cleared when the chat leaves its question. */
-const guardAsks = new Set<string>();
+/**
+ * Chats where iAgentHub's own hook asked the user, with the id of that tool call ('?' when the agent gives none).
+ * Cleared only when that call ran or failed, the turn ended, a new prompt came, or the chat ended; never by a mere
+ * status change, which the same hook event causes before the question is on screen.
+ */
+const guardAsks = new Map<string, string>();
+
+function guardAskSeen(p: HookPayload, hubId: string) {
+  const pending = hubId ? guardAsks.get(hubId) : undefined;
+  if (pending === undefined) return;
+  const ev = String(p.hook_event_name ?? '');
+  const sameCall = !p.agent_id && (pending === '?' || String(p.tool_use_id ?? '') === pending);
+  if (((ev === 'PostToolUse' || ev === 'PostToolUseFailure') && sameCall) || ['Stop', 'StopFailure', 'SessionEnd', 'UserPromptSubmit'].includes(ev)) {
+    guardAsks.delete(hubId);
+    devices?.chatsChanged();
+  }
+}
 
 function remoteApproval(id: string) {
   return approvalReason(id) || (guardAsks.has(id) ? 'iAgentHub asks you to confirm this' : undefined) || (crossChecks?.list().some((c) => (c.author === id || c.reviewer === id) &&
@@ -1226,6 +1241,7 @@ async function init() {
   const srv = await startHookServer({
     onEvent: (p, hubId) => {
       if (debug) console.log('[hook]', p.hook_event_name, hubId || '-', p.session_id, p.tool_name ?? '', p.notification_type ?? '');
+      guardAskSeen(p, hubId);
       manager.handleHook(p, hubId);
     },
     onOpen: (file, hubId) => {
@@ -1247,7 +1263,7 @@ async function init() {
     // computer: a paired computer that may answer the agent's questions must never answer this one.
     guard: (p, hubId) => Promise.resolve(hubGuard(p, hubId)).then((g) => {
       if (g?.decision === 'ask' && hubId) {
-        guardAsks.add(hubId);
+        guardAsks.set(hubId, String(p.tool_use_id ?? '') || '?');
         devices?.chatsChanged();
       }
       return g;
@@ -2015,7 +2031,7 @@ function workflowNotice(title: string, body: string, phone: boolean) {
 }
 
 function onStatus(s: HubSession, prev: string) {
-  if (s.status !== 'waiting') guardAsks.delete(s.id);
+  if (s.status === 'ended' || !s.alive) guardAsks.delete(s.id);
   devices?.chatStatus(s.id, s.status === 'idle' && prev === 'working');
   runner?.onStatus(s, prev);
   teams?.onStatus(s, prev);

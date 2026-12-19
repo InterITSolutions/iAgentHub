@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.6.54 (19 Dec 2026)
+## 1.6.55 (19 Dec 2026)
 
 - A paired computer that may answer the agent's questions never answers a question iAgentHub itself asks (an email with your signature, a command in a chat whose role only reads, a protected file): those stay on the computer where the chat runs
 - A chat whose role only reads can not open other chats or plan scheduled tasks, and is not handed over to another agent at a usage limit; agents can not change the saved roles

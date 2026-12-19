@@ -1,7 +1,7 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
-    version: '1.6.54',
+    version: '1.6.55',
     date: '19 Dec 2026',
     items: [
       "A paired computer that may answer the agent's questions never answers a question iAgentHub itself asks (an email with your signature, a command in a chat whose role only reads, a protected file): those stay on the computer where the chat runs",
