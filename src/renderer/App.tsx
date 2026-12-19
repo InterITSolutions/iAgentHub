@@ -709,15 +709,19 @@ function EmptyState({ onNew, onHistory }: { onNew: () => void; onHistory: () => 
 }
 
 /**
- * A conversation open on another computer (Settings → Devices) is taken over first, if the user agrees:
- * it closes there, its last state comes here, and then it continues here.
+ * Before a conversation continues here (Settings → Devices): if it is open on another computer it is taken over,
+ * if the user agrees, and closes there. Its latest state always comes here first, with the project's files when
+ * they are synced. If that does not work, the user decides whether to continue with the version here.
  */
 async function takeOverIfOpen(agent: AgentKind, id: string, where?: string): Promise<boolean> {
   if (!id) return true;
   const w = where ?? (await hub.openOn(id));
-  if (!w) return true;
-  if (!window.confirm(`This conversation is open on ${w}.\n\nTake it over? It closes there and continues here.`)) return false;
-  await hub.takeOver(agent, id);
+  if (w && !window.confirm(`This conversation is open on ${w}.\n\nTake it over? It closes there and continues here.`)) return false;
+  try {
+    await hub.takeOver(agent, id);
+  } catch (e) {
+    return window.confirm(`${errorText(e)}\n\nContinue here anyway?`);
+  }
   return true;
 }
 

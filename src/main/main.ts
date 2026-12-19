@@ -2150,11 +2150,15 @@ function registerIpc() {
     devices.mapFolder(String(peerId), String(remote), local ? path.resolve(String(local)) : null);
     return devices.getState();
   });
-  ipcMain.handle('hub:devicesCreateFolder', (_e, peerId: string, remote: string) => {
+  ipcMain.handle('hub:devicesCreateFolder', (_e, peerId: string, remote: string, files?: boolean) => {
+    if (files === true) return devices.createWithFiles(String(peerId), String(remote));
     devices.createHere(String(peerId), String(remote));
     return devices.getState();
   });
-  ipcMain.handle('hub:devicesCreateAll', () => devices.createAllHere());
+  ipcMain.handle('hub:devicesCreateAll', (_e, files?: boolean) => devices.createAllHere(undefined, files === true));
+  ipcMain.handle('hub:devicesSyncFiles', (_e, peerId: string, remote: string, local: string | null) =>
+    devices.setFileSync(String(peerId), String(remote), typeof local === 'string' && local ? path.resolve(local) : null),
+  );
   ipcMain.handle('hub:devicesCloneFolder', (_e, peerId: string, remote: string) => devices.cloneHere(String(peerId), String(remote), (l) => send('hub:setupLog', l)));
   ipcMain.handle('hub:takeOver', (_e, agent: AgentKind, id: string) => devices.takeOver(asAgent(agent), String(id ?? '')));
   ipcMain.handle('hub:openOn', (_e, id: string) => devices.openOn(String(id ?? '')) ?? null);

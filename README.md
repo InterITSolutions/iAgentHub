@@ -26,7 +26,7 @@ A desktop app for Windows and Mac that runs several [Claude Code](https://docs.a
 - **Telegram.** A message on your phone when an instance needs you, finishes or stops, with its answer. Reply to it to answer the instance from anywhere; the answer to what you send comes back to the same chat.
 - **Your other computers.** Pair iAgentHub on your other computers, in the same network or over a VPN, and they keep each other up to date: conversations, the instance list, settings and instructions. A conversation open on one computer can be taken over on another.
 - **Today, Board and Statistics.** What was done on a day by project, with commits; all instances by what they are doing; tokens by day, project and agent.
-- **Saved prompts and scheduled tasks.** Messages you send often, one click away. Tasks that start an instance at a set time, for example every weekday at 08:00. Turn on **Same chat every time** and each run goes on in the chat of the first run, so it knows what it found before; off, each run starts a new chat. A chat can plan one too when you ask it ("post this on Thursday at 15:03"): you approve it in a window that shows the whole task, and at its time that same chat goes on with it, with everything said before. Tasks are kept across updates and restarts; one missed while iAgentHub was not running is shown with **Run now**. Turn on **Start when you sign in to Windows** in Settings → General so they also run after the computer restarts (someone still has to sign in).
+- **Saved prompts and scheduled tasks.** Messages you send often, one click away. Tasks that start an instance at a set time, for example every weekday at 08:00. Turn on **Same chat every time** and each run goes on in the chat of the first run, so it knows what it found before; off, each run starts a new chat. A chat can plan one too when you ask it ("post this on Thursday at 15:03"): you approve it in a window that shows the whole task, and at its time that same chat goes on with it, with everything said before. They run every day, on the days you pick, or once; a task for one time is removed from the list once it has started, and its chat shows what it did. Tasks are kept across updates and restarts; one missed while iAgentHub was not running is shown with **Run now**. Turn on **Start when you sign in to Windows** in Settings → General so they also run after the computer restarts (someone still has to sign in).
 - **Files and editor.** A panel next to the terminal lists the files Claude created or changed and what Git would commit. Click one to open it in the editor, see Claude's changes side by side, edit and save, or ask Claude about the selected code. Claude can also open a file there when you ask it to.
 - **Image and video preview.** Pictures, videos and sounds an agent makes open in the same place: zoom and move an image, copy it, or play a video. New ones show as thumbnails in Files, and a click on a media path in the terminal opens it.
 - **Images for the agent.** Paste a screenshot with Ctrl+V or drop images and files onto the window, also from a browser. The agent gets them as attachments, and the image shows in the preview.
@@ -121,13 +121,32 @@ Settings → **Devices** keeps iAgentHub on your other computers (Windows or Mac
 
 What is kept the same:
 
-- Claude Code and Codex conversations, and Claude's memory for each project. Each goes into the same project on the other computer, found by its place under the projects folder, its Git origin or its name. A project that is not found waits in a list, with the number of its Claude and Codex conversations. Use the folder it already has here (also under another name), **Create here** (one at a time or all at once), or **Get from Git** with the same address as on the other computer. Only conversations are synced, not the project's files: get those with Git or copy them over.
+- Claude Code and Codex conversations, and Claude's memory for each project. Each goes into the same project on the other computer, found by its place under the projects folder, its Git origin or its name. A project that is not found waits in a list, with the number of its Claude and Codex conversations. Use the folder it already has here (also under another name), **Create here** (one at a time or all at once), **Get from Git** with the same address as on the other computer, or **Create with files** for a project without Git.
 - Claude's memory list (`MEMORY.md`) written on two computers is joined, so no memory is lost; the memory of your home folder is the same on every computer. Memory is shared only between computers that both run 1.3.5 or later.
 - The list of instances, with their names.
 - iAgentHub settings, saved prompts, scheduled tasks (each runs on the computer you choose) and the mail signature.
 - Instructions for every project: `CLAUDE.md`, Codex's `AGENTS.md`, and the commands, agents, skills and prompts of both.
+- Project files, for the projects you choose (**Sync files**, see below).
 
-It syncs every few minutes (you choose how often, or only with **Sync now**), and an instance you close goes to the other computers right away. A conversation open on one computer shows **Open on …** on the others; **Take over** closes it there and continues it here. If the same conversation was continued on two computers anyway, both versions are kept, one of them as a copy.
+It syncs every few minutes (you choose how often, or only with **Sync now**), and an instance you close goes to the other computers right away. A conversation open on one computer shows **Open on …** on the others; **Take over** closes it there and continues it here. Before any conversation continues, its latest state is brought from the other computers first, with the project's files when they are synced; if that does not work, you are asked whether to continue with the version you have. If the same conversation was continued on two computers anyway, both versions are kept, one of them as a copy.
+
+### Git projects on the same version
+
+For a project with Git on both computers (the same origin), what was pushed from one computer is pulled on the other each time they sync and before a conversation continues there, so you go on with the same code. Push your work before you switch computers.
+
+- Only a fast-forward, and only when nothing on this computer is uncommitted: your work here is never changed, merged or overwritten. When it can not be done (changes not committed here, new commits on both sides), **Git projects** in Settings → Devices shows why.
+- Before a conversation continues, you are told when the other computer has commits that are not pushed or changes that are not committed, and you decide whether to go on.
+- It asks the Git server with the sign-in this computer already has, and never asks for a password. Turn it off with **Git projects on the same version**.
+
+### Sync files
+
+Conversations alone are not enough to work on a project on the other computer: it also needs the project's files. For a project with Git, use Git. For a project without Git (documents, scripts, notes), iAgentHub can keep the files the same on both computers:
+
+- **Create with files** next to a project that is not here yet makes its folder and brings its files; **Create all with files** does it for every project without Git at once; **Sync files** next to a folder you chose does it for that folder.
+- From then on, each sync brings what is newer on the other computer, in both directions: new and changed files, and files removed there. Big files come over in pieces, and the modification times stay.
+- Left out: `.git`, `node_modules`, `dist`, `release`, `.next`, `__pycache__`, `.venv` and similar build folders, and temporary files.
+- **Project files kept the same** lists each folder with its number of files, size and last result; **Stop** ends it on both computers and leaves every file where it is.
+- Both computers have to run 1.6.48 or later, and be on and connected while they sync.
 
 How it stays safe:
 
@@ -135,7 +154,8 @@ How it stays safe:
 - The computers talk only to each other, directly, with no account or server in between. Pairing takes a one-time code that is valid for 5 minutes; after that each computer accepts only the ones it was paired with.
 - Everything between them is encrypted (X25519 and AES-256-GCM, with new keys for every connection). The pairing keys are encrypted by the operating system.
 - Sign-ins and passwords never leave a computer: Claude, Codex, GitHub, Google and Telegram are set up on each computer, and so is Server access.
-- Nothing is deleted by a sync. A file it replaces or removes is kept in the app folder under `sync-trash`.
+- Nothing is deleted by a sync. A file it replaces or removes is kept in the app folder under `sync-trash`. A project file you changed here while a sync ran is never overwritten, and a synced folder that is empty or not there does not count as everything deleted.
+- Files are synced only for folders you turned on. A whole drive, the home folder and the system's own folders are never synced, and the other computer can only ask for a folder of a project it has conversations of.
 
 ## Server access
 

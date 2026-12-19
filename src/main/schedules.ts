@@ -224,9 +224,11 @@ export class ScheduleManager extends EventEmitter {
   private start(s: Schedule) {
     s.lastRun = Date.now();
     s.missedAt = undefined;
+    let started = false;
     try {
       const id = this.run(s);
       s.lastResult = 'Started';
+      started = true;
       // The first run's chat (or a new one, when that chat was gone) is where the next run goes on.
       if (s.sameChat && id) s.resume = id;
       this.emit('started', s, id);
@@ -234,13 +236,25 @@ export class ScheduleManager extends EventEmitter {
       s.lastResult = `Did not start: ${(e as Error).message}`;
       this.emit('failed', s, s.lastResult);
     }
-    if (s.when.kind === 'once') s.enabled = false;
+    if (s.when.kind === 'once') {
+      // A task for one time is done once it started: its chat shows what it did. One that did not start stays, turned off, so the user sees why.
+      if (started) this.list = this.list.filter((x) => x !== s);
+      else s.enabled = false;
+    }
     this.save();
+  }
+
+  /** Tasks for one time that started before this version, still in the list turned off: they are done. */
+  private dropDone(): boolean {
+    const before = this.list.length;
+    this.list = this.list.filter((s) => !(s.when.kind === 'once' && !s.enabled && s.lastResult === 'Started' && (!s.device || !this.device || s.device === this.device)));
+    return this.list.length !== before;
   }
 
   private tick() {
     const now = new Date();
     const missed: Schedule[] = [];
+    if (this.device && this.dropDone()) this.save();
     for (const s of this.list) {
       if (!s.enabled) continue;
       if (s.device && this.device && s.device !== this.device) continue;

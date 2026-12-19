@@ -252,6 +252,8 @@ export interface SyncOptions {
   settings: boolean;
   /** Instructions for every project: CLAUDE.md, AGENTS.md, commands, agents and skills. */
   instructions: boolean;
+  /** Projects with Git on both computers: pull what was pushed (fast-forward only, nothing uncommitted here). */
+  git?: boolean;
 }
 
 export interface DevicePeer {
@@ -294,9 +296,28 @@ export interface DevicesState {
     target: string;
     /** Git address of the project on the other computer, to get it from. */
     git?: string;
+    /** Its files can be synced (not a drive, the home folder or a folder of the system). */
+    filesOk?: boolean;
   }[];
   /** Folder chosen here for a folder of another computer. */
   mappings: { peerId: string; peerName: string; remote: string; local: string }[];
+  /** Project folders whose files are kept the same with another computer (Sync files). */
+  files: {
+    peerId: string;
+    peerName: string;
+    local: string;
+    remote: string;
+    count: number;
+    bytes: number;
+    lastSync?: number;
+    lastResult?: string;
+    lastError?: string;
+    /** What it does right now. */
+    progress?: string;
+  }[];
+  /** Projects with Git kept on the version of the other computer: the last result for each. */
+  git: { cwd: string; result: string; ok: boolean; at: number }[];
+  gitBusy: boolean;
   /** The pairing keys are encrypted by the operating system. */
   secure: boolean;
 }
@@ -1259,9 +1280,11 @@ export interface HubApi {
   devicesAddresses(id: string, list: string[]): Promise<DevicesState>;
   devicesMapFolder(peerId: string, remote: string, local: string | null): Promise<DevicesState>;
   /** Makes the project folder here (same name, under the projects folder) for conversations from another computer. */
-  devicesCreateFolder(peerId: string, remote: string): Promise<DevicesState>;
-  /** The same, for every project that is not here yet. */
-  devicesCreateAll(): Promise<DevicesState>;
+  devicesCreateFolder(peerId: string, remote: string, files?: boolean): Promise<DevicesState>;
+  /** The same, for every project that is not here yet; `files`: with the files of those without Git. */
+  devicesCreateAll(files?: boolean): Promise<DevicesState>;
+  /** Keeps the files of a project folder the same on both computers; local null stops it. */
+  devicesSyncFiles(peerId: string, remote: string, local: string | null): Promise<DevicesState>;
   /** Gets the project with Git into a new folder here. */
   devicesCloneFolder(peerId: string, remote: string): Promise<DevicesState>;
   /** Closes the conversation on the other computer where it is open, and brings it here. */

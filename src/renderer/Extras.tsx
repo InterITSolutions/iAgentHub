@@ -551,6 +551,7 @@ export function ScheduleEditor({
             })}
           </div>
         )}
+        {w.kind === 'once' && <div className="set-desc">Removed from the list once it has started; its chat shows what it did. To repeat it, choose Every day or On days.</div>}
       </div>
       {computers.length > 1 && (
         <label className="field">

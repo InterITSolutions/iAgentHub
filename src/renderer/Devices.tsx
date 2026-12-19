@@ -18,9 +18,21 @@ const GROUPS: { key: keyof Omit<SyncOptions, 'interval'>; title: string; desc: s
   { key: 'instances', title: 'Instance list', desc: 'The instances with their names, so you can continue them there.' },
   { key: 'settings', title: 'iAgentHub settings', desc: 'Alerts, font size, the default agent, saved prompts, scheduled tasks and the mail signature.' },
   { key: 'instructions', title: 'Instructions for every project', desc: 'CLAUDE.md and AGENTS.md, and the commands, agents, skills and prompts of Claude Code and Codex.' },
+  {
+    key: 'git',
+    title: 'Git projects on the same version',
+    desc: 'For projects with Git on both computers, what was pushed from the other computer is pulled here each time they sync and before a conversation continues. Only when nothing here is uncommitted and nothing has to be merged; otherwise you see why. Before a conversation continues you are also told when the other computer has commits not pushed or changes not committed.',
+  },
 ];
 
 const platformLabel = (p: string) => (p === 'mac' ? 'Mac' : p === 'windows' ? 'Windows' : p === 'linux' ? 'Linux' : '');
+
+function bytesLabel(n: number) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
 
 function countdown(until: number) {
   const s = Math.max(0, Math.round((until - Date.now()) / 1000));
@@ -203,7 +215,7 @@ export function DevicesPanel() {
           <h3 className="setup-h">Projects not found on this computer</h3>
           <p className="set-desc">
             Their conversations wait until the project has a folder here. Use the folder it already has (also under another name), create a new one, or get the project from
-            Git. Only the conversations come over: to work on the project here, it also needs its files, from Git or copied over.
+            Git. To work on the project here it also needs its files: from Git, or with Create with files, which brings them over and keeps them the same on both computers.
           </p>
           {st.pending.length > 1 && (
             <div className="dev-actions">
@@ -214,6 +226,15 @@ export function DevicesPanel() {
                 onConfirm={() => void act('createAll', () => hub.devicesCreateAll())}
                 disabled={!!busy}
               />
+              {st.pending.some((f) => f.filesOk && !f.git) && (
+                <ConfirmButton
+                  label={`Create all ${st.pending.length} with files`}
+                  confirmLabel={`Create ${st.pending.length} folders and bring the files?`}
+                  className="small"
+                  onConfirm={() => void act('createAll', () => hub.devicesCreateAll(true))}
+                  disabled={!!busy}
+                />
+              )}
             </div>
           )}
           {st.pending.map((f) => (
@@ -234,8 +255,10 @@ export function DevicesPanel() {
                     <>
                       Git: <code className="path-line">{f.git}</code>
                     </>
+                  ) : f.filesOk ? (
+                    'No Git on the other computer: Create with files brings its files over.'
                   ) : (
-                    'No Git on the other computer: copy its files into the folder yourself.'
+                    'Its files are not synced: this is not a project’s own folder.'
                   )}
                 </div>
                 {busy === 'clone:' + f.cwd && <div className="set-desc">Getting it from Git into {f.target}… this can take a while.</div>}
@@ -255,6 +278,16 @@ export function DevicesPanel() {
                 <button className="btn small" disabled={!!busy} title={`Creates ${f.target}: the conversations come in, the project's files do not`} onClick={() => void act('create', () => hub.devicesCreateFolder(f.peerId, f.cwd))}>
                   Create here
                 </button>
+                {f.filesOk && (
+                  <button
+                    className={`btn small ${f.git ? '' : 'primary'}`}
+                    disabled={!!busy}
+                    title={`Creates ${f.target}, brings the project's files from ${f.peerName} and keeps them the same on both computers`}
+                    onClick={() => void act('files:' + f.cwd, () => hub.devicesCreateFolder(f.peerId, f.cwd, true))}
+                  >
+                    {busy === 'files:' + f.cwd ? 'Starting…' : 'Create with files'}
+                  </button>
+                )}
                 {f.git && (
                   <button className="btn small primary" disabled={!!busy} title={`git clone into ${f.target}, then the conversations come in`} onClick={() => void act('clone:' + f.cwd, () => hub.devicesCloneFolder(f.peerId, f.cwd))}>
                     {busy === 'clone:' + f.cwd ? 'Getting it…' : 'Get from Git'}
@@ -280,9 +313,78 @@ export function DevicesPanel() {
                   is <code className="path-line">{m.local}</code> here
                 </div>
               </div>
-              <button className="btn small ghost" disabled={!!busy} onClick={() => void act('map', () => hub.devicesMapFolder(m.peerId, m.remote, null))}>
-                Forget
-              </button>
+              <div className="dev-peer-actions">
+                {!st.files.some((x) => x.peerId === m.peerId && x.remote === m.remote) && (
+                  <button
+                    className="btn small"
+                    disabled={!!busy}
+                    title={`Brings the files from ${m.peerName} and keeps them the same on both computers`}
+                    onClick={() => void act('files:' + m.remote, () => hub.devicesSyncFiles(m.peerId, m.remote, m.local))}
+                  >
+                    {busy === 'files:' + m.remote ? 'Starting…' : 'Sync files'}
+                  </button>
+                )}
+                <button className="btn small ghost" disabled={!!busy} onClick={() => void act('map', () => hub.devicesMapFolder(m.peerId, m.remote, null))}>
+                  Forget
+                </button>
+              </div>
+            </div>
+          ))}
+        </>
+      )}
+
+      {st.options.git !== false && (st.git.length > 0 || st.gitBusy) && (
+        <>
+          <h3 className="setup-h">Git projects</h3>
+          {st.gitBusy && <p className="set-desc">Getting what was pushed…</p>}
+          {st.git.map((g) => (
+            <div key={g.cwd} className={`tool-row ${g.ok ? 'ok' : 'missing'}`}>
+              <span className="tool-dot" />
+              <div className="tool-text">
+                <div className="set-desc">
+                  <code className="path-line">{g.cwd}</code>
+                </div>
+                <div className={g.ok ? 'set-desc' : 'git-error'}>
+                  {g.result} · {dateLabel(g.at)}
+                </div>
+              </div>
+            </div>
+          ))}
+        </>
+      )}
+
+      {st.files.length > 0 && (
+        <>
+          <h3 className="setup-h">Project files kept the same</h3>
+          <p className="set-desc">
+            The files of these folders are kept the same on both computers, in both directions, each time they sync and before a conversation continues here. Left out: .git,
+            node_modules, dist, release and similar build folders. A file that a sync replaces or removes goes to the sync trash first, so nothing is lost.
+          </p>
+          {st.files.map((f) => (
+            <div key={f.peerId + f.local} className={`tool-row ${f.lastError ? 'missing' : 'ok'} dev-peer`}>
+              <span className="tool-dot" />
+              <div className="tool-text">
+                <div className="set-desc">
+                  <code className="path-line">{f.local}</code> here
+                </div>
+                <div className="set-desc">
+                  and <code className="path-line">{f.remote}</code> on {f.peerName}
+                </div>
+                <div className="set-desc">
+                  {f.progress ??
+                    [f.count ? `${f.count.toLocaleString('en')} file${f.count === 1 ? '' : 's'} · ${bytesLabel(f.bytes)}` : '', f.lastResult ?? 'Not synced yet', f.lastSync ? dateLabel(f.lastSync) : '']
+                      .filter(Boolean)
+                      .join(' · ')}
+                </div>
+                {f.lastError && !f.progress && <div className="git-error">{f.lastError}</div>}
+              </div>
+              <ConfirmButton
+                label="Stop"
+                confirmLabel="Stop syncing these files?"
+                className="small ghost"
+                disabled={!!busy}
+                onConfirm={() => void act('files-off', () => hub.devicesSyncFiles(f.peerId, f.remote, null))}
+              />
             </div>
           ))}
         </>

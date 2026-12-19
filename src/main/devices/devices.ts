@@ -42,6 +42,8 @@ import {
   type ConvKind,
   type FileTreeSpec,
 } from './syncdata';
+import { gitState, hasGit, pullRepo } from './gitsync';
+import { dropEmptyParents, fileIn, folderProblem, hashFile, PART, readPiece, scanFolder, sizeLabel, stash, stateKey, type FolderState, type FState } from './filesync';
 
 /**
  * Settings → Devices: iAgentHub on the user's other computers, in the same network or over a VPN.
@@ -125,6 +127,8 @@ interface Saved {
   options: SyncOptions;
   /** peer id → their folder → folder here. */
   mappings: Record<string, Record<string, string>>;
+  /** peer id → folder here → its folder there, whose files are kept the same (Sync files). */
+  files: Record<string, Record<string, string>>;
 }
 
 interface ItemState {
@@ -161,9 +165,25 @@ export function isCloneUrl(u: string): boolean {
   return typeof u === 'string' && u.length < 500 && !/\s/.test(u) && (/^https:\/\/[^/@]+\/\S+$/i.test(u) || /^ssh:\/\/[\w.-]+@[\w.-]+(:\d+)?\/\S+$/i.test(u) || /^[\w.-]+@[\w.-]+:[\w./~-]+$/.test(u));
 }
 
-const DEFAULT_OPTIONS: SyncOptions = { interval: 5, conversations: true, instances: true, settings: true, instructions: true };
+const DEFAULT_OPTIONS: SyncOptions = { interval: 5, conversations: true, instances: true, settings: true, instructions: true, git: true };
 
 const groupOn = (o: SyncOptions, g: Group) => o[g] !== false;
+
+function within<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(msg)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
 
 function newCode(): string {
   let s = '';
@@ -217,6 +237,13 @@ export class DeviceManager extends EventEmitter {
   private lastOpen = '';
   private rid = 1;
   private handshakes = 0;
+  private folders = new Map<string, FolderState>();
+  private folderLocks = new Map<string, Promise<unknown>>();
+  private filesRunning = new Map<string, Promise<void>>();
+  private fileProgress = new Map<string, string>();
+  private lastProgress = 0;
+  private gitResults = new Map<string, { cwd: string; result: string; ok: boolean; at: number }>();
+  private gitRunning: Promise<void> | null = null;
   readonly index: ConvIndex;
 
   constructor(
@@ -238,6 +265,7 @@ export class DeviceManager extends EventEmitter {
       peers: Array.isArray(saved.peers) ? saved.peers.filter((p) => p?.id && p.secret) : [],
       options: { ...DEFAULT_OPTIONS, ...(saved.options ?? {}) },
       mappings: saved.mappings ?? {},
+      files: saved.files ?? {},
     };
     try {
       this.state = JSON.parse(fs.readFileSync(this.stateFile, 'utf8')) as typeof this.state;
@@ -309,7 +337,29 @@ export class DeviceManager extends EventEmitter {
         peerName: this.peer(p.peerId)?.name ?? 'Other computer',
         name: this.localName(p.cwd),
         target: path.join(this.host.projectsRoot(), this.localName(p.cwd)),
+        filesOk: !folderProblem(p.cwd),
       }));
+    const files: DevicesState['files'] = [];
+    for (const [peerId, m] of Object.entries(this.data.files)) {
+      const peerName = this.peer(peerId)?.name;
+      if (!peerName) continue;
+      for (const [local, remote] of Object.entries(m)) {
+        const f = this.folderState(peerId, local, remote);
+        const key = stateKey(peerId, local);
+        files.push({
+          peerId,
+          peerName,
+          local,
+          remote,
+          count: f.count,
+          bytes: f.bytes,
+          lastSync: f.lastSync,
+          lastResult: f.lastResult,
+          lastError: f.lastError,
+          progress: this.fileProgress.get(key),
+        });
+      }
+    }
     const mappings: DevicesState['mappings'] = [];
     for (const [peerId, m] of Object.entries(this.data.mappings)) {
       const peerName = this.peer(peerId)?.name;
@@ -331,7 +381,7 @@ export class DeviceManager extends EventEmitter {
           lastSync: p.lastSync,
           lastResult: p.lastResult,
           lastError: l ? undefined : p.lastError,
-          syncing: this.syncing.has(p.id),
+          syncing: this.syncing.has(p.id) || this.filesRunning.has(p.id),
           openThere: l?.open.size ?? 0,
         };
       }),
@@ -341,6 +391,9 @@ export class DeviceManager extends EventEmitter {
       options: this.data.options,
       pending,
       mappings,
+      files,
+      git: [...this.gitResults.values()].sort((a, b) => a.cwd.localeCompare(b.cwd)),
+      gitBusy: !!this.gitRunning,
       secure: safeStorage.isEncryptionAvailable(),
     };
   }
@@ -362,7 +415,7 @@ export class DeviceManager extends EventEmitter {
   setOptions(o: Partial<SyncOptions>) {
     const n = { ...this.data.options };
     if (typeof o.interval === 'number' && o.interval >= 0 && o.interval <= 24 * 60) n.interval = Math.round(o.interval);
-    for (const k of ['conversations', 'instances', 'settings', 'instructions'] as const) if (typeof o[k] === 'boolean') n[k] = o[k];
+    for (const k of ['conversations', 'instances', 'settings', 'instructions', 'git'] as const) if (typeof o[k] === 'boolean') n[k] = o[k];
     this.data.options = n;
     this.save();
     this.resetSyncTimer();
@@ -386,7 +439,11 @@ export class DeviceManager extends EventEmitter {
     if (local) {
       if (!isDir(local)) throw new Error(`Folder not found: ${local}`);
       m[remote] = local;
-    } else delete m[remote];
+    } else {
+      delete m[remote];
+      // The files of a folder that is forgotten are not kept the same any more either.
+      for (const [local, r] of Object.entries(this.data.files[peerId] ?? {})) if (r === remote) this.filesOff(peerId, local, true);
+    }
     this.save();
     this.pendingFolders.delete(`${peerId}|${remote}`);
     this.changed();
@@ -405,6 +462,8 @@ export class DeviceManager extends EventEmitter {
   private forget(peerId: string) {
     this.data.peers = this.data.peers.filter((p) => p.id !== peerId);
     delete this.data.mappings[peerId];
+    for (const local of Object.keys(this.data.files[peerId] ?? {})) this.filesOff(peerId, local, false);
+    delete this.data.files[peerId];
     for (const k of [...this.pendingFolders.keys()]) if (k.startsWith(peerId + '|')) this.pendingFolders.delete(k);
     this.save();
     this.live.get(peerId)?.ch.close();
@@ -802,7 +861,7 @@ export class DeviceManager extends EventEmitter {
       }
       case 'req': {
         try {
-          const data = await this.handle(String(m.op), (m.args ?? {}) as Record<string, unknown>);
+          const data = await this.handle(peerId, String(m.op), (m.args ?? {}) as Record<string, unknown>);
           l.ch.send({ t: 'res', rid: m.rid, ok: true, data });
         } catch (e) {
           l.ch.send({ t: 'res', rid: m.rid, ok: false, error: (e as Error).message });
@@ -814,7 +873,7 @@ export class DeviceManager extends EventEmitter {
 
   // ---------- answering the other computer ----------
 
-  private async handle(op: string, a: Record<string, unknown>): Promise<unknown> {
+  private async handle(peerId: string, op: string, a: Record<string, unknown>): Promise<unknown> {
     const o = this.data.options;
     switch (op) {
       case 'manifest':
@@ -843,6 +902,40 @@ export class DeviceManager extends EventEmitter {
         const ok = await this.host.closeConversation(kind, id);
         this.sendPresence(true);
         return { ok };
+      }
+      case 'git-state': {
+        // Where the project of a conversation stands here: commits not pushed and changes not committed do not reach the other computer.
+        const kind: ConvKind = a.kind === 'codex' ? 'codex' : a.kind === 'gemini' ? 'gemini' : 'claude';
+        const id = String(a.id ?? '').toLowerCase();
+        const cwd = (await this.index.list()).find((c) => c.kind === kind && c.id === id)?.cwd;
+        if (!cwd || !isDir(cwd)) return null;
+        const s = await gitState(cwd);
+        return s ? { branch: s.branch, ahead: s.ahead, changed: s.changed + s.untracked, upstream: !!s.upstream, folder: path.basename(cwd) } : null;
+      }
+      case 'files-on':
+        return this.filesOnRequest(peerId, String(a.folder ?? ''), String(a.theirs ?? ''));
+      case 'files-off': {
+        const folder = this.servedFolder(peerId, a.folder);
+        if (folder) {
+          this.filesOff(peerId, folder, false);
+          this.emit('notice', `${this.peer(peerId)?.name ?? 'The other computer'} stopped keeping the files of ${path.basename(folder)} the same.`);
+        }
+        return { ok: true };
+      }
+      case 'files-list': {
+        const folder = this.servedFolder(peerId, a.folder);
+        if (!folder) throw new Error('FILES_OFF');
+        const st = await this.scanPair(peerId, folder);
+        return { files: st.files };
+      }
+      case 'files-read': {
+        const folder = this.servedFolder(peerId, a.folder);
+        if (!folder) throw new Error('FILES_OFF');
+        const abs = fileIn(folder, a.rel);
+        if (!abs) throw new Error('Not a file of this folder.');
+        const s = await fsp.lstat(abs);
+        if (!s.isFile()) throw new Error('Not a file of this folder.');
+        return readPiece(abs, Number(a.offset) || 0);
       }
       default:
         throw new Error('Unknown request.');
@@ -1134,9 +1227,11 @@ export class DeviceManager extends EventEmitter {
     for (const l of this.live.values()) l.ch.send({ t: 'presence', name: this.name, open });
   }
 
-  syncWith(peerId: string): Promise<void> {
+  /** `fresh`: a sync that starts now, also when one is running already (its start could be before what is wanted). */
+  syncWith(peerId: string, fresh = false): Promise<void> {
     const running = this.syncing.get(peerId);
     if (running) {
+      if (fresh) return running.catch(() => {}).then(() => this.syncWith(peerId, true));
       this.again.add(peerId);
       return running;
     }
@@ -1183,6 +1278,9 @@ export class DeviceManager extends EventEmitter {
       p.lastSync = Date.now();
       p.lastError = undefined;
       this.save();
+      // Project files and Git after: they can take longer, and conversations should not wait for them.
+      if (Object.keys(this.data.files[peerId] ?? {}).length) void this.syncFiles(peerId).catch(() => {});
+      if (o.git !== false) void this.pullRepos(m);
     } catch (e) {
       p.lastError = (e as Error).message;
       this.save();
@@ -1283,9 +1381,28 @@ export class DeviceManager extends EventEmitter {
     return dir;
   }
 
-  /** Every project folder of `peerId` (or of all paired computers) that is not here yet. */
-  createAllHere(peerId?: string): DevicesState {
-    for (const f of [...this.pendingFolders.values()]) if (!peerId || f.peerId === peerId) this.createHere(f.peerId, f.cwd);
+  /** Create here, and keep the project's files the same on both computers. */
+  async createWithFiles(peerId: string, remote: string): Promise<DevicesState> {
+    const problem = folderProblem(remote);
+    if (problem) throw new Error(problem);
+    const dir = this.createHere(peerId, remote);
+    return this.setFileSync(peerId, remote, dir);
+  }
+
+  /** Every project folder of `peerId` (or of all paired computers) that is not here yet; `files`: with the files of those without Git. */
+  async createAllHere(peerId?: string, files = false): Promise<DevicesState> {
+    const notSynced: string[] = [];
+    for (const f of [...this.pendingFolders.values()]) {
+      if (peerId && f.peerId !== peerId) continue;
+      const dir = this.createHere(f.peerId, f.cwd);
+      if (!files || (f.git && isCloneUrl(f.git))) continue;
+      try {
+        await this.setFileSync(f.peerId, f.cwd, dir);
+      } catch (e) {
+        notSynced.push(`${path.basename(dir)} (${(e as Error).message})`);
+      }
+    }
+    if (notSynced.length) this.emit('notice', `Files are not synced for ${notSynced.join(', ')}`);
     return this.getState();
   }
 
@@ -1489,7 +1606,11 @@ export class DeviceManager extends EventEmitter {
     return undefined;
   }
 
-  /** Closes the conversation on the other computer and brings its last state here. */
+  /**
+   * Before a conversation continues here: closes it on the other computer if it is open there, then brings the
+   * latest state here from every connected computer (also when none said it is open), with the project's files
+   * when they are synced. Throws when that did not work, so the user can decide whether to continue anyway.
+   */
   async takeOver(kind: ConvKind, id: string): Promise<void> {
     const k = `${kind}:${id.toLowerCase()}`;
     for (const [peerId, l] of this.live) {
@@ -1497,9 +1618,404 @@ export class DeviceManager extends EventEmitter {
       const r = await this.request<{ ok: boolean }>(l, 'takeover', { kind, id }, 30_000);
       if (!r.ok) throw new Error(`${this.peer(peerId)?.name ?? 'The other computer'} could not close it.`);
       l.open.delete(k);
-      await this.syncWith(peerId).catch(() => {});
-      this.emit('presence');
-      return;
+    }
+    this.emit('presence');
+    const failed: string[] = [];
+    await Promise.all(
+      [...this.live.entries()]
+        .filter(([, l]) => !l.ch.isClosed)
+        .map(async ([peerId]) => {
+          const name = this.peer(peerId)?.name ?? 'the other computer';
+          try {
+            // A sync that started before the conversation closed there would miss its last lines: always a new one.
+            await within(this.syncWith(peerId, true), 90_000, 'it took too long');
+            const cwd = (await this.index.list()).find((c) => c.kind === kind && c.id === id.toLowerCase())?.cwd;
+            if (cwd && Object.keys(this.data.files[peerId] ?? {}).some((f) => under(cwd, f))) await this.syncFiles(peerId, true);
+          } catch (e) {
+            failed.push(`${name} (${(e as Error).message})`);
+          }
+        }),
+    );
+    const problems: string[] = [];
+    if (failed.length) problems.push(`The latest state could not be brought here from ${failed.join(', ')}. What was written there since is not in the conversation here.`);
+    // Git: the same version of the project as on the other computer.
+    if (this.data.options.git !== false) {
+      const cwd = (await this.index.list()).find((c) => c.kind === kind && c.id === id.toLowerCase())?.cwd;
+      if (cwd && isDir(cwd) && hasGit(cwd)) {
+        // Not two Git runs in the same project at once.
+        if (this.gitRunning) await within(this.gitRunning, 60_000, '').catch(() => {});
+        const r = await within(pullRepo(cwd), 150_000, 'Git took too long').catch((e: Error) => ({ ok: false, result: e.message, got: 0 }));
+        this.noteGit(cwd, r);
+        if (!r.ok) problems.push(`Git: ${r.result}.`);
+      }
+      await Promise.all(
+        [...this.live.entries()]
+          .filter(([, l]) => !l.ch.isClosed)
+          .map(async ([peerId, l]) => {
+            const s = await this.request<{ branch: string; ahead: number; changed: number; upstream: boolean; folder: string } | null>(l, 'git-state', { kind, id }, 20_000).catch(() => null);
+            if (!s || (!s.ahead && !s.changed && s.upstream)) return;
+            const name = this.peer(peerId)?.name ?? 'the other computer';
+            const what: string[] = [];
+            if (!s.upstream) what.push(`branch ${s.branch} is not on the Git server`);
+            if (s.ahead) what.push(`${s.ahead} commit${s.ahead === 1 ? '' : 's'} not pushed`);
+            if (s.changed) what.push(`${s.changed} changed file${s.changed === 1 ? '' : 's'} not committed`);
+            problems.push(`On ${name}, ${s.folder} has ${what.join(' and ')}: that is not here. Commit and push it there first.`);
+          }),
+      );
+    }
+    if (problems.length) throw new Error(problems.join('\n\n'));
+  }
+
+  // ---------- Git projects ----------
+
+  private noteGit(cwd: string, r: { ok: boolean; result: string }) {
+    if (r.result === 'No Git') return;
+    this.gitResults.set(cwd.toLowerCase(), { cwd, result: r.result, ok: r.ok, at: Date.now() });
+    this.changed();
+  }
+
+  /** Pulls what was pushed for every project here that the other computer has too (the same Git origin). */
+  private pullRepos(m: Manifest): Promise<void> {
+    if (this.gitRunning) return this.gitRunning;
+    const origins = new Set(Object.values(m.projects ?? {}).filter(Boolean));
+    const run = (async () => {
+      if (!origins.size) return;
+      const seen = new Set<string>();
+      const cwds = [...(await this.index.list()).map((c) => c.cwd), ...this.host.localProjects()];
+      for (const cwd of cwds) {
+        const k = cwd.toLowerCase();
+        if (seen.has(k)) continue;
+        seen.add(k);
+        if (!isDir(cwd) || !hasGit(cwd)) continue;
+        const origin = gitRemoteOf(cwd);
+        if (!origin || !origins.has(origin)) continue;
+        try {
+          this.noteGit(cwd, await pullRepo(cwd));
+        } catch (e) {
+          this.noteGit(cwd, { ok: false, result: (e as Error).message });
+        }
+      }
+    })().finally(() => {
+      this.gitRunning = null;
+      this.changed();
+    });
+    this.gitRunning = run;
+    this.changed();
+    return run;
+  }
+
+  // ---------- project files (Sync files) ----------
+
+  private folderFile(key: string) {
+    return path.join(this.dir, 'sync-files', `${key}.json`);
+  }
+
+  private folderState(peerId: string, local: string, remote: string): FolderState {
+    const key = stateKey(peerId, local);
+    let f = this.folders.get(key);
+    if (!f) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(this.folderFile(key), 'utf8')) as FolderState;
+        if (raw?.files && typeof raw.files === 'object') f = { ...raw, peerId, local, remote };
+      } catch {
+        /* new */
+      }
+      f ??= { peerId, local, remote, files: {}, count: 0, bytes: 0 };
+      this.folders.set(key, f);
+    }
+    f.remote = remote;
+    return f;
+  }
+
+  private saveFolder(f: FolderState) {
+    try {
+      const file = this.folderFile(stateKey(f.peerId, f.local));
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(`${file}.tmp`, JSON.stringify(f), 'utf8');
+      fs.renameSync(`${file}.tmp`, file);
+    } catch (e) {
+      console.error('[devices] files list', (e as Error).message);
+    }
+  }
+
+  /** One thing at a time with a folder's list. Never held while waiting for the other computer, so two computers can not wait for each other. */
+  private withFolder<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const run = (this.folderLocks.get(key) ?? Promise.resolve()).catch(() => {}).then(fn);
+    const tail = run.catch(() => {});
+    this.folderLocks.set(key, tail);
+    void tail.then(() => {
+      if (this.folderLocks.get(key) === tail) this.folderLocks.delete(key);
+    });
+    return run;
+  }
+
+  private scanPair(peerId: string, local: string): Promise<FolderState> {
+    const remote = this.data.files[peerId]?.[local] ?? '';
+    return this.withFolder(stateKey(peerId, local), async () => {
+      const f = this.folderState(peerId, local, remote);
+      const r = await scanFolder(f);
+      if (r === null) throw new Error(`The folder is not there: ${local}`);
+      if (r) this.saveFolder(f);
+      return f;
+    });
+  }
+
+  /** The folder here that `peerId` may get files of: only one the user chose to sync with that computer. */
+  private servedFolder(peerId: string, folder: unknown): string | null {
+    if (typeof folder !== 'string' || !folder) return null;
+    const anyCase = process.platform !== 'linux';
+    return Object.keys(this.data.files[peerId] ?? {}).find((l) => (anyCase ? l.toLowerCase() === folder.toLowerCase() : l === folder)) ?? null;
+  }
+
+  private localFolderProblem(peerId: string, local: string): string | null {
+    const same = (a: string, b: string) => (process.platform === 'linux' ? path.resolve(a) === path.resolve(b) : path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase());
+    if (same(local, this.host.projectsRoot())) return 'This is the folder for all projects: choose one project in it.';
+    if (under(this.dir, local)) return 'This folder holds iAgentHub’s own data: its files are not synced.';
+    for (const other of Object.keys(this.data.files[peerId] ?? {})) {
+      if (same(other, local)) continue;
+      if (under(local, other) || under(other, local)) return `A folder inside it or around it is synced already: ${other}`;
+    }
+    return null;
+  }
+
+  /** From the window: keep the files of `local` here and `remote` on `peerId` the same (null: stop). */
+  async setFileSync(peerId: string, remote: string, local: string | null): Promise<DevicesState> {
+    const p = this.peer(peerId);
+    if (!p) throw new Error('This computer is not paired any more.');
+    if (!local) {
+      for (const [l, r] of Object.entries(this.data.files[peerId] ?? {})) if (r === remote) this.filesOff(peerId, l, true);
+      this.changed();
+      return this.getState();
+    }
+    const problem = folderProblem(remote) ?? folderProblem(local) ?? this.localFolderProblem(peerId, local);
+    if (problem) throw new Error(problem);
+    if (!isDir(local)) throw new Error(`Folder not found: ${local}`);
+    const l = this.live.get(peerId);
+    if (!l || l.ch.isClosed) throw new Error(`${p.name} is not connected right now. Files can be synced while both computers are on and connected.`);
+    try {
+      await this.request(l, 'files-on', { folder: remote, theirs: local }, 60_000);
+    } catch (e) {
+      const msg = (e as Error).message;
+      throw new Error(msg === 'Unknown request.' ? `Update iAgentHub on ${p.name} first: syncing files needs version 1.6.48 or later there too.` : msg);
+    }
+    (this.data.files[peerId] ??= {})[local] = remote;
+    this.save();
+    this.changed();
+    void this.syncFiles(peerId).catch(() => {});
+    return this.getState();
+  }
+
+  /** The other computer asks to keep the files of `folder` (here) the same as `theirs` (there). */
+  private async filesOnRequest(peerId: string, folder: string, theirs: string) {
+    const problem = folderProblem(folder) ?? folderProblem(theirs) ?? this.localFolderProblem(peerId, folder);
+    if (problem) throw new Error(problem);
+    if (!isDir(folder)) throw new Error(`The folder is not on ${this.name} any more: ${folder}`);
+    // Only a project this computer has conversations of: a paired computer can not ask for any folder it likes.
+    if (!(await this.index.list()).some((c) => under(c.cwd, folder))) throw new Error(`${folder} is not a project with conversations on ${this.name}.`);
+    (this.data.files[peerId] ??= {})[folder] = theirs;
+    this.save();
+    this.emit('notice', `${this.peer(peerId)?.name ?? 'The other computer'} now keeps the files of ${path.basename(folder)} the same as here.`);
+    this.changed();
+    return { ok: true };
+  }
+
+  private filesOff(peerId: string, local: string, tell: boolean) {
+    const m = this.data.files[peerId];
+    const remote = m?.[local];
+    if (!m || remote === undefined) return;
+    delete m[local];
+    const key = stateKey(peerId, local);
+    this.folders.delete(key);
+    this.fileProgress.delete(key);
+    // The list is only iAgentHub's own note; an old one could later read as files deleted here.
+    try {
+      fs.rmSync(this.folderFile(key), { force: true });
+    } catch {
+      /* ignore */
+    }
+    if (tell) this.live.get(peerId)?.ch.send({ t: 'req', rid: this.rid++, op: 'files-off', args: { folder: remote } });
+    this.save();
+  }
+
+  /** Brings the files of every synced folder with `peerId` up to date here. `fresh`: also when a run started before. */
+  syncFiles(peerId: string, fresh = false): Promise<void> {
+    const running = this.filesRunning.get(peerId);
+    if (running) return fresh ? running.catch(() => {}).then(() => this.syncFiles(peerId, true)) : running;
+    const p = (async () => {
+      const failed: string[] = [];
+      try {
+        for (const [local, remote] of Object.entries(this.data.files[peerId] ?? {})) {
+          const l = this.live.get(peerId);
+          if (!l || l.ch.isClosed) throw new Error('The connection to the other computer was lost.');
+          try {
+            await this.pullFolder(l, peerId, local, remote);
+          } catch (e) {
+            failed.push(`${path.basename(local)}: ${(e as Error).message}`);
+          }
+        }
+        if (failed.length) throw new Error(`Files: ${failed.join('; ')}`);
+      } finally {
+        this.filesRunning.delete(peerId);
+        this.changed();
+      }
+    })();
+    this.filesRunning.set(peerId, p);
+    this.changed();
+    return p;
+  }
+
+  private async pullFolder(l: Live, peerId: string, local: string, remote: string) {
+    const f = this.folderState(peerId, local, remote);
+    const key = stateKey(peerId, local);
+    const name = this.peer(peerId)?.name ?? 'the other computer';
+    const progress = (t?: string) => {
+      if (t) this.fileProgress.set(key, t);
+      else this.fileProgress.delete(key);
+      const now = Date.now();
+      if (!t || now - this.lastProgress > 700) {
+        this.lastProgress = now;
+        this.changed();
+      }
+    };
+    let got = 0;
+    let gotBytes = 0;
+    let removed = 0;
+    let later = 0;
+    try {
+      progress('Looking for changes…');
+      await this.scanPair(peerId, local);
+      let theirs: Record<string, FState>;
+      try {
+        theirs = (await this.request<{ files: Record<string, FState> }>(l, 'files-list', { folder: remote }, 10 * 60_000)).files ?? {};
+      } catch (e) {
+        const msg = (e as Error).message;
+        if (msg === 'FILES_OFF') {
+          this.filesOff(peerId, local, false);
+          this.emit('notice', `${name} does not keep the files of ${path.basename(local)} the same any more.`);
+          return;
+        }
+        if (msg === 'Unknown request.') throw new Error(`Update iAgentHub on ${name}: syncing files needs version 1.6.48 or later there too.`);
+        throw e;
+      }
+      const need: string[] = [];
+      const del: string[] = [];
+      const marks: string[] = [];
+      for (const [rel, ts] of Object.entries(theirs)) {
+        if (!ts || typeof ts.s !== 'number' || typeof ts.h !== 'string' || !fileIn(local, rel)) continue;
+        const m = f.files[rel];
+        if (m && ts.s <= m.s) continue;
+        if (m && m.h === ts.h && !!m.d === !!ts.d) continue;
+        if (ts.d) (m && !m.d ? del : marks).push(rel);
+        else need.push(rel);
+      }
+      if (del.length || marks.length) {
+        await this.withFolder(key, async () => {
+          for (const rel of marks) {
+            const m = f.files[rel];
+            if (!m || theirs[rel].s > m.s) f.files[rel] = { h: '', s: theirs[rel].s, d: true, z: 0, m: 0 };
+          }
+          for (const rel of del) {
+            const ts = theirs[rel];
+            const m = f.files[rel];
+            const abs = fileIn(local, rel);
+            if (!abs || !m || m.d || ts.s <= m.s) continue;
+            try {
+              const cur = await fsp.stat(abs).catch(() => null);
+              // Changed here after the look for changes: it stays, and goes to the other computer next time.
+              if (cur && (!cur.isFile() || cur.size !== m.z || cur.mtimeMs !== m.m)) {
+                later++;
+                continue;
+              }
+              if (cur) {
+                await stash(this.trashDir, local, rel, abs);
+                dropEmptyParents(local, abs);
+              }
+              f.files[rel] = { h: '', s: ts.s, d: true, z: 0, m: 0 };
+              removed++;
+            } catch (e) {
+              later++;
+              console.error('[devices] remove file', rel, (e as Error).message);
+            }
+          }
+          this.saveFolder(f);
+        });
+      }
+      let i = 0;
+      for (const rel of need) {
+        i++;
+        progress(`Getting files from ${name}: ${i} of ${need.length}`);
+        const ts = theirs[rel];
+        const abs = fileIn(local, rel);
+        if (!abs) continue;
+        const tmp = abs + PART;
+        try {
+          await fsp.mkdir(path.dirname(abs), { recursive: true });
+          const fh = await fsp.open(tmp, 'w');
+          try {
+            let off = 0;
+            for (;;) {
+              const r = await this.request<{ b64: string; size: number }>(l, 'files-read', { folder: remote, rel, offset: off });
+              const b = Buffer.from(String(r?.b64 ?? ''), 'base64');
+              if (b.length) await fh.write(b, 0, b.length, off);
+              off += b.length;
+              if (!b.length || off >= Number(r?.size)) break;
+            }
+          } finally {
+            await fh.close();
+          }
+          // Changed there while it came over: it comes with the next sync.
+          if ((await hashFile(tmp)) !== ts.h) {
+            later++;
+            await fsp.rm(tmp, { force: true });
+            continue;
+          }
+          const ok = await this.withFolder(key, async () => {
+            const m = f.files[rel];
+            if (m && ts.s <= m.s) return false;
+            const cur = await fsp.stat(abs).catch(() => null);
+            if (cur) {
+              // A file here that changed after the look for changes is not replaced.
+              if (!m || m.d || !cur.isFile() || cur.size !== m.z || cur.mtimeMs !== m.m) return false;
+              await stash(this.trashDir, local, rel, abs);
+            }
+            await fsp.rename(tmp, abs);
+            if (ts.m > 0) await fsp.utimes(abs, new Date(), new Date(ts.m)).catch(() => {});
+            const s2 = await fsp.stat(abs);
+            f.files[rel] = { h: ts.h, s: ts.s, z: s2.size, m: s2.mtimeMs };
+            if ((got + 1) % 50 === 0) this.saveFolder(f);
+            return true;
+          });
+          if (ok) {
+            got++;
+            gotBytes += ts.z || 0;
+          } else {
+            later++;
+            await fsp.rm(tmp, { force: true }).catch(() => {});
+          }
+        } catch (e) {
+          later++;
+          await fsp.rm(tmp, { force: true }).catch(() => {});
+          console.error('[devices] get file', rel, (e as Error).message);
+          if (l.ch.isClosed) throw new Error('The connection to the other computer was lost.');
+        }
+      }
+      const parts: string[] = [];
+      if (got) parts.push(`Got ${got} file${got === 1 ? '' : 's'} (${sizeLabel(gotBytes)})`);
+      if (removed) parts.push(`removed ${removed}`);
+      if (later) parts.push(`${later} wait for the next sync`);
+      await this.withFolder(key, async () => {
+        const text = parts.join(', ');
+        f.lastResult = text ? text[0].toUpperCase() + text.slice(1) : 'Up to date';
+        f.lastSync = Date.now();
+        f.lastError = undefined;
+        this.saveFolder(f);
+      });
+    } catch (e) {
+      f.lastError = (e as Error).message;
+      this.saveFolder(f);
+      throw e;
+    } finally {
+      progress(undefined);
     }
   }
 

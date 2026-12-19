@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.48 (19 Dec 2026)
+
+- Sync files (Settings → Devices): the files of a project folder are kept the same on both paired computers, in both directions, each time they sync. Create with files makes the folder here and brings the files of a project that has no Git; Sync files does the same for a folder you chose; Create all with files does it for every project at once. Big files come over in pieces, the modification times stay, and .git, node_modules, dist, release and similar build folders are left out
+- Nothing is lost with Sync files: a file that a sync replaces or removes goes to the sync trash first, a file you changed here in the meantime is never overwritten, and a folder that is empty or not there does not count as everything deleted. A whole drive, the home folder and the system's own folders are never synced, and the other computer can only get files of a project it has conversations of and you turned on
+- Git projects on the same version (Settings → Devices, on by itself): for a project with Git on both computers, what was pushed from the other computer is pulled here each time they sync and before a conversation continues, so you go on with the same code. Only when nothing here is uncommitted and nothing has to be merged; otherwise the reason is shown and your work stays as it is. Before a conversation continues you are also told when the other computer has commits not pushed or changes not committed
+- Continuing a conversation always brings its latest state from your other computers first, also when the other computer did not say it had it open, and with the project's files when they are synced. Before, a sync that had started a moment earlier could miss the last messages. If the latest state can not be brought here, you are asked whether to continue with the version on this computer
+- Scheduled tasks for one time are removed from the list once they have started; their chat shows what they did. One that did not start stays, turned off, with the reason. To repeat a task, choose Every day or On days
+
 ## 1.6.47 (18 Dec 2026)
 
 - Voice dictation tells you which part failed: Cloudflare Access did not take the Client ID and Secret (or the server needs them), your speech server did not take its token, it does not have the model, or the address leads to a web page instead of the speech API. Before, a wrong Cloudflare secret looked like a wrong server token
