@@ -39,7 +39,8 @@ function menu(lines: string[], trust?: RegExp): Menu | undefined {
   const start = rows.findLastIndex((s) => trust ? trust.test(s) : /\?\s*$/.test(s));
   if (start < 0) return;
   const text = rows.slice(start).join('\n');
-  if (text.length > 2000 || unsafe.test(text)) return;
+  // The whole screen, not only the question: iAgentHub's own reason for asking (an email, a read-only chat) can stand above it.
+  if (text.length > 2000 || unsafe.test(text) || rows.some((r) => unsafe.test(r))) return;
   return { question: { id: randomUUID(), text, choices: labels }, selected, identity: JSON.stringify([rows, choices]) };
 }
 

@@ -9,7 +9,7 @@ export type HookPayload = Record<string, unknown> & {
   cwd?: string;
 };
 
-type Guarded = { decision: 'deny' | 'ask'; reason: string; updatedInput?: Record<string, unknown> };
+export type Guarded = { decision: 'deny' | 'ask'; reason: string; updatedInput?: Record<string, unknown> };
 
 export type AccessCall = { route: string; hubId: string; headers: http.IncomingHttpHeaders; query: URLSearchParams; body: string };
 

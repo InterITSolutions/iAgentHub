@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.54 (19 Dec 2026)
+
+- A paired computer that may answer the agent's questions never answers a question iAgentHub itself asks (an email with your signature, a command in a chat whose role only reads, a protected file): those stay on the computer where the chat runs
+- A chat whose role only reads can not open other chats or plan scheduled tasks, and is not handed over to another agent at a usage limit; agents can not change the saved roles
+- A workflow that stops early stops the chats of its other steps that run at the same time, also a chat it was just starting on a paired computer
+
 ## 1.6.53 (19 Dec 2026)
 
 - Agent roles (Settings → Agent roles): save how an agent should work, with its agent, model and instructions, and choose it in New instance. It starts with Code reviewer, Security analyst, Proxmox admin, Windows admin and Docs writer. The agent gets the role at every start, also when the chat is continued, and the role shows above its terminal. A role marked Only reads is held to it like a Cross-check: edits, commits, pushes and deploys are stopped, commands that may change something ask you first, and Codex runs in its read-only sandbox

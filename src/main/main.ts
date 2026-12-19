@@ -22,7 +22,7 @@ function readFileFor(p: string): FileContent {
   if (buf.subarray(0, 8000).includes(0)) return { ...base, unsupported: 'This is not a text file (an archive or a program), so it can not be shown here.' };
   return { ...base, content: buf.toString('utf8') };
 }
-import { startHookServer, type AccessCall } from './hookServer';
+import { startHookServer, type AccessCall, type Guarded, type HookPayload } from './hookServer';
 import { AccessManager, guardToolUse } from './access';
 import { CrossChecks } from './crosscheck';
 import { cronCreateGuard, dueMessage, listForChat, parsePlan, schedulesPrompt, withoutContext } from './agentschedules';
@@ -136,8 +136,11 @@ function approvalReason(id: string) {
   return accessWaiting.has(id) ? 'Server access needs approval.' : dialogWaiting.get(id);
 }
 
+/** Chats where iAgentHub's own hook asked the user; cleared when the chat leaves its question. */
+const guardAsks = new Set<string>();
+
 function remoteApproval(id: string) {
-  return approvalReason(id) || (crossChecks?.list().some((c) => (c.author === id || c.reviewer === id) &&
+  return approvalReason(id) || (guardAsks.has(id) ? 'iAgentHub asks you to confirm this' : undefined) || (crossChecks?.list().some((c) => (c.author === id || c.reviewer === id) &&
     (c.status === 'checking' || c.status === 'failed')) ? 'Cross-check' : undefined);
 }
 
@@ -1195,6 +1198,31 @@ async function init() {
       n.show();
     }
   });
+  const hubGuard = (p: HookPayload, hubId: string): Guarded | null | Promise<Guarded | null> => {
+      // Every email Claude writes gets the user's signature, and nothing goes out without the user's OK.
+      const tool = String(p.tool_name ?? '');
+      const mail = mailWithSignature(tool, (p.tool_input ?? {}) as Record<string, unknown>, google.signature());
+      const ms = microsoftGuard(tool, (p.tool_input ?? {}) as Record<string, unknown>, google.signature());
+      if (ms) return ms;
+      if (mail)
+        return {
+          decision: 'ask',
+          reason: /create_draft$/i.test(tool) ? 'iAgentHub: this saves a Gmail draft with your signature.' : 'iAgentHub: this sends an email with your signature. Check the recipients, subject and text first.',
+          updatedInput: mail,
+        };
+      const g = guardToolUse(p, [...access.protectedFiles(), ...(imon?.protectedFiles() ?? [])], [
+        ...['prefs.json', 'telegram.json', 'teams.json', 'chats.json', 'conversations.json', 'workflows.json', 'schedules.json', 'roles.json'].map((f) => path.join(storage.hubDataDir, f)),
+        localRuns, localTriggers,
+      ]);
+      if (g || !crossChecks) return g;
+      // A task at a set time goes to iAgentHub, where it outlives this terminal.
+      if (tool === 'CronCreate' && hubId && manager.list().some((x) => x.id === hubId && x.managed && !x.reviewerOf)) {
+        const why = cronCreateGuard((p.tool_input ?? {}) as Record<string, unknown>);
+        if (why) return { decision: 'deny', reason: why };
+      }
+      // Cross-check: the chat that checks only reads, and the one that wrote waits for it before a push or deploy.
+      return crossChecks.guard(hubId, tool, (p.tool_input ?? {}) as Record<string, unknown>);
+  };
   const srv = await startHookServer({
     onEvent: (p, hubId) => {
       if (debug) console.log('[hook]', p.hook_event_name, hubId || '-', p.session_id, p.tool_name ?? '', p.notification_type ?? '');
@@ -1215,31 +1243,15 @@ async function init() {
         target.focus();
       } else if (!tray || win?.isVisible()) focusWindow();
     },
-    guard: (p, hubId) => {
-      // Every email Claude writes gets the user's signature, and nothing goes out without the user's OK.
-      const tool = String(p.tool_name ?? '');
-      const mail = mailWithSignature(tool, (p.tool_input ?? {}) as Record<string, unknown>, google.signature());
-      const ms = microsoftGuard(tool, (p.tool_input ?? {}) as Record<string, unknown>, google.signature());
-      if (ms) return ms;
-      if (mail)
-        return {
-          decision: 'ask',
-          reason: /create_draft$/i.test(tool) ? 'iAgentHub: this saves a Gmail draft with your signature.' : 'iAgentHub: this sends an email with your signature. Check the recipients, subject and text first.',
-          updatedInput: mail,
-        };
-      const g = guardToolUse(p, [...access.protectedFiles(), ...(imon?.protectedFiles() ?? [])], [
-        ...['prefs.json', 'telegram.json', 'teams.json', 'chats.json', 'conversations.json', 'workflows.json', 'schedules.json'].map((f) => path.join(storage.hubDataDir, f)),
-        localRuns, localTriggers,
-      ]);
-      if (g || !crossChecks) return g;
-      // A task at a set time goes to iAgentHub, where it outlives this terminal.
-      if (tool === 'CronCreate' && hubId && manager.list().some((x) => x.id === hubId && x.managed && !x.reviewerOf)) {
-        const why = cronCreateGuard((p.tool_input ?? {}) as Record<string, unknown>);
-        if (why) return { decision: 'deny', reason: why };
+    // When iAgentHub itself asks the user (an email, a read-only chat, a protected file), the question stays on this
+    // computer: a paired computer that may answer the agent's questions must never answer this one.
+    guard: (p, hubId) => Promise.resolve(hubGuard(p, hubId)).then((g) => {
+      if (g?.decision === 'ask' && hubId) {
+        guardAsks.add(hubId);
+        devices?.chatsChanged();
       }
-      // Cross-check: the chat that checks only reads, and the one that wrote waits for it before a push or deploy.
-      return crossChecks.guard(hubId, tool, (p.tool_input ?? {}) as Record<string, unknown>);
-    },
+      return g;
+    }),
     onSchedules: (c) => handleSchedules(c),
     onNotes: (c) => handleNotes(c),
     onReview: async (c) => {
@@ -2003,6 +2015,7 @@ function workflowNotice(title: string, body: string, phone: boolean) {
 }
 
 function onStatus(s: HubSession, prev: string) {
+  if (s.status !== 'waiting') guardAsks.delete(s.id);
   devices?.chatStatus(s.id, s.status === 'idle' && prev === 'working');
   runner?.onStatus(s, prev);
   teams?.onStatus(s, prev);
