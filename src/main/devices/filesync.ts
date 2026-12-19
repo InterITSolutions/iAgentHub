@@ -67,16 +67,31 @@ export const SKIP_DIRS = new Set([
 const SKIP_FILE = /^(\.DS_Store|Thumbs\.db|desktop\.ini)$|^~\$|^\.~lock\.|\.tmp$|\.iagenthub-part$/i;
 export const PART = '.iagenthub-part';
 
+/** A folder name as Windows reads it: dots and spaces at the end do not count (".git." is ".git"). */
+const bare = (p: string) => p.toLowerCase().replace(/[. ]+$/, '');
+
 export function skipped(rel: string): boolean {
   const parts = rel.split('/');
   const name = parts[parts.length - 1];
-  return SKIP_FILE.test(name) || parts.slice(0, -1).some((p) => SKIP_DIRS.has(p.toLowerCase()));
+  return SKIP_FILE.test(name) || parts.slice(0, -1).some((p) => SKIP_DIRS.has(bare(p)));
 }
+
+/**
+ * A name that Windows could read as another one: dots or spaces at the end, a short 8.3 name (GIT~1) or a stream (a:b).
+ * Never written, so a file from the other computer can not end up in .git or another folder that is left out.
+ */
+const UNSAFE_SEGMENT = /[. ]$|~\d|:/;
 
 /** A path inside the folder from the other computer, only if it is one this computer would sync too. */
 export function fileIn(root: string, rel: unknown): string | null {
   if (typeof rel !== 'string' || !rel || skipped(rel)) return null;
-  return safeJoin(root, rel);
+  if (rel.split('/').some((p) => UNSAFE_SEGMENT.test(p))) return null;
+  const abs = safeJoin(root, rel);
+  if (!abs) return null;
+  // Checked again on the path as it is resolved: no folder in it may be one that is left out.
+  const below = path.relative(path.resolve(root), path.resolve(abs)).split(/[\\/]+/);
+  if (below.slice(0, -1).some((p) => SKIP_DIRS.has(bare(p)))) return null;
+  return abs;
 }
 
 /**

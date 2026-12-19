@@ -121,6 +121,10 @@ export interface HubSession {
   autoContinue?: boolean;
   /** A usage limit stopped it; `until` is when that is over, if known. */
   limit?: { at: number; until?: number };
+  /** It answered, stopped or asked something while you were looking elsewhere; cleared when you open it. */
+  unread?: boolean;
+  /** Its work was handed over to another agent when a usage limit stopped it. */
+  handedTo?: { id: string; agent: AgentKind };
   /** Name of the other computer where this conversation is open right now (Settings → Devices). */
   openOn?: string;
   /** Came from another computer: its name. */
@@ -424,6 +428,8 @@ export interface Prefs {
   claudeTrust?: boolean;
   /** Which tool calls Gemini runs without asking: ask for everything, read-only ones (default), or all. */
   geminiApprovals?: 'ask' | 'read' | 'all';
+  /** When a usage limit stops an agent, another one goes on with the work: off, the one with the most left (auto), or this one. */
+  limitHandover?: LimitHandover;
   /** Terminals you see are drawn by the graphics card (WebGL); off: the plain renderer only. Default on. */
   terminalGpu?: boolean;
   overviewIntro?: boolean;
@@ -987,6 +993,29 @@ export interface UpdateState {
   canInstall: boolean;
 }
 
+export type LimitHandover = 'off' | 'auto' | AgentKind;
+
+/** A note about a project that every agent shares (Settings → Project notes). */
+export interface ProjectNote {
+  id: string;
+  /** The project's Git origin, or its folder name; "~" for the home folder. */
+  project: string;
+  projectName: string;
+  text: string;
+  at: number;
+  /** Written by this agent; none: by the user. */
+  agent?: AgentKind;
+  chat?: string;
+  /** The computer it was written on. */
+  device?: string;
+}
+
+export interface ProjectNotesGroup {
+  project: string;
+  name: string;
+  notes: ProjectNote[];
+}
+
 export interface Schedule {
   id: string;
   name: string;
@@ -1156,6 +1185,8 @@ export interface HubApi {
   queueRemove(id: string, item: string): Promise<void>;
   queuePause(id: string, on: boolean): Promise<void>;
   autoContinue(id: string, on: boolean): Promise<void>;
+  /** A usage limit stopped it: another agent goes on with the work in a new chat. Returns the new chat. */
+  limitHandover(id: string, agent?: AgentKind): Promise<string>;
   /** Asks the instance for a handover and starts a new one with it. */
   handover(id: string): Promise<void>;
   undoSteps(id: string): Promise<UndoStep[]>;
@@ -1287,6 +1318,13 @@ export interface HubApi {
   devicesSyncFiles(peerId: string, remote: string, local: string | null): Promise<DevicesState>;
   /** Gets the project with Git into a new folder here. */
   devicesCloneFolder(peerId: string, remote: string): Promise<DevicesState>;
+  projectNotes(): Promise<ProjectNotesGroup[]>;
+  addProjectNote(project: string, name: string, text: string): Promise<ProjectNotesGroup[]>;
+  /** A note for the project of this folder. */
+  addProjectNoteFor(cwd: string, text: string): Promise<ProjectNotesGroup[]>;
+  editProjectNote(id: string, text: string): Promise<ProjectNotesGroup[]>;
+  removeProjectNote(id: string): Promise<ProjectNotesGroup[]>;
+  onProjectNotes(cb: (g: ProjectNotesGroup[]) => void): () => void;
   /** Closes the conversation on the other computer where it is open, and brings it here. */
   takeOver(agent: AgentKind, id: string): Promise<void>;
   /** Name of the other computer where this conversation is open now. */

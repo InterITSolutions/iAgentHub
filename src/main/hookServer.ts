@@ -31,6 +31,8 @@ export type HookHandlers = {
   onChat?: (c: AccessCall) => { status: number; text: string };
   /** An agent reading iMonitoring (/imon, /imon/v1/...). */
   onMonitoring?: (c: AccessCall) => Promise<{ status: number; text: string }>;
+  /** An agent reading or adding the project's notes (/notes, /notes/delete). */
+  onNotes?: (c: AccessCall & { method: string }) => Promise<{ status: number; text: string }>;
   /** Claude Code's status line report; the answer is the text it shows. */
   onStatusLine?: (body: string) => string;
 };
@@ -56,14 +58,15 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
       const isReview = route === '/review/request';
       const isSchedules = route.startsWith('/schedules/');
       const isStatus = route === '/status';
+      const isNotes = route === '/notes' || route === '/notes/delete';
       // Browsers send an Origin header; Claude's curl does not. A web page must never reach these.
       const fromPage = !!req.headers.origin;
       if (
         !ALLOWED_HOSTS.has(req.headers.host ?? '') ||
         fromPage ||
-        !(isOpen || isHook || isAccess || isStatus || isTeam || isChat || isChats || isImon || isReview || isSchedules) ||
+        !(isOpen || isHook || isAccess || isStatus || isTeam || isChat || isChats || isImon || isReview || isSchedules || isNotes) ||
         (isImon && req.method !== 'GET') ||
-        (req.method !== 'POST' && !((isAccess || isTeam || isChats || isImon || isSchedules) && req.method === 'GET'))
+        (req.method !== 'POST' && !((isAccess || isTeam || isChats || isImon || isSchedules || isNotes) && req.method === 'GET'))
       ) {
         res.writeHead(404);
         res.end();
@@ -99,10 +102,12 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
           res.end(r.text);
           return;
         }
-        if (isAccess || isTeam || isChats || isImon || isReview || isSchedules) {
+        if (isAccess || isTeam || isChats || isImon || isReview || isSchedules || isNotes) {
           const call = { route, hubId, headers: req.headers, query: url.searchParams, body };
           const method = req.method ?? 'GET';
-          const handler = isSchedules
+          const handler = isNotes
+            ? h.onNotes?.({ ...call, method })
+            : isSchedules
             ? h.onSchedules?.({ ...call, method })
             : isReview
             ? h.onReview?.(call)

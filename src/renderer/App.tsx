@@ -112,7 +112,7 @@ function SessionRow({
   const row = (
     <button
       title={s.openedBy ? (s.openedBy.byUser ? `Opened by you from "${s.openedBy.name}"` : `Opened by another chat as "${s.openedBy.name}"`) : undefined}
-      className={`row s-${s.status} ${selected ? 'selected' : ''} ${side ? 'side' : ''} ${s.managed && s.alive && s.status === 'ended' ? 'shell-only' : ''}`}
+      className={`row s-${s.status} ${selected ? 'selected' : ''} ${s.unread && !selected ? 'unread' : ''} ${side ? 'side' : ''} ${s.managed && s.alive && s.status === 'ended' ? 'shell-only' : ''}`}
       onClick={onClick}
       onContextMenu={
         onMenu && s.managed
@@ -128,6 +128,7 @@ function SessionRow({
         <span className="row-top">
           <AgentBadge agent={s.agent} compact />
           <span className="row-title">{displayName(s)}</span>
+          {s.unread && !selected && <span className="unread-dot" title="New: it answered while you were in another chat" aria-label="New answer" />}
           <span className="row-time">{timeAgo(s.statusSince)}</span>
         </span>
         <span className="row-folder">
@@ -534,6 +535,15 @@ function SessionHeader({
                 </button>
               )}
               {s.limit.until && s.autoContinue && ', continues by itself'}
+              {s.managed &&
+                !s.handedTo &&
+                !s.team &&
+                AGENT_KINDS.filter((a) => a !== asAgent(s.agent)).map((a) => (
+                  <button key={a} className="link-btn" title={`A new ${AGENT_LABEL[a]} chat goes on with this work now, with a handover made from this conversation`} onClick={() => void wrap(hub.limitHandover(s.id, a))}>
+                    {AGENT_LABEL[a]} goes on
+                  </button>
+                ))}
+              {s.handedTo && `, ${AGENT_LABEL[s.handedTo.agent]} took it over`}
             </span>
           )}
           {onOtherAgent &&

@@ -28,7 +28,7 @@ import { MicrosoftManager, codexMailPrompt, microsoftGuard } from './microsoft';
 import { Autopilot } from './autopilot';
 import { UndoStore } from './undo';
 import { UsageTracker } from './usage';
-import { codexLogin, codexState, github, githubLogin, githubLogout, githubPublish, githubUseIdentity, installTool, refreshPath, remoteInfo, secretScan, setVisibility, tools } from './setup';
+import { codexCommand, codexLogin, codexState, github, githubLogin, githubLogout, githubPublish, githubUseIdentity, installTool, refreshPath, remoteInfo, secretScan, setVisibility, tools } from './setup';
 import { CODEX_HOME, codexRolloutFiles, findCodexRollout, latestCodexLimits } from './codex';
 import { geminiBrainDir, geminiCommand, geminiConversationDir, geminiHooksState, geminiLogin, geminiState, geminiTokensToday, geminiUsage, installGeminiHooks, uninstallGeminiHooks } from './gemini';
 import { HOOK_PORT } from './hooks';
@@ -46,6 +46,7 @@ import { IMonitoringManager, type IMonitoringProblems } from './imonitoring';
 import { UpdateChecker } from './updates';
 import { CodexUpdater } from './codexupdate';
 import { ScheduleManager } from './schedules';
+import { ProjectNotes } from './notes';
 import { branchInfo, mergeBranch, removeCopy } from './team';
 import { managerPrompt, TeamManager } from './teams';
 import { OpenChats, fromChatPrompt, openChatsPrompt } from './openchats';
@@ -85,6 +86,7 @@ let imon: IMonitoringManager | undefined;
 let updates: UpdateChecker;
 let codexUpdates: CodexUpdater;
 let schedules: ScheduleManager;
+let notes: ProjectNotes;
 /** Instances started by a scheduled task: instance id → the task. */
 const scheduleRuns = new Map<string, { id: string; name: string }>();
 let prefs: PrefsStore;
@@ -405,6 +407,7 @@ function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Pr
   if ('projectsRoot' in c && c.projectsRoot !== undefined && typeof c.projectsRoot !== 'string') delete c.projectsRoot;
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
   if ('geminiApprovals' in c && !['ask', 'read', 'all'].includes(String(c.geminiApprovals))) delete c.geminiApprovals;
+  if ('limitHandover' in c && !['off', 'auto', 'claude', 'codex', 'gemini'].includes(String(c.limitHandover))) delete c.limitHandover;
   if ('sounds' in c) {
     const s = c.sounds as Record<string, unknown> | undefined;
     if (!s || typeof s !== 'object') delete c.sounds;
@@ -501,6 +504,11 @@ function syncCollections(hubDir: string): Record<string, Collection> {
         if (done.length) send('hub:prompts', prompts.set(list));
         return done;
       },
+    },
+    projectNotes: {
+      group: 'conversations',
+      read: () => notes.syncItems(),
+      apply: (set, del) => notes.applySynced(set, del),
     },
     schedules: {
       group: 'settings',
@@ -716,6 +724,8 @@ async function init() {
   // Started again after an update, the start at sign-in points at this copy of the app.
   applyOpenAtLogin();
   schedules = new ScheduleManager(path.join(hubDir, 'schedules.json'), runSchedule);
+  notes = new ProjectNotes(path.join(hubDir, 'project-notes.json'));
+  notes.on('changed', () => send('hub:projectNotes', notes.groups()));
   schedules.on('changed', (l: Schedule[]) => send('hub:schedules', l));
   // Missed while iAgentHub was not running: the user is told and can start them (the main window shows them too).
   schedules.on('missed', (list: Schedule[]) => {
@@ -793,6 +803,8 @@ async function init() {
   autopilot = new Autopilot(manager, () => usage.state(), {
     created: (id) => selectChat(id),
     name: displayName,
+    handover: () => prefs.data.limitHandover ?? 'off',
+    agentReady: (a) => (a === 'codex' ? !!codexCommand() : a === 'gemini' ? !!geminiCommand() : true),
     notice: (title, body, id) => {
       if (prefs.data.notifications === false || !Notification.isSupported()) return;
       const n = new Notification({ title, body });
@@ -971,6 +983,7 @@ async function init() {
       return crossChecks.guard(hubId, tool, (p.tool_input ?? {}) as Record<string, unknown>);
     },
     onSchedules: (c) => handleSchedules(c),
+    onNotes: (c) => handleNotes(c),
     onReview: async (c) => {
       const v = c.headers['x-iagenthub-review'];
       const token = String((Array.isArray(v) ? v[0] : v) ?? '').trim();
@@ -1135,7 +1148,10 @@ function createWindow() {
       if (win && !win.isDestroyed()) win.webContents.reload();
     }, 400);
   });
-  win.on('focus', () => win?.flashFrame(false));
+  win.on('focus', () => {
+    win?.flashFrame(false);
+    markRead(selectedId);
+  });
   // A hang of the window is noted once, with what it is stuck in; Windows' own notice and iAgentHub's check both lead here.
   let hungAt = 0;
   const hung = (why: string) => {
@@ -1553,6 +1569,24 @@ function runSchedule(s: Schedule): string {
   return manager.create({ cwd, agent: s.agent, prompt: withoutContext(s, why), name: s.name, cols: 140, rows: 38 });
 }
 
+/** An agent reading or adding the notes of its project (/notes, /notes/delete). */
+async function handleNotes(c: AccessCall & { method: string }): Promise<{ status: number; text: string }> {
+  const v = c.headers['x-iagenthub-notes'];
+  const token = String((Array.isArray(v) ? v[0] : v) ?? '').trim();
+  const me = manager.list().find((x) => x.id === c.hubId && x.managed);
+  if (!me || !notes || !manager.notesTokenMatches(c.hubId, token))
+    return { status: 403, text: 'Only a chat started in iAgentHub can use project notes. Send the headers X-iAgentHub-Id and X-iAgentHub-Notes.' };
+  if (c.method === 'GET') return { status: 200, text: notes.answer(me.cwd) };
+  if (c.route === '/notes/delete') {
+    const h = c.headers['x-id'];
+    const id = notes.resolve(me.cwd, String((Array.isArray(h) ? h[0] : h) ?? ''));
+    if (!id || !notes.remove(id, me.cwd)) return { status: 404, text: 'This project has no note with that id. Read /notes for the ids.' };
+    return { status: 200, text: 'Removed.' };
+  }
+  const n = notes.add(me.cwd, c.body, { agent: asAgent(me.agent), chat: displayName(me), device: devices?.name ?? os.hostname() });
+  return { status: 200, text: `Added as [${n.id.slice(0, 8)}]. Every agent of this project sees it from now on, also on the user's other computers.` };
+}
+
 /** A chat planning a task at a set time (/schedules/new, /schedules/list, /schedules/delete). */
 async function handleSchedules(c: AccessCall & { method: string }): Promise<{ status: number; text: string }> {
   const v = c.headers['x-iagenthub-schedule'];
@@ -1654,6 +1688,13 @@ function askOpenChat(a: { opener: string; name: string; agent: string; folder: s
   return p;
 }
 
+/** The chat is open in front of you: what it answered is seen. */
+function markRead(id: string | null | undefined) {
+  if (!id) return;
+  const s = manager.list().find((x) => x.id === id);
+  if (s?.unread) manager.patch(id, { unread: undefined });
+}
+
 function onStatus(s: HubSession, prev: string) {
   teams?.onStatus(s, prev);
   openChats?.onStatus(s, prev);
@@ -1683,6 +1724,8 @@ function onStatus(s: HubSession, prev: string) {
   // Not when you see it: in front in the main window, or in the window it was moved to while that one is in front.
   const movedTo = extras.get(detachedMap()[s.id] ?? -1)?.win;
   if (movedTo ? movedTo.isFocused() : win?.isFocused() && selectedId === s.id) return;
+  // Marked in the list until you open it, so an answer that came while you were in another chat is not missed.
+  if (s.managed && !s.unread) manager.patch(s.id, { unread: true });
 
   if (!win?.isFocused()) win?.flashFrame(true);
   playAlert(kind);
@@ -1746,7 +1789,7 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'sounds', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'sounds', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'limitHandover', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin'];
     const clean = cleanPrefs(patch ?? {}, allowed);
     prefs.set(clean);
     if ('openAtLogin' in clean) applyOpenAtLogin();
@@ -1897,6 +1940,23 @@ function registerIpc() {
       manager.killAll();
     }),
   );
+  ipcMain.handle('hub:projectNotes', () => notes.groups());
+  ipcMain.handle('hub:addProjectNote', (_e, project: string, name: string, text: string) => {
+    notes.addTo(String(project ?? ''), String(name ?? ''), String(text ?? ''), { device: devices?.name ?? os.hostname() });
+    return notes.groups();
+  });
+  ipcMain.handle('hub:addProjectNoteFor', (_e, cwd: string, text: string) => {
+    notes.add(path.resolve(String(cwd ?? '')), String(text ?? ''), { device: devices?.name ?? os.hostname() });
+    return notes.groups();
+  });
+  ipcMain.handle('hub:editProjectNote', (_e, id: string, text: string) => {
+    notes.edit(String(id ?? ''), String(text ?? ''));
+    return notes.groups();
+  });
+  ipcMain.handle('hub:removeProjectNote', (_e, id: string) => {
+    notes.remove(String(id ?? ''));
+    return notes.groups();
+  });
   ipcMain.handle('hub:schedules', () => schedules.all());
   ipcMain.handle('hub:saveSchedule', (_e, s: Schedule) => schedules.saveOne(s));
   ipcMain.handle('hub:deleteSchedule', (_e, id: string) => schedules.remove(String(id)));
@@ -2224,6 +2284,7 @@ function registerIpc() {
   ipcMain.handle('hub:queueRemove', (_e, id: string, item: string) => autopilot.remove(String(id), String(item)));
   ipcMain.handle('hub:queuePause', (_e, id: string, on: boolean) => autopilot.pause(String(id), !!on));
   ipcMain.handle('hub:autoContinue', (_e, id: string, on: boolean) => autopilot.autoContinue(String(id), !!on));
+  ipcMain.handle('hub:limitHandover', (_e, id: string, agent?: string) => autopilot.limitHandover(String(id), agent ? asAgent(agent) : undefined));
   ipcMain.handle('hub:handover', (_e, id: string) => autopilot.handover(String(id)));
   ipcMain.handle('hub:undoSteps', (_e, id: string) => undo.list(String(id)));
   ipcMain.handle('hub:undoStep', (_e, id: string, step: string) => {
@@ -2286,6 +2347,7 @@ function registerIpc() {
 
   ipcMain.on('hub:selected', (e, id: string | null) => {
     selectedId = id;
+    markRead(id);
     // A whole-app window remembers the chat it shows, to show it again at the next start.
     const w = BrowserWindow.fromWebContents(e.sender);
     const x = w ? extras.get(w.id) : undefined;

@@ -17,9 +17,10 @@ import { ConfirmButton, Toggle } from './ui';
 import { playSound } from './sounds';
 import type { SoundKind } from '../shared/types';
 import { DictationPanel } from './Dictation';
+import { ProjectNotesPanel } from './ProjectNotes';
 import { dateLabel, formatBytes } from './util';
 
-type Section = 'dictation' | 'browser' | 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'schedules' | 'updates' | 'programs' | 'github' | 'access' | 'imonitoring' | 'google' | 'microsoft' | 'projects' | 'status' | 'terminal' | 'about' | 'statistics';
+type Section = 'notes' | 'dictation' | 'browser' | 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'schedules' | 'updates' | 'programs' | 'github' | 'access' | 'imonitoring' | 'google' | 'microsoft' | 'projects' | 'status' | 'terminal' | 'about' | 'statistics';
 
 /** Settings in groups: what the app does, the agents, the accounts it connects to, where data is kept, and the app itself. */
 export const SECTIONS: { id: Section; label: string; group: string }[] = [
@@ -29,6 +30,7 @@ export const SECTIONS: { id: Section; label: string; group: string }[] = [
   { id: 'dictation', label: 'Voice dictation', group: 'General' },
   { id: 'agents', label: 'Claude, Codex and Gemini', group: 'Agents' },
   { id: 'browser', label: 'Browser', group: 'Agents' },
+  { id: 'notes', label: 'Project notes', group: 'Agents' },
   { id: 'prompts', label: 'Saved prompts', group: 'Agents' },
   { id: 'schedules', label: 'Scheduled tasks', group: 'Agents' },
   { id: 'statistics', label: 'Statistics', group: 'Agents' },
@@ -532,6 +534,7 @@ export function SettingsModal({
           {section === 'github' && <SetupPanel part="github" />}
           {section === 'agents' && <AgentsPanel prefs={prefs} onPrefs={onPrefs} />}
           {section === 'dictation' && <DictationPanel />}
+          {section === 'notes' && <ProjectNotesPanel />}
           {section === 'browser' && <BrowserPanel prefs={prefs} onPrefs={onPrefs} />}
           {section === 'telegram' && <TelegramPanel />}
           {section === 'prompts' && <PromptsPanel />}

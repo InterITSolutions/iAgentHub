@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import type { HubSession, QueuedMessage, UsageState } from '../shared/types';
+import type { AgentKind, HubSession, LimitHandover, QueuedMessage, UsageState } from '../shared/types';
+import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
+import { limitHandoverPrompt } from './handoff';
 import type { SessionManager } from './sessions';
 
 const CONTINUE = 'Continue where you left off.';
@@ -49,11 +51,21 @@ export class Autopilot {
   private failed = new Map<string, { n: number; next: number }>();
   private tries = new Map<string, number[]>();
   private handing = new Map<string, number>();
+  /** Limits already handed over (instance id and when the limit came), so it happens once. */
+  private handed = new Set<string>();
 
   constructor(
     private m: SessionManager,
     private usage: () => UsageState,
-    private o: { created: (id: string) => void; name: (s: HubSession) => string; notice: (title: string, body: string, id: string) => void },
+    private o: {
+      created: (id: string) => void;
+      name: (s: HubSession) => string;
+      notice: (title: string, body: string, id: string) => void;
+      /** What the user chose: hand the work over to another agent when a usage limit stops one (Settings → Claude, Codex and Gemini). */
+      handover?: () => LimitHandover;
+      /** The agent is installed on this computer. */
+      agentReady?: (a: AgentKind) => boolean;
+    },
   ) {
     m.on('status', (s: HubSession, prev: string) => {
       if (s.status === 'error') this.noteLimit(s);
@@ -111,6 +123,65 @@ export class Autopilot {
     const full = (s.agent === 'codex' ? [u.codex?.fiveHour, u.codex?.week] : s.agent === 'gemini' ? [u.gemini?.fiveHour, u.gemini?.week] : [u.fiveHour, u.week]).filter((w) => w && w.used >= 100 && w.resetsAt > now).map((w) => w!.resetsAt);
     const until = [s.agent === 'codex' || s.agent === 'gemini' ? undefined : limitReset(s.transcriptPath), full.length ? Math.max(...full) : undefined].find((t) => t && t > now);
     this.m.patch(s.id, { limit: { at: now, until } });
+    // Another agent goes on with the work right away, if the user wants that.
+    const choice = this.o.handover?.() ?? 'off';
+    if (choice === 'off' || s.team || s.reviewerOf) return;
+    const key = `${s.id}:${s.limit?.at ?? now}`;
+    if (this.handed.has(key)) return;
+    const to = this.pickAgent(s, choice);
+    if (!to) {
+      this.o.notice(`${this.o.name(s)}: usage limit`, `No other agent can take the work over now (not installed, or its limit is used up too).`, s.id);
+      return;
+    }
+    this.handed.add(key);
+    try {
+      this.limitHandover(s.id, to);
+    } catch (e) {
+      this.o.notice('The work could not be handed over', (e as Error).message, s.id);
+    }
+  }
+
+  /** How much of an agent's limits is used now (0 to 100); unknown counts as free. */
+  private used(a: AgentKind): number {
+    const u = this.usage();
+    const now = Date.now();
+    const ws = a === 'codex' ? [u.codex?.fiveHour, u.codex?.week] : a === 'gemini' ? [u.gemini?.fiveHour, u.gemini?.week] : [u.fiveHour, u.week];
+    return Math.max(0, ...ws.filter((w) => w && w.resetsAt > now).map((w) => w!.used));
+  }
+
+  /** The agent that takes the work over: the one the user chose, or with Auto the one with the most of its limits left. */
+  private pickAgent(s: HubSession, choice: LimitHandover | AgentKind): AgentKind | null {
+    const from = asAgent(s.agent);
+    const ok = (a: AgentKind) => a !== from && (this.o.agentReady?.(a) ?? true) && this.used(a) < 100;
+    if (choice === 'claude' || choice === 'codex' || choice === 'gemini') return ok(choice) ? choice : null;
+    return AGENT_KINDS.filter(ok).sort((a, b) => this.used(a) - this.used(b))[0] ?? null;
+  }
+
+  /**
+   * A usage limit stopped this instance: a new chat with another agent goes on with the work, with a handover made from
+   * the conversation. The stopped one stays as it is and does not continue by itself, so two agents do not work on the same files.
+   */
+  limitHandover(id: string, to?: AgentKind): string {
+    const s = this.get(id);
+    const agent = to ?? this.pickAgent(s, 'auto');
+    if (!agent) throw new Error('No other agent can take the work over now: it is not installed, or its limit is used up too.');
+    if (agent === asAgent(s.agent)) throw new Error(`This is already a ${AGENT_LABEL[agent]} chat.`);
+    if (this.o.agentReady && !this.o.agentReady(agent)) throw new Error(`${AGENT_LABEL[agent]} is not installed on this computer (Settings → Programs).`);
+    const base = this.o.name(s).replace(/ \((Claude|Codex|Gemini)\)$/, '');
+    const newId = this.m.create({
+      agent,
+      cwd: s.worktreePath && fs.existsSync(s.worktreePath) ? s.worktreePath : s.cwd,
+      name: `${base.slice(0, 60)} (${AGENT_LABEL[agent]})`,
+      openedBy: { id: s.id, name: base.slice(0, 60), byUser: true },
+      prompt: limitHandoverPrompt(s, agent),
+      cols: 140,
+      rows: 38,
+    });
+    if (s.group) this.m.setGroup([newId], s.group);
+    this.m.patch(s.id, { autoContinue: undefined, handedTo: { id: newId, agent } });
+    this.o.notice(`${base}: ${AGENT_LABEL[agent]} goes on`, `${AGENT_LABEL[asAgent(s.agent)]} reached its usage limit, so a new ${AGENT_LABEL[agent]} chat took the work over.`, newId);
+    this.o.created(newId);
+    return newId;
   }
 
   // ---------- handover ----------

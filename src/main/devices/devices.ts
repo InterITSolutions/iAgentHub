@@ -1810,8 +1810,9 @@ export class DeviceManager extends EventEmitter {
     const problem = folderProblem(folder) ?? folderProblem(theirs) ?? this.localFolderProblem(peerId, folder);
     if (problem) throw new Error(problem);
     if (!isDir(folder)) throw new Error(`The folder is not on ${this.name} any more: ${folder}`);
-    // Only a project this computer has conversations of: a paired computer can not ask for any folder it likes.
-    if (!(await this.index.list()).some((c) => under(c.cwd, folder))) throw new Error(`${folder} is not a project with conversations on ${this.name}.`);
+    // Only the very folder of a project this computer has conversations in: a paired computer can not ask for any folder it likes, nor one around a project.
+    const same = (a: string, b: string) => (process.platform === 'linux' ? path.resolve(a) === path.resolve(b) : path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase());
+    if (!(await this.index.list()).some((c) => same(c.cwd, folder))) throw new Error(`${folder} is not a project with conversations on ${this.name}.`);
     (this.data.files[peerId] ??= {})[folder] = theirs;
     this.save();
     this.emit('notice', `${this.peer(peerId)?.name ?? 'The other computer'} now keeps the files of ${path.basename(folder)} the same as here.`);

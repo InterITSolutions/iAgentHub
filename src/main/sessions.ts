@@ -16,6 +16,7 @@ import { codexCommand } from './setup';
 import { findGeminiTranscript, geminiBrainDir, geminiCommand, geminiFirstMessage, geminiPersonText, geminiTurns, readGeminiInfo, rememberGeminiFolder, writeGeminiSessionSettings, type GeminiApprovals } from './gemini';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 import { withCompact } from './compact';
+import { notesPrompt } from './notes';
 import { findTranscript, readTranscriptInfo, UsageTracker } from './transcripts';
 import type { UndoStore } from './undo';
 
@@ -69,6 +70,8 @@ interface Entry {
   reviewToken?: string;
   /** Key for planning tasks at a set time (/schedules/...). Not for a Cross-check chat. */
   scheduleToken?: string;
+  /** Key for the project's notes (/notes). */
+  notesToken?: string;
   // Codex: no hooks, so its conversation file is followed instead.
   codexSince?: number;
   codexFollower?: CodexFollower;
@@ -592,6 +595,8 @@ export class SessionManager extends EventEmitter {
   managerPrompt: () => string = () => '';
   /** How to open another chat with a task; set by the app. */
   openChatsPrompt: () => string = () => '';
+  /** Whether agents share project notes (Settings → Project notes); set by the app. */
+  projectNotes: () => boolean = () => true;
   /** How to plan a task at a set time; set by the app. */
   schedulesPrompt: () => string = () => '';
   /** What an agent is told about Cross-check; set by the app. */
@@ -902,7 +907,7 @@ export class SessionManager extends EventEmitter {
     // Any instance may open other chats when the user asks it, except one that was opened that way or works in a team.
     // A chat the user opened from another one (New chat from here) may open chats like any other.
     const opener = (!e.meta.openedBy || !!e.meta.openedBy.byUser) && !e.meta.team && !e.meta.reviewerOf;
-    const opens = (opener ? this.openChatsPrompt() : '') + (e.meta.reviewerOf ? '' : this.crossCheckPrompt(agent) + this.schedulesPrompt());
+    const opens = (opener ? this.openChatsPrompt() : '') + (e.meta.reviewerOf ? '' : this.crossCheckPrompt(agent) + this.schedulesPrompt()) + (this.projectNotes() ? notesPrompt(process.platform === 'win32') : '');
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
     const trustDirs = codex && this.claudeTrust() ? [...new Set([this.runDir(e.meta), path.resolve(e.meta.cwd)])] : [];
     // Gemini: iAgentHub's instructions are in a folder of the chat's own that agy reads at every start, also when a
@@ -927,6 +932,7 @@ export class SessionManager extends EventEmitter {
     e.chatsToken = opener ? randomBytes(32).toString('hex') : undefined;
     e.reviewToken = randomBytes(32).toString('hex');
     e.scheduleToken = e.meta.reviewerOf ? undefined : randomBytes(32).toString('hex');
+    e.notesToken = randomBytes(32).toString('hex');
     const env = childEnv(e.meta.id, e.token ?? '', spec.promptEnv, spec.sysEnv);
     if (e.teamToken) env.IAGENTHUB_TEAM_TOKEN = e.teamToken;
     else delete env.IAGENTHUB_TEAM_TOKEN;
@@ -935,6 +941,7 @@ export class SessionManager extends EventEmitter {
     env.IAGENTHUB_REVIEW_TOKEN = e.reviewToken;
     if (e.scheduleToken) env.IAGENTHUB_SCHEDULE_TOKEN = e.scheduleToken;
     else delete env.IAGENTHUB_SCHEDULE_TOKEN;
+    env.IAGENTHUB_NOTES_TOKEN = e.notesToken;
     delete env.IAGENTHUB_CODEX_EXE;
     delete env.IAGENTHUB_GEMINI_EXE;
     if (spec.exe) env[gemini ? 'IAGENTHUB_GEMINI_EXE' : 'IAGENTHUB_CODEX_EXE'] = spec.exe;
@@ -1419,7 +1426,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Changes fields the app keeps for an instance. */
-  patch(id: string, p: Partial<Pick<HubSession, 'queue' | 'queuePaused' | 'queueNote' | 'autoContinue' | 'limit'>>) {
+  patch(id: string, p: Partial<Pick<HubSession, 'queue' | 'queuePaused' | 'queueNote' | 'autoContinue' | 'limit' | 'handedTo' | 'unread'>>) {
     const e = this.entries.get(id);
     if (!e) return;
     Object.assign(e.meta, p);
@@ -1913,6 +1920,13 @@ export class SessionManager extends EventEmitter {
   /** A request to /review comes from that instance's own terminal. */
   reviewTokenMatches(id: string, token: string): boolean {
     const t = this.entries.get(id)?.reviewToken;
+    if (!t || !token || token.length !== t.length) return false;
+    return timingSafeEqual(Buffer.from(token), Buffer.from(t));
+  }
+
+  /** A request to /notes comes from that instance's own terminal. */
+  notesTokenMatches(id: string, token: string): boolean {
+    const t = this.entries.get(id)?.notesToken;
     if (!t || !token || token.length !== t.length) return false;
     return timingSafeEqual(Buffer.from(token), Buffer.from(t));
   }

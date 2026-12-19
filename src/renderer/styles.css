@@ -113,6 +113,10 @@ input, textarea { font: inherit; }
 }
 .row:hover { background: var(--ink-3); }
 .row.selected { background: var(--ink-3); border-color: var(--ink-4); }
+/* Answered while you were in another chat: stays marked until you open it. */
+.row.unread { background: color-mix(in srgb, var(--focus) 9%, transparent); border-color: color-mix(in srgb, var(--focus) 35%, transparent); }
+.row.unread .row-title { font-weight: 650; color: var(--text); }
+.unread-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 22%, transparent); }
 .signal {
   position: absolute; left: 5px; top: 10px; bottom: 10px; width: 3px; border-radius: 3px;
   background: var(--ended);

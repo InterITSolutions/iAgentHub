@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.49 (19 Dec 2026)
+
+- Project notes (Settings → Project notes): Claude, Codex and Gemini share what they learn about a project. Each reads the project's notes before it starts, and adds what the next chat should know: how to build and test, decisions you made, things to avoid. A note one agent writes is there for the others, also in new chats and on your other computers. See, add, change and remove them in Settings; notes never hold passwords or keys
+- When a usage limit stops an agent, another one can go on with the work (Settings → Claude, Codex and Gemini): Wait, Auto (the agent with the most of its limits left), or Claude, Codex or Gemini. The stopped agent can not write a handover any more, so iAgentHub makes one from its conversation: what you asked, in order, its last answers and the files it changed. The new chat opens under the stopped one, reads the project notes and the files, and goes on with the next step. Next to Usage limit you can also hand one over yourself
+- Unread chats: a chat that answered, stopped or asked something while you were in another one is marked in the list with a dot and a highlight until you open it, so with many chats you see at once where something new is
+- Sync files is stricter about names: a file from the other computer is never written into .git or another folder that is left out, also not through names Windows reads as the same folder. The other computer can turn on Sync files only for the very folder of a project with conversations here, not for a folder around it
+
 ## 1.6.48 (19 Dec 2026)
 
 - Sync files (Settings → Devices): the files of a project folder are kept the same on both paired computers, in both directions, each time they sync. Create with files makes the folder here and brings the files of a project that has no Git; Sync files does the same for a folder you chose; Create all with files does it for every project at once. Big files come over in pieces, the modification times stay, and .git, node_modules, dist, release and similar build folders are left out

@@ -324,6 +324,35 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
       </div>
       <p className="set-desc">Applies to Gemini chats started from now on; one that runs now keeps what it started with.</p>
 
+      <h3 className="setup-h">When a usage limit stops an agent</h3>
+      <div className="set-row">
+        <div className="set-text">
+          <div className="set-title">Another agent goes on with the work</div>
+          <div className="set-desc">
+            {(prefs.limitHandover ?? 'off') === 'off'
+              ? 'The chat waits until its limit is over (or continues by itself then, if you turned that on in its queue). You can still hand it over with the buttons next to Usage limit.'
+              : `A new ${prefs.limitHandover === 'auto' ? 'chat with the agent that has the most of its limits left' : `${prefs.limitHandover === 'codex' ? 'Codex' : prefs.limitHandover === 'gemini' ? 'Gemini' : 'Claude'} chat`} goes on right away. The stopped agent can not write a handover any more, so iAgentHub makes one from its conversation: what you asked, in order, its last answers and the files it changed. The new agent reads the project notes and the files and goes on with the next step. The stopped chat stays as it is and does not continue by itself, so two agents do not work on the same files. Not for teams and Cross-check.`}
+          </div>
+        </div>
+        <div className="set-ctl">
+          <div className="segmented" role="radiogroup" aria-label="When a usage limit stops an agent">
+            {(
+              [
+                ['off', 'Wait'],
+                ['auto', 'Auto'],
+                ['claude', 'Claude'],
+                ['codex', 'Codex'],
+                ['gemini', 'Gemini'],
+              ] as const
+            ).map(([v, l]) => (
+              <button key={v} type="button" role="radio" aria-checked={(prefs.limitHandover ?? 'off') === v} className={(prefs.limitHandover ?? 'off') === v ? 'on' : ''} onClick={() => onPrefs({ limitHandover: v })}>
+                {l}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
       <h3 className="setup-h">Cross-check</h3>
       <div className="set-row">
         <div className="set-text">
