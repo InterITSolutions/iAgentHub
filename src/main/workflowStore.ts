@@ -19,6 +19,20 @@ function text(s: string, max: number, label: string) {
   return s.trim();
 }
 
+/** Folders and files Git or an agent reads settings, hooks or instructions from. */
+const TOOL_DIR = /^\.(?:git|claude|codex|gemini|vscode|husky|github|cursor|idea)$/i;
+const TOOL_FILE = /^(?:claude(?:\.local)?\.md|agents\.md|gemini\.md|\.mcp\.json|\.gitmodules|\.gitattributes|\.npmrc|package\.json|\.env.*)$/i;
+
+/**
+ * A path a Save step must not write: a tool folder or file, also when Windows would write it under another spelling
+ * (trailing dots or spaces, short 8.3 names, alternate data streams).
+ */
+export function toolPath(rel: string): boolean {
+  const parts = rel.split(/[\\/]/).filter((p) => p !== '' && p !== '.');
+  if (parts.some((p) => /[.\s]$/.test(p) || /~\d/.test(p) || p.includes(':'))) return true;
+  return parts.some((p) => TOOL_DIR.test(p)) || TOOL_FILE.test(parts[parts.length - 1] ?? '');
+}
+
 /** One pass only. Text inside an answer is never interpreted as a template. */
 export function expand(message: string, cwd: string, outputs: Map<number, string>, step: number) {
   let length = 0;
@@ -92,8 +106,7 @@ export function cleanWorkflow(w: Workflow, id: string): Workflow {
       if (to === 'file' && (/^(?:[a-z]:)?[\\/]/i.test(file) || file.split(/[\\/]/).includes('..') || /[<>:"|?*]/.test(file.replace(/^[a-z]:/i, ''))))
         throw fail('Use a file inside the project, e.g. reports/today.md.');
       // Not where Git or an agent reads settings or hooks from: a saved result must never become something that runs.
-      if (to === 'file' && file.split(/[\\/]/).some((p) => /^\.(?:git|claude|codex|gemini|vscode|husky|github)$/i.test(p.trim())))
-        throw fail('Save to a folder of the project itself, not to .git or settings folders of tools.');
+      if (to === 'file' && toolPath(file)) throw fail('Save to a folder of the project itself, not to .git, settings folders or instruction files of tools.');
       steps.push({ kind: 'save', to, path: file, message, ...(to === 'file' && step.append === true ? { append: true } : {}) });
     } else {
       const sameAs = step.sameAs;

@@ -1,7 +1,7 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
-    version: '1.6.65',
+    version: '1.6.66',
     date: '20 Dec 2026',
     items: [
       "Workflows: Get data reads iMonitoring (read-only), a web address (GET) or a file of the project for the next steps; Save writes a result to a file in the project or the project notes",

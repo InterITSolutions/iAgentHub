@@ -38,6 +38,7 @@ import { codexCommand, codexLogin, codexState, github, githubLogin, githubLogout
 import { CODEX_HOME, codexRolloutFiles, findCodexRollout, latestCodexLimits } from './codex';
 import { geminiBrainDir, geminiCommand, geminiConversationDir, geminiHooksState, geminiLogin, geminiState, geminiTokensToday, geminiUsage, installGeminiHooks, runGemini, uninstallGeminiHooks } from './gemini';
 import { HOOK_PORT } from './hooks';
+import { workflowFetch } from './workflowFetch';
 import { ConvList } from './convlist';
 import { browserState, installChrome, installNode, openExtensionPage, removePlaywright, setupPlaywright } from './browser';
 import { buildDaily, dailyText } from './daily';
@@ -1125,7 +1126,7 @@ async function init() {
       if (r.status !== 200) throw new Error(`iMonitoring answered ${r.status}: ${r.text.slice(0, 300)}`);
       return r.text;
     },
-    fetchUrl: workflowFetch,
+    fetchUrl: (url) => workflowFetch(url, HOOK_PORT),
     note: (cwd, text, label) => {
       notes.add(cwd, text.slice(0, 4000), { device: label });
     },
@@ -1931,38 +1932,6 @@ async function takeOverAll(where: string): Promise<{ ids: string[]; missing: num
     problems = (e as Error).message;
   }
   return { ids: mine.map((s) => s.id), missing: keys.size - mine.length, ...(problems ? { problems } : {}) };
-}
-
-/**
- * A Get data step reading a web address: GET only, no cookies or keys of this app, at most 1 MB and 30 seconds.
- * iAgentHub's own port on this computer is not read: its requests need a chat's key.
- */
-async function workflowFetch(url: string): Promise<string> {
-  const u = new URL(url);
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('Use an http:// or https:// address.');
-  if (u.username || u.password) throw new Error('Do not put a user name or password in the address.');
-  const local = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(u.hostname.toLowerCase()) || /^127\./.test(u.hostname);
-  if (local && Number(u.port || (u.protocol === 'https:' ? 443 : 80)) === HOOK_PORT) throw new Error('This address is iAgentHub itself.');
-  const r = await fetch(u, { headers: { accept: 'application/json, text/plain;q=0.9, */*;q=0.5' }, redirect: 'error', signal: AbortSignal.timeout(30_000) })
-    .catch((e: Error & { cause?: Error }) => {
-      throw new Error(`${u.host} could not be read: ${e.name === 'TimeoutError' ? 'no answer in 30 seconds' : e.cause?.message || e.message}. Redirects are not followed; use the final address.`);
-    });
-  const reader = r.body?.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  if (reader) for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.length;
-    if (size > 1024 * 1024) {
-      void reader.cancel();
-      throw new Error('The answer is larger than 1 MB.');
-    }
-    chunks.push(value);
-  }
-  const body = Buffer.concat(chunks).toString('utf8');
-  if (!r.ok) throw new Error(`${u.host} answered ${r.status}: ${body.slice(0, 300)}`);
-  return body;
 }
 
 /** Claude asking to use a server. Only instances this app started may ask. */

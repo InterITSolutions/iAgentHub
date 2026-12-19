@@ -7,7 +7,7 @@ import type { RemoteChatStart, HubSession, RoutePreview, SavedWorkflow, Workflow
 import { agentChoiceLabel, AGENT_LABEL } from '../shared/agents';
 import type { SessionManager } from './sessions';
 import { isNetworkPath } from './media';
-import { expand, type WorkflowStore } from './workflowStore';
+import { expand, toolPath, type WorkflowStore } from './workflowStore';
 
 type Host = {
   devices(): Pick<DeviceManager, 'getState' | 'startChat' | 'chatAction' | 'remoteChats'>;
@@ -322,6 +322,10 @@ export class WorkflowRunner {
         const real = fs.realpathSync.native(dir);
         if (real !== root && !inside(real)) throw new Error('The file must be inside the project.');
         fs.mkdirSync(path.dirname(file), { recursive: true });
+        // The folder as it really is on disk (links, short names) must still not be a tool folder.
+        const realDir = fs.realpathSync.native(path.dirname(file));
+        if (realDir !== root && !inside(realDir)) throw new Error('The file must be inside the project.');
+        if (toolPath(path.join(path.relative(root, realDir), path.basename(file)))) throw new Error('Save to a folder of the project itself, not to .git, settings folders or instruction files of tools.');
         if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('The file is a link. Save to a plain file in the project.');
         if (step.append) fs.appendFileSync(file, (fs.existsSync(file) && fs.statSync(file).size ? '\n' : '') + message + '\n', 'utf8');
         else fs.writeFileSync(file, message + '\n', 'utf8');
