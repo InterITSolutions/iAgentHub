@@ -2274,7 +2274,7 @@ function askMonitoringChange(a: MonitoringChangeAsk): Promise<MonitoringChoice> 
         title: 'iMonitoring change',
         message: `${a.instance} (${AGENT_NAME[a.agent]}) asks to change iMonitoring`,
         detail:
-          `Tenant: ${a.tenant}\n${a.what}\n\nSent as: ${a.body.length > 1500 ? a.body.slice(0, 1500) + '…' : a.body}` +
+          `Tenant: ${a.tenant}\n${a.what}\n\nSent as: ${a.body}` +
           (a.timed ? '\n\n30 min lets this chat pause, resume, run checks and acknowledge alarms in this tenant without asking. Adding devices and sensors always asks.' : ''),
         buttons,
         defaultId: 1,

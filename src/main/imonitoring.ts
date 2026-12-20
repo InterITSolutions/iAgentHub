@@ -122,6 +122,8 @@ export type MonitoringChangeAsk = {
   timed: boolean;
 };
 export type MonitoringChoice = 'once' | '30m' | 'deny';
+/** A question out to the user; 'missing' when what it is about is not in the tenant, so nothing was asked. */
+type Asking = { at: number; askId: string; done: Promise<MonitoringChoice | 'missing'>; choice?: MonitoringChoice | 'missing' };
 
 export type CleanChange = {
   apiPath: string;
@@ -132,7 +134,8 @@ export type CleanChange = {
   what: (name: string) => string;
 };
 
-const MAX_CHANGE_BODY = 16_000;
+/** The whole body is shown to the user before it goes out, in iAgentHub and on Telegram, so it stays short enough for both. */
+const MAX_CHANGE_BODY = 2_500;
 const ID = '[A-Za-z0-9_-]{1,64}';
 /** A key in a body that looks like a credential: those are set in iMonitoring itself, never by an agent. */
 const SECRET_KEY = /pass(word|wd)?|secret|token|credential|private.?key|api.?key|community|^auth/i;
@@ -233,7 +236,7 @@ export function cleanChange(route: string, raw: string): CleanChange | { error: 
       text('probe_id', 64) ??
       text('group_id', 64) ??
       text('monitor_pack', 80) ??
-      text('notes', 2000) ??
+      text('notes', 1000) ??
       text('os_type', 40) ??
       (tags === undefined || (Array.isArray(tags) && tags.length <= 20 && tags.every((t) => typeof t === 'string' && t.length > 0 && t.length <= 40)) ? undefined : 'tags is a list of at most 20 short texts.');
     if (err) return { error: err };
@@ -245,7 +248,7 @@ export function cleanChange(route: string, raw: string): CleanChange | { error: 
       text('type', 64, true) ??
       text('name', 120) ??
       whole('interval_seconds', 30, 86400) ??
-      (o.config === undefined || (o.config && typeof o.config === 'object' && !Array.isArray(o.config) && JSON.stringify(o.config).length <= 8000) ? undefined : 'config is a JSON object of at most 8000 characters.');
+      (o.config === undefined || (o.config && typeof o.config === 'object' && !Array.isArray(o.config) && JSON.stringify(o.config).length <= 2000) ? undefined : 'config is a JSON object of at most 2000 characters.');
     if (err) return { error: err };
     const named = typeof o.name === 'string' && o.name ? ` "${short(o.name, 120)}"` : '';
     return { apiPath: '/api' + rest, body, timed: false, target: { kind: 'device', id: m[1] }, what: (name) => `Add a ${short(String(o.type), 64)} sensor${named} to device ${name}` };
@@ -744,7 +747,7 @@ export class IMonitoringManager extends EventEmitter {
   /** "30 min": this chat may make timed changes in this tenant without asking, until then. */
   private grants = new Map<string, number>();
   /** Questions out to the user, by chat and exact request, so asking again waits for the same answer. */
-  private asking = new Map<string, { at: number; done: Promise<MonitoringChoice>; choice?: MonitoringChoice }>();
+  private asking = new Map<string, Asking>();
 
   /** An agent's request: /imon lists the tenants, /imon/v1/... reads from one, POST makes a change the user allows. */
   async handle(call: { route: string; query: string; tenant: string; agent: AgentKind; instance: string; method?: string; body?: string; hubId?: string }): Promise<MonitoringReply> {
@@ -837,15 +840,26 @@ export class IMonitoringManager extends EventEmitter {
     const now = Date.now();
     for (const [k, v] of this.asking) if (now - v.at > 30 * 60_000) this.asking.delete(k);
     const grantKey = `${call.hubId}|${c.id}`;
+    // The question's id: iMonitoring sees the same key if this one answer were ever sent twice.
+    let idem: string = randomUUID();
     if (!(cc.timed && (this.grants.get(grantKey) ?? 0) > now)) {
       const sig = createHash('sha256').update([call.hubId, c.id, cc.apiPath, cc.body].join('\n')).digest('hex');
       let q = this.asking.get(sig);
       if (!q) {
-        if (!this.asker) return { status: 503, text: 'iAgentHub can not ask the user right now. Nothing was changed.' };
-        const named = cc.target ? await this.nameOf(c, key, cc.target) : { name: '' };
-        if ('missing' in named) return { status: 404, text: `There is no ${cc.target!.kind} ${cc.target!.id} in "${c.name}". Find the id with GET first. Nothing was changed.` };
-        const ask: MonitoringChangeAsk = { id: randomUUID(), hubId: call.hubId, agent: call.agent, instance: call.instance, tenant: c.name, what: cc.what(named.name), body: cc.body, timed: cc.timed };
-        const entry: { at: number; done: Promise<MonitoringChoice>; choice?: MonitoringChoice } = { at: now, done: this.asker(ask).catch(() => 'deny' as const) };
+        const asker = this.asker;
+        if (!asker) return { status: 503, text: 'iAgentHub can not ask the user right now. Nothing was changed.' };
+        const hubId = call.hubId;
+        const askId = randomUUID();
+        // Kept before anything is awaited, so an identical request that comes meanwhile waits for this same question.
+        const entry: Asking = {
+          at: now,
+          askId,
+          done: (async (): Promise<MonitoringChoice | 'missing'> => {
+            const named = cc.target ? await this.nameOf(c, key, cc.target) : { name: '' };
+            if ('missing' in named) return 'missing';
+            return asker({ id: askId, hubId, agent: call.agent, instance: call.instance, tenant: c.name, what: cc.what(named.name), body: cc.body, timed: cc.timed });
+          })().catch(() => 'deny' as const),
+        };
         void entry.done.then((ch) => (entry.choice = ch));
         this.asking.set(sig, entry);
         q = entry;
@@ -854,7 +868,15 @@ export class IMonitoringManager extends EventEmitter {
       const choice = q.choice ?? (await Promise.race([q.done, new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), this.askWaitMs)))]));
       clearTimeout(timer);
       if (!choice) return { status: 202, text: 'The user has not answered yet (in iAgentHub or on Telegram). Send the same request again, unchanged, to wait more. Nothing was changed yet.' };
+      if (choice === 'missing') {
+        this.asking.delete(sig);
+        return { status: 404, text: `There is no ${cc.target!.kind} ${cc.target!.id} in "${c.name}". Find the id with GET first. Nothing was changed.` };
+      }
+      // One answer is used once: another identical request that waited for it too does not make the change again.
+      if (this.asking.get(sig) !== q)
+        return { status: 409, text: 'An identical request that waited for the same answer already used it. Read the result back with GET; ask again only if it is needed once more.' };
       this.asking.delete(sig);
+      idem = q.askId;
       if (choice === 'deny') {
         this.addLog({ instance: call.instance, tenant: c.name, path: cc.apiPath.replace(/^\/api/, ''), method: 'POST', status: 0, note: 'not allowed' });
         return { status: 403, text: 'The user did not allow this change. Nothing was changed.' };
@@ -866,7 +888,7 @@ export class IMonitoringManager extends EventEmitter {
     const by = `iAgentHub: ${AGENT_NAME[call.agent]} in "${call.instance}"`.replace(/[^\x20-\x7e]/g, '?').slice(0, 200);
     let r: { status: number; body: string; type: string };
     try {
-      r = await this.fetchWith(c.url, key, cc.apiPath, { body: cc.body, headers: { 'Idempotency-Key': randomUUID(), 'X-Requested-By': by } });
+      r = await this.fetchWith(c.url, key, cc.apiPath, { body: cc.body, headers: { 'Idempotency-Key': idem, 'X-Requested-By': by } });
     } catch (e) {
       this.addLog({ instance: call.instance, tenant: c.name, path: shown, method: 'POST', status: 0, ms: Date.now() - started });
       return { status: 502, text: `${(e as Error).message} It is not known whether the change was made; read it back with GET before asking again.` };
