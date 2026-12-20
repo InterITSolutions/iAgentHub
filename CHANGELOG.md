@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.70 (20 Dec 2026)
+
+- A calmer header above each chat: the tools are grouped (Prompts and Queue, Files and Git), + Agent brings Codex, Gemini or Claude into the chat from one menu, and Open folder and New window are in the ⋯ menu. The chat's name has room again
+- The chat's status colours the top of its header: a thin line and a faint wash for working, needs you, done and error
+- Workflows have a page of their own: the Workflows button in the bar on the left, with Scheduled tasks on the next tab. Statistics are a tab of Today. Settings keeps only settings
+- The bar on the left shows the name under each icon: Chats, Groups, Teams, Projects, Overview, Workflows, Board, Today, History and Settings
+- Agent colours are calmer, so the status colours (working, needs you, done, error) stand out; Gemini is no longer the same blue as Working
+- The search field and the agent choice in Project notes have the dark look of the other fields
+
 ## 1.6.69 (20 Dec 2026)
 
 - iMonitoring: under a tenant, Let agents make changes (off until you turn it on). An agent can then pause and resume sensors and devices, run a check now, acknowledge an alarm, and add devices and sensors. Each change shows you what it does and to what, by name, in iAgentHub (or on the computer that started the chat) and on Telegram when server approvals from Telegram are on, and goes to iMonitoring only after you allow it: this change only, or 30 minutes for pausing, resuming, checks and alarms of that chat. Adding always asks. You see the whole change before you allow it, and one answer is used once. Bodies with credentials are refused, and the key needs the rights for it in iMonitoring

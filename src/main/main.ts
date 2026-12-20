@@ -1166,7 +1166,7 @@ async function init() {
     n.show();
   });
   schedules.on('arrived', (s: Schedule, from: string) => {
-    showNotice('New scheduled task on this computer', `${s.name || s.task.slice(0, 60)}, added on ${from}. See Settings → Scheduled tasks.`);
+    showNotice('New scheduled task on this computer', `${s.name || s.task.slice(0, 60)}, added on ${from}. See Workflows → Scheduled tasks.`);
   });
   schedules.on('started', (s: Schedule, id: string) => {
     // A workflow run id is never a chat id or a server grant.
@@ -2426,7 +2426,7 @@ async function handleSchedules(c: AccessCall & { method: string }): Promise<{ st
         (p.resume ? `It runs in this same chat, which goes on then with everything said in it.\n` : `It runs as a new ${who} chat in ${p.cwd}, which gets only the task.\n`) +
         `If iAgentHub is not running then, it still starts up to ${p.graceMinutes} minutes late; later, you are told and can start it.\n\n` +
         `The task, all of it:\n${p.task}\n\n` +
-        `It runs with everything ${who} may do in that chat. You can change or remove it in Settings → Scheduled tasks.`,
+        `It runs with everything ${who} may do in that chat. You can change or remove it in Workflows → Scheduled tasks.`,
       buttons: ['Plan it', 'No'],
       defaultId: 1,
       cancelId: 1,

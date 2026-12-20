@@ -20,9 +20,9 @@
 .wf-preview-text { white-space: pre-wrap; user-select: text; margin-top: 5px; line-height: 1.5; color: var(--text-2); }
 .wf-chip b { font-weight: 600; color: var(--text-3); }
 .wf-chip-note { color: var(--text-3); font-size: 11px; }
-.wf-chip.ag-claude { color: var(--claude); border-color: rgba(232, 138, 111, 0.3); background: rgba(232, 138, 111, 0.08); }
-.wf-chip.ag-codex { color: var(--codex); border-color: rgba(179, 156, 240, 0.32); background: rgba(179, 156, 240, 0.08); }
-.wf-chip.ag-gemini { color: var(--gemini); border-color: rgba(106, 169, 255, 0.32); background: rgba(106, 169, 255, 0.08); }
+.wf-chip.ag-claude { color: var(--claude); }
+.wf-chip.ag-codex { color: var(--codex); }
+.wf-chip.ag-gemini { color: var(--gemini); }
 .wf-chip.k-check { border-style: dashed; }
 .wf-chip.k-notify { color: var(--idle); border-color: rgba(116, 211, 154, 0.3); }
 .wf-chip.st-done, .wf-chip.st-skipped { opacity: .55; }

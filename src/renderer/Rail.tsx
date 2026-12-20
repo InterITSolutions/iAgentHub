@@ -53,6 +53,14 @@ const I = {
       <rect x="11.9" y="3" width="3.6" height="10" rx="1" />
     </>
   ),
+  workflows: (
+    <>
+      <rect x="2" y="2.5" width="5" height="4" rx="1" />
+      <rect x="11" y="7" width="5" height="4" rx="1" />
+      <rect x="2" y="11.5" width="5" height="4" rx="1" />
+      <path d="M7 4.5h2a1.5 1.5 0 0 1 1.5 1.5v1M7 13.5h2a1.5 1.5 0 0 0 1.5-1.5v-1" />
+    </>
+  ),
   overview: (
     <>
       <circle cx="9" cy="9" r="6" />
@@ -72,10 +80,12 @@ export function Icon({ name }: { name: keyof typeof I }) {
   );
 }
 
-function RailBtn({ icon, label, on, badge, warn, onClick }: { icon: keyof typeof I; label: string; on?: boolean; badge?: number; warn?: boolean; onClick: () => void }) {
+/** An icon with its name under it, so nobody has to hover to learn what it is; the tip adds the shortcut. */
+function RailBtn({ icon, text, label, on, badge, warn, onClick }: { icon: keyof typeof I; text: string; label: string; on?: boolean; badge?: number; warn?: boolean; onClick: () => void }) {
   return (
     <button className={`rail-btn ${on ? 'on' : ''}`} onClick={onClick} aria-label={label} aria-pressed={on} data-tip={label}>
       <Icon name={icon} />
+      <span className="rail-text" aria-hidden="true">{text}</span>
       {!!badge && <span className={`rail-badge ${warn ? 'warn' : ''}`}>{badge > 9 ? '9+' : badge}</span>}
     </button>
   );
@@ -91,6 +101,7 @@ export function Rail({
   onToday,
   onBoard,
   onOverview,
+  onWorkflows,
   onSettings,
 }: {
   view: SideView;
@@ -101,21 +112,23 @@ export function Rail({
   onToday: () => void;
   onBoard: () => void;
   onOverview: () => void;
+  onWorkflows: () => void;
   onSettings: () => void;
 }) {
   return (
     <nav className="rail" aria-label="Sections">
-      <RailBtn icon="instances" label={`Instances (${MOD}+Shift+1)`} on={view === 'instances'} badge={needsYou} warn onClick={() => onView('instances')} />
-      <RailBtn icon="groups" label={`Groups (${MOD}+Shift+2)`} on={view === 'groups'} onClick={() => onView('groups')} />
-      <RailBtn icon="teams" label={`Teams (${MOD}+Shift+3)`} on={view === 'teams'} badge={plans} warn onClick={() => onView('teams')} />
-      <RailBtn icon="projects" label={`Projects (${MOD}+Shift+4)`} on={view === 'projects'} onClick={() => onView('projects')} />
+      <RailBtn icon="instances" text="Chats" label={`Instances (${MOD}+Shift+1)`} on={view === 'instances'} badge={needsYou} warn onClick={() => onView('instances')} />
+      <RailBtn icon="groups" text="Groups" label={`Groups (${MOD}+Shift+2)`} on={view === 'groups'} onClick={() => onView('groups')} />
+      <RailBtn icon="teams" text="Teams" label={`Teams (${MOD}+Shift+3)`} on={view === 'teams'} badge={plans} warn onClick={() => onView('teams')} />
+      <RailBtn icon="projects" text="Projects" label={`Projects (${MOD}+Shift+4)`} on={view === 'projects'} onClick={() => onView('projects')} />
       <div className="rail-sep" />
-      <RailBtn icon="history" label={`Past conversations (${MOD}+Shift+H)`} onClick={onHistory} />
-      <RailBtn icon="today" label="Today: what was done, by project" onClick={onToday} />
-      <RailBtn icon="board" label="Board: all instances by what they are doing" onClick={onBoard} />
-      <RailBtn icon="overview" label="Overview" onClick={onOverview} />
+      <RailBtn icon="overview" text="Overview" label={`Overview: every chat on one map (${MOD}+Shift+O)`} onClick={onOverview} />
+      <RailBtn icon="workflows" text="Workflows" label="Workflows and scheduled tasks" onClick={onWorkflows} />
+      <RailBtn icon="board" text="Board" label="Board: all instances by what they are doing" onClick={onBoard} />
+      <RailBtn icon="today" text="Today" label="Today: what was done, by project, and statistics" onClick={onToday} />
+      <RailBtn icon="history" text="History" label={`Past conversations (${MOD}+Shift+H)`} onClick={onHistory} />
       <div className="rail-fill" />
-      <RailBtn icon="settings" label={`Settings (${MOD}+,)`} onClick={onSettings} />
+      <RailBtn icon="settings" text="Settings" label={`Settings (${MOD}+,)`} onClick={onSettings} />
     </nav>
   );
 }

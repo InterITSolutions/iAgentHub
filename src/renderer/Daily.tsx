@@ -4,11 +4,13 @@ import type { Daily } from '../shared/types';
 import { AgentBadge } from './Agents';
 import { errorText, hub } from './api';
 import { Modal } from './Modals';
+import { StatsPanel } from './Stats';
 import { statusLabelOf } from './util';
 import './daily.css';
 
 /** What was done on a day, by project. */
-export function DailyModal({ onSelect, onClose }: { onSelect: (id: string) => void; onClose: () => void }) {
+export function DailyModal({ onSelect, onClose, tab }: { onSelect: (id: string) => void; onClose: () => void; tab?: 'day' | 'stats' }) {
+  const [view, setView] = useState<'day' | 'stats'>(tab ?? 'day');
   const [day, setDay] = useState(() => localDay(new Date()));
   const [data, setData] = useState<Daily | null>(null);
   const [err, setErr] = useState('');
@@ -30,7 +32,21 @@ export function DailyModal({ onSelect, onClose }: { onSelect: (id: string) => vo
   const label = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }).format(dayStart(day));
   const move = (n: number) => setDay(localDay(moveDay(dayStart(day), n)));
   return (
-    <Modal title={day === today ? 'Today' : 'Day'} onClose={onClose} wide className="daily-modal">
+    <Modal title={view === 'stats' ? 'Statistics' : day === today ? 'Today' : 'Day'} onClose={onClose} wide className={`daily-modal ${view === 'stats' ? 'stats-view' : ''}`}>
+      <div className="page-tabs" role="tablist" aria-label="Today and statistics">
+        <button role="tab" aria-selected={view === 'day'} className={view === 'day' ? 'on' : ''} onClick={() => setView('day')}>
+          Day by day
+        </button>
+        <button role="tab" aria-selected={view === 'stats'} className={view === 'stats' ? 'on' : ''} onClick={() => setView('stats')}>
+          Statistics
+        </button>
+      </div>
+      {view === 'stats' ? (
+        <div className="daily daily-stats" role="tabpanel">
+          <StatsPanel />
+        </div>
+      ) : (
+      <>
       <div className="daily-bar">
         <button className="btn small ghost" onClick={() => move(-1)} aria-label="Previous day">
           ‹
@@ -85,6 +101,8 @@ export function DailyModal({ onSelect, onClose }: { onSelect: (id: string) => vo
           </section>
         ))}
       </div>
+      </>
+      )}
     </Modal>
   );
 }

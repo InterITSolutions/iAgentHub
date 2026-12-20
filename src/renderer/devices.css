@@ -26,6 +26,9 @@
 .notes-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .notes-search { flex: 1 1 220px; min-width: 160px; }
 .notes-tools select { width: auto; }
+/* The same dark fields as the rest of the app. */
+.notes-search, .notes-tools select { color: var(--text); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); padding: 6px 10px; font: inherit; font-size: 12.5px; outline: none; }
+.notes-search:focus, .notes-tools select:focus { border-color: var(--focus); }
 .notes-add, .notes-edit { display: flex; flex-direction: column; gap: 6px; }
 .notes-add textarea, textarea.notes-edit { width: 100%; resize: vertical; font: inherit; font-size: 12.5px; line-height: 1.5; padding: 8px 10px; color: var(--text); background: var(--ink-0); border: 1px solid var(--line); border-radius: var(--radius-s); outline: none; }
 .notes-add textarea:focus, textarea.notes-edit:focus { border-color: var(--focus); }

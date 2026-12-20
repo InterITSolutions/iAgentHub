@@ -850,7 +850,7 @@ export function MissedTasksBar({ onError }: { onError: (m: string) => void }) {
           </button>
         </div>
       ))}
-      {missed.length > 4 && <div className="missed-row muted small">and {missed.length - 4} more in Settings → Scheduled tasks</div>}
+      {missed.length > 4 && <div className="missed-row muted small">and {missed.length - 4} more in Workflows → Scheduled tasks</div>}
     </div>
   );
 }

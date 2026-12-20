@@ -1,8 +1,10 @@
 /* ---------- agents: Claude and Codex ---------- */
 :root {
-  --claude: #e88a6f;
-  --codex: #b39cf0;
-  --gemini: #6aa9ff;
+  /* Agent colours are calmer than the status colours: the status (working, needs you, done, error) is what the eye
+     should find first, the agent second. Gemini is a grey-blue so it is not read as Working (cyan). */
+  --claude: #d99a84;
+  --codex: #ab9cd9;
+  --gemini: #8fa9d4;
 }
 
 .agent-badge {
@@ -11,9 +13,10 @@
   border: 1px solid transparent;
 }
 .agent-badge.compact { min-width: 22px; padding: 0 4px; height: 16px; font-size: 10px; }
-.agent-badge.ag-claude { color: var(--claude); background: rgba(232, 138, 111, 0.12); border-color: rgba(232, 138, 111, 0.28); }
-.agent-badge.ag-codex { color: var(--codex); background: rgba(179, 156, 240, 0.12); border-color: rgba(179, 156, 240, 0.3); }
-.agent-badge.ag-gemini { color: var(--gemini); background: rgba(106, 169, 255, 0.12); border-color: rgba(106, 169, 255, 0.3); }
+.agent-badge.ag-claude, .agent-badge.ag-codex, .agent-badge.ag-gemini { background: rgba(255, 255, 255, 0.04); border-color: var(--ink-4); }
+.agent-badge.ag-claude { color: var(--claude); }
+.agent-badge.ag-codex { color: var(--codex); }
+.agent-badge.ag-gemini { color: var(--gemini); }
 .row-top { align-items: center; }
 .row-top .agent-badge { align-self: center; }
 

@@ -253,17 +253,31 @@ code { font-family: 'JetBrains Mono', Consolas, monospace; font-size: 11.5px; }
 .warn-text { color: var(--waiting); }
 
 /* ---------- rail: the narrow bar on the far left ---------- */
-.rail { width: var(--rail-w); flex: none; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 0; background: var(--ink-1); border-right: 1px solid var(--line); }
-.rail-btn { position: relative; width: 38px; height: 38px; display: grid; place-items: center; border: 0; border-radius: 10px; background: none; color: var(--text-3); cursor: pointer; }
+.rail { width: var(--rail-w); flex: none; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 0; background: var(--ink-1); border-right: 1px solid var(--line); overflow-y: auto; overflow-x: clip; scrollbar-width: none; }
+.rail::-webkit-scrollbar { display: none; }
+.rail-btn { position: relative; flex: none; width: 58px; height: 46px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border: 0; border-radius: 10px; background: none; color: var(--text-3); cursor: pointer; }
+.rail-text { font-size: 10px; line-height: 1; letter-spacing: 0.01em; white-space: nowrap; }
 .rail-btn:hover { color: var(--text); background: var(--ink-3); }
 .rail-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .rail-btn.on { color: var(--text); background: var(--ink-3); }
-.rail-btn.on::before { content: ''; position: absolute; left: -7px; top: 9px; bottom: 9px; width: 3px; border-radius: 0 3px 3px 0; background: var(--text); }
+.rail-btn.on::before { content: ''; position: absolute; left: -4px; top: 11px; bottom: 11px; width: 3px; border-radius: 0 3px 3px 0; background: var(--focus); }
+.rail-btn.on { color: var(--text); }
+.rail-btn.on svg { color: var(--focus); }
 .rail-btn::after { content: attr(data-tip); position: absolute; left: calc(100% + 10px); top: 50%; transform: translateY(-50%); white-space: nowrap; padding: 5px 9px; border-radius: 6px; background: var(--ink-4); color: var(--text); font-size: 12px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4); opacity: 0; pointer-events: none; transition: opacity 0.12s; z-index: 70; }
 .rail-btn:hover::after, .rail-btn:focus-visible::after { opacity: 1; transition-delay: 0.35s; }
-.rail-badge { position: absolute; top: 3px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; background: var(--ink-4); color: var(--text); }
+.rail-badge { position: absolute; top: 2px; right: 8px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; background: var(--ink-4); color: var(--text); }
 .rail-badge.warn { background: var(--waiting); color: #1b1504; }
-.rail-sep { width: 22px; height: 1px; margin: 6px 0; background: var(--line); }
+.rail-sep { flex: none; width: 30px; height: 1px; margin: 5px 0; background: var(--line); }
+
+/* Tabs at the top of a page (Workflows and scheduled tasks; Today and statistics). */
+.page-tabs { display: flex; gap: 4px; padding: 10px 20px 0; border-bottom: 1px solid var(--line); }
+.page-tabs button { position: relative; border: none; background: none; padding: 8px 12px 10px; color: var(--text-2); cursor: pointer; font-size: 13px; }
+.page-tabs button:hover { color: var(--text); }
+.page-tabs button.on { color: var(--text); font-weight: 500; }
+.page-tabs button.on::after { content: ''; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--focus); }
+.auto-body { height: min(calc(100vh - 210px), 940px); }
+.daily-modal .page-tabs { padding-top: 6px; }
+.modal.daily-modal.stats-view { width: min(1100px, calc(100vw - 48px)); }
 .rail-fill { flex: 1; }
 
 /* ---------- panels next to the rail ---------- */

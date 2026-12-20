@@ -636,7 +636,7 @@ function Guide({ open }: { open: boolean }) {
   return (
     <details className="wf-guide" open={open}>
       <summary>How a workflow works</summary>
-      <p>A workflow is a list of steps in a project. You set it up once and run it whenever you need it, by hand or at a set time (Settings → Scheduled tasks).</p>
+      <p>A workflow is a list of steps in a project. You set it up once and run it whenever you need it, by hand or at a set time (Scheduled tasks, next to Workflows).</p>
       <dl>
         <dt><span className="wf-chip k-agent">Agent</span></dt><dd>Gives a task to Claude, Codex or Gemini and waits until it has answered. Each one is an ordinary chat you can open: your instructions, project notes, Server access and Cross-check work as in any chat.</dd>
         <dt><span className="wf-chip k-check">Check</span></dt><dd>{HINT.check} Ask the agent to end its answer with words you can check, like "Looks good" or "Needs changes".</dd>

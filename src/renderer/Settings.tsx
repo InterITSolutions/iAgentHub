@@ -8,12 +8,10 @@ import { GooglePanel } from './Google';
 import { MicrosoftPanel } from './Microsoft';
 import { IMonitoringPanel } from './IMonitoring';
 import { AgentsPanel } from './Agents';
-import { PromptsPanel, SchedulesPanel, TelegramPanel, UpdatesPanel } from './Extras';
+import { PromptsPanel, TelegramPanel, UpdatesPanel } from './Extras';
 import { SetupPanel } from './Setup';
-import { WorkflowsPanel } from './Workflows';
 import { RolesPanel } from './Roles';
 import { DevicesPanel } from './Devices';
-import { StatsPanel } from './Stats';
 import { BrowserPanel } from './Browser';
 import { ConfirmButton, Toggle } from './ui';
 import { playSound } from './sounds';
@@ -22,9 +20,10 @@ import { DictationPanel } from './Dictation';
 import { ProjectNotesPanel } from './ProjectNotes';
 import { dateLabel, formatBytes } from './util';
 
-type Section = 'notes' | 'dictation' | 'browser' | 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'roles' | 'workflows' | 'schedules' | 'updates' | 'programs' | 'github' | 'access' | 'imonitoring' | 'google' | 'microsoft' | 'projects' | 'status' | 'terminal' | 'about' | 'statistics';
+type Section = 'notes' | 'dictation' | 'browser' | 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'roles' | 'updates' | 'programs' | 'github' | 'access' | 'imonitoring' | 'google' | 'microsoft' | 'projects' | 'status' | 'terminal' | 'about';
 
-/** Settings in groups: what the app does, the agents, the accounts it connects to, where data is kept, and the app itself. */
+/** Settings in groups: what the app does, the agents, the accounts it connects to, where data is kept, and the app itself.
+ *  Workflows, scheduled tasks and statistics are not settings: they have pages of their own (Automation.tsx, Daily.tsx). */
 export const SECTIONS: { id: Section; label: string; group: string }[] = [
   { id: 'terminal', label: 'Terminal and alerts', group: 'General' },
   { id: 'projects', label: 'Projects', group: 'General' },
@@ -35,9 +34,6 @@ export const SECTIONS: { id: Section; label: string; group: string }[] = [
   { id: 'notes', label: 'Project notes', group: 'Agents' },
   { id: 'prompts', label: 'Saved prompts', group: 'Agents' },
   { id: 'roles', label: 'Agent roles', group: 'Agents' },
-  { id: 'workflows', label: 'Workflows', group: 'Agents' },
-  { id: 'schedules', label: 'Scheduled tasks', group: 'Agents' },
-  { id: 'statistics', label: 'Statistics', group: 'Agents' },
   { id: 'github', label: 'GitHub', group: 'Connections' },
   { id: 'google', label: 'Google', group: 'Connections' },
   { id: 'microsoft', label: 'Microsoft', group: 'Connections' },
@@ -561,7 +557,6 @@ export function SettingsModal({
   onPrefs,
   onHooks,
   initialSection,
-  onRemote,
   onClose,
 }: {
   prefs: Prefs;
@@ -600,8 +595,6 @@ export function SettingsModal({
           {section === 'telegram' && <TelegramPanel />}
           {section === 'prompts' && <PromptsPanel />}
           {section === 'roles' && <RolesPanel />}
-          {section === 'workflows' && <WorkflowsPanel onRemote={onRemote} agent={prefs.defaultAgent ?? 'claude'} onClose={onClose} />}
-          {section === 'schedules' && <SchedulesPanel prefs={prefs} />}
           {section === 'updates' && <UpdatesPanel prefs={prefs} onPrefs={onPrefs} />}
           {section === 'access' && <AccessPanel prefs={prefs} onPrefs={onPrefs} />}
           {section === 'google' && <GooglePanel />}
@@ -610,7 +603,6 @@ export function SettingsModal({
           {section === 'projects' && <ProjectsSection prefs={prefs} onPrefs={onPrefs} />}
           {section === 'status' && <StatusSection hooks={hooks} onHooks={onHooks} />}
           {section === 'terminal' && <TerminalSection prefs={prefs} onPrefs={onPrefs} />}
-          {section === 'statistics' && <StatsPanel />}
           {section === 'about' && <AboutSection version={version} />}
         </div>
       </div>

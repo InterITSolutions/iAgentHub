@@ -1,6 +1,18 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.70',
+    date: '20 Dec 2026',
+    items: [
+      "A calmer header above each chat: the tools are grouped (Prompts and Queue, Files and Git), + Agent brings Codex, Gemini or Claude into the chat from one menu, and Open folder and New window are in the ⋯ menu. The chat's name has room again",
+      "The chat's status colours the top of its header: a thin line and a faint wash for working, needs you, done and error",
+      "Workflows have a page of their own: the Workflows button in the bar on the left, with Scheduled tasks on the next tab. Statistics are a tab of Today. Settings keeps only settings",
+      "The bar on the left shows the name under each icon: Chats, Groups, Teams, Projects, Overview, Workflows, Board, Today, History and Settings",
+      "Agent colours are calmer, so the status colours (working, needs you, done, error) stand out; Gemini is no longer the same blue as Working",
+      "The search field and the agent choice in Project notes have the dark look of the other fields",
+    ],
+  },
+  {
     version: '1.6.69',
     date: '20 Dec 2026',
     items: [

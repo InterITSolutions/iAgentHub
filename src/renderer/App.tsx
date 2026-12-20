@@ -23,13 +23,14 @@ import { SECTIONS, SettingsModal } from './Settings';
 import { BoardModal } from './Board';
 import { OverviewModal } from './Overview';
 import { DailyModal } from './Daily';
+import { AutomationModal, type AutomationTab } from './Automation';
 import { GroupMessageModal, GroupNotesModal, GroupToolsMenu, NO_INFO } from './GroupTools';
 import { Palette, type Command } from './Palette';
 import { CodexUpdateBanner, MissedTasksBar, PromptMenu, UpdateBanner } from './Extras';
 import { clock, QueueMenu } from './Queue';
 import { ReviewModal } from './Review';
 import { focusTerminalSoon, TerminalPane } from './TerminalPane';
-import { ConfirmButton } from './ui';
+import { ConfirmButton, MenuButton } from './ui';
 import { AgentBadge } from './Agents';
 import { CellHead, GridBar, gridBoxes, MAX_PANES, TeamModal, ViewMenu, type GridMode } from './Grid';
 import { GroupsPanel, Icon, ProjectsPanel, Rail, restoreSideWidth, SIDE_VIEWS, SideResizer, TeamsPanel, type SideView } from './Rail';
@@ -553,12 +554,23 @@ function SessionHeader({
               {s.handedTo && `, ${AGENT_LABEL[s.handedTo.agent]} took it over`}
             </span>
           )}
-          {onOtherAgent &&
-            AGENT_KINDS.filter((a) => a !== asAgent(s.agent)).map((a) => (
-              <button key={a} className="btn small ghost" onClick={() => onOtherAgent(a)} title={`Talk with ${AGENT_LABEL[a]} too: each keeps its own conversation; iAgentHub tells each what the other said`}>
-                + {AGENT_LABEL[a]}
-              </button>
-            ))}
+          {onOtherAgent && (
+            <MenuButton
+              label="+ Agent"
+              title="Bring another agent into this chat"
+              items={AGENT_KINDS.filter((a) => a !== asAgent(s.agent)).map((a) => ({
+                key: a,
+                label: (
+                  <>
+                    <AgentBadge agent={a} compact />
+                    <span>Talk with {AGENT_LABEL[a]} too</span>
+                  </>
+                ),
+                title: `Talk with ${AGENT_LABEL[a]} too: each keeps its own conversation; iAgentHub tells each what the other said`,
+                onClick: () => onOtherAgent(a),
+              }))}
+            />
+          )}
           {s.managed && s.alive && s.status === 'idle' && ctxPct >= 0.75 && (
             <button
               className="btn small ghost"
@@ -575,20 +587,21 @@ function SessionHeader({
               {handing ? 'Writing a handover…' : 'Continue in a new instance'}
             </button>
           )}
-          {onPrompt && <PromptMenu onPick={onPrompt} onManage={onManagePrompts} />}
-          {s.managed && s.alive && <QueueMenu s={s} others={others} onError={onError} />}
+          {(onPrompt || (s.managed && s.alive)) && (
+            <span className="tool-group">
+              {onPrompt && <PromptMenu onPick={onPrompt} onManage={onManagePrompts} />}
+              {s.managed && s.alive && <QueueMenu s={s} others={others} onError={onError} />}
+            </span>
+          )}
           {folder && (
-            <>
+            <span className="tool-group">
               <button className={`btn small ghost ${filesOn ? 'on' : ''}`} onClick={onFiles} title={`Files Claude changed, Git changes and the editor (${MOD}+Shift+E)`}>
-                Files{s.changedFiles?.length ? ` ${s.changedFiles.length}` : ''}
+                Files{s.changedFiles?.length ? <span className="btn-count">{s.changedFiles.length}</span> : ''}
               </button>
               <button className="btn small ghost" onClick={onGit} title={`${MOD}+Shift+G`}>
                 Git
               </button>
-              <button className="btn small ghost" onClick={() => void wrap(hub.openFolder(folder))}>
-                Open folder
-              </button>
-            </>
+            </span>
           )}
           {s.managed && s.ranThisRun && (splitOn || splitOptions.length > 0) && (
             <span className="split-wrap">
@@ -621,19 +634,25 @@ function SessionHeader({
               One terminal
             </button>
           )}
-          {onNewWindow && (
-            <button
-              className="btn small ghost"
-              onClick={onNewWindow}
-              title={
-                splitOn
-                  ? 'Another iAgentHub window with its own list, showing this chat, on another screen when there is one'
-                  : 'Another iAgentHub window with its own list, showing this chat, on another screen when there is one'
-              }
-            >
-              New window
-            </button>
-          )}
+          <MenuButton
+            label={
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                <circle cx="3" cy="7" r="1.3" fill="currentColor" />
+                <circle cx="7" cy="7" r="1.3" fill="currentColor" />
+                <circle cx="11" cy="7" r="1.3" fill="currentColor" />
+              </svg>
+            }
+            ariaLabel="More"
+            title="More"
+            className="icon-only"
+            items={[
+              ...(folder ? [{ key: 'folder', label: 'Open folder', title: folder, onClick: () => void wrap(hub.openFolder(folder)) }] : []),
+              ...(onNewWindow
+                ? [{ key: 'window', label: 'New window', title: 'Another iAgentHub window with its own list, showing this chat, on another screen when there is one', onClick: onNewWindow }]
+                : []),
+            ]}
+          />
+          {(s.managed || s.status === 'ended') && <span className="tool-sep" aria-hidden="true" />}
           {s.managed && s.alive && (
             <ConfirmButton label="Close" confirmLabel={s.status === 'working' ? 'It’s working! Close anyway?' : 'Close it?'} danger onConfirm={() => void wrap(hub.kill(s.id))} />
           )}
@@ -769,7 +788,7 @@ function InfoPanel({ s, onResume }: { s: HubSession; onResume: () => void }) {
   );
 }
 
-type ModalKind = 'new' | 'team' | 'review' | 'history' | 'settings' | 'git' | 'setup' | 'board' | 'overview' | 'daily' | null;
+type ModalKind = 'new' | 'team' | 'review' | 'history' | 'settings' | 'git' | 'setup' | 'board' | 'overview' | 'daily' | 'automation' | null;
 
 /**
  * The whole app. secondary: another window of it (on a second screen, say), with its own list and chat; things that
@@ -807,6 +826,17 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   const [filesOn, setFilesOn] = useState(false);
   const [openFiles, setOpenFiles] = useState<Record<string, string>>({});
   const [settingsSection, setSettingsSection] = useState<string | undefined>();
+  // Workflows, scheduled tasks and statistics have pages of their own; these say which tab opens.
+  const [autoTab, setAutoTab] = useState<AutomationTab>();
+  const [dailyTab, setDailyTab] = useState<'day' | 'stats'>();
+  const openAutomation = (tab: AutomationTab) => {
+    setAutoTab(tab);
+    setModal('automation');
+  };
+  const openDaily = (tab: 'day' | 'stats') => {
+    setDailyTab(tab);
+    setModal('daily');
+  };
   const [accessState, setAccessState] = useAccess();
   // Requests the user put off with Later. A new request opens the window again.
   const [laterIds, setLaterIds] = useState<string[]>([]);
@@ -884,7 +914,12 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
           if (cmd === 'view-review') setTimeout(() => setModal('review'), 600);
           return;
         }
-        if (['access', 'google', 'agents', 'telegram', 'prompts', 'schedules', 'updates', 'devices'].includes(cmd)) {
+        if (cmd === 'schedules' || cmd === 'workflows') {
+          setAutoTab(cmd);
+          setModal('automation');
+          return;
+        }
+        if (['access', 'google', 'agents', 'telegram', 'prompts', 'updates', 'devices'].includes(cmd)) {
           setSettingsSection(cmd);
           setModal('settings');
           return;
@@ -1217,7 +1252,10 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
       ...(selected?.managed && !selectedElsewhere
         ? [c('new-window', 'Move this chat to a new window', () => void hub.windowOpen('chats', [selected.id]).catch((e) => setToast(errorText(e))))]
         : []),
-      c('today', 'Today', () => setModal('daily')),
+      c('today', 'Today', () => openDaily('day')),
+      c('statistics', 'Statistics', () => openDaily('stats')),
+      c('workflows', 'Workflows', () => openAutomation('workflows')),
+      c('schedules', 'Scheduled tasks', () => openAutomation('schedules')),
       ...(selected ? [c('git', 'Git', () => setModal('git')), c('files', 'Files', () => setFilesOn(true))] : []),
       ...(selected?.managed && selected.alive
         ? savedPrompts.map((p): Command => ({ id: `p:${p.id}`, kind: 'Prompt', title: p.title, hint: `Prompt for ${displayName(selected)}`, run: () => typeInto(selected.id, p.text, p.send !== false) }))
@@ -1431,7 +1469,8 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
           needsYou={attention.length}
           plans={teams.filter((t) => t.plan && !t.ready).length}
           onHistory={() => setModal('history')}
-          onToday={() => setModal('daily')}
+          onToday={() => openDaily('day')}
+          onWorkflows={() => openAutomation('workflows')}
           onBoard={() => setModal('board')}
           onOverview={() => setModal('overview')}
           onSettings={() => setModal('settings')}
@@ -2006,7 +2045,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                 }}
               />
             );
-          return <DailyModal onSelect={go} onClose={close} />;
+          return <DailyModal tab={dailyTab} onSelect={go} onClose={close} />;
         })()}
       {modal === 'new' && (
         <NewSessionModal
@@ -2126,6 +2165,17 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
             if (ext) await hub.remove(ext.id);
             setModal(null);
             select(id);
+          }}
+        />
+      )}
+      {modal === 'automation' && prefs && (
+        <AutomationModal
+          tab={autoTab}
+          prefs={prefs}
+          onRemote={(peerId, id) => setRemote({ peerId, id })}
+          onClose={() => {
+            setModal(null);
+            focusTerminalSoon();
           }}
         />
       )}
