@@ -18,7 +18,9 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 - **No waiting for a limit.** When a usage limit stops a chat, another agent can go on with the work right away, with a handover made from the conversation.
 - **Your computers in sync.** Pair your PC and your laptop: conversations, settings, project files and Git projects stay the same, a chat from one computer can be continued on the other, and from your laptop you can start a chat that runs on your PC, which keeps working in the background.
 - **Safe server work.** Agents run commands on your servers through Remote Desktop Manager or Devolutions Server without ever seeing a password, only after you approve, and every command is listed.
-- **While you are away.** A queue of next messages, tasks at a set time, and Telegram: answer your agents from your phone.
+- **While you are away.** A queue of next messages, tasks at a set time, and Telegram: answer your agents from your phone, also by voice.
+- **iMonitoring for the agents.** They read your devices, alarms and security findings, look into new problems by themselves, and, where you allow it, pause sensors, run checks or add devices, each change only after your OK.
+- **Voice dictation.** Speak instead of typing, in Serbian, German and English, through your own speech server or OpenAI.
 - **Files, Git and an editor** next to each chat, with undo for what an agent changed.
 
 ## Screenshots
@@ -124,7 +126,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 
 ### Connections (all optional)
 
-- **Server access (Windows, optional).** Claude can run commands on servers saved in Remote Desktop Manager, over SSH or through the Proxmox API, without ever seeing their passwords. Optionally the servers come from a Devolutions Server or Devolutions Hub Business instead, with an application key, so Remote Desktop Manager does not have to be installed. You choose which servers it may ask for, and for each server whether Claude, Codex or both may ask, and approve each one for a single command, 30 minutes, 2 hours or 8 hours, or let a server run reading commands (or everything) without asking. Every command is listed. A server you tick is for Claude Code unless you choose otherwise.
+- **Server access (Windows and Mac, optional).** Claude can run commands on servers saved in Remote Desktop Manager, over SSH or through the Proxmox API, without ever seeing their passwords. Optionally the servers come from a Devolutions Server or Devolutions Hub Business instead, with an application key, so Remote Desktop Manager does not have to be installed. You choose which servers it may ask for, and for each server whether Claude, Codex or both may ask, and approve each one for a single command, 30 minutes, 2 hours or 8 hours, or let a server run reading commands (or everything) without asking. Every command is listed. A server you tick is for Claude Code unless you choose otherwise.
 - **iMonitoring (optional).** Connect your iMonitoring with an API key of a tenant (or several). Claude and Codex read its devices, alarms, history and, where iMonitoring gives them, its security findings (vulnerabilities) through iAgentHub without seeing the key, and every request is listed. Where you allow it, they can also pause and resume sensors, run a check, acknowledge an alarm or add a device, each change only after you allow it. A daily check can look at the alarms each morning and, with your approval, into the server behind one. Or let a chat look into each new problem by itself, reading only, and plan the fix as a maintenance time you approve.
 - **Google (optional).** Connect Gmail, Calendar, Drive, Docs and Sheets to Claude Code, Codex or both. Every email Claude writes gets your signature, either your Gmail signature exactly as it is or one saved in the app. An email is never sent without your OK.
 - **Microsoft 365 (optional).** Outlook mail and calendar, OneDrive, SharePoint and Teams through the agents' own accounts: the Microsoft 365 connector of your Claude account, and the Microsoft apps in Codex. iAgentHub never signs in to Microsoft. With Claude Code it adds your signature to Outlook mail and asks you before an email, a Teams message or a calendar change goes out.
@@ -134,6 +136,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 
 - **New versions.** iAgentHub tells you when a new release is out and, on Windows, installs it with one click. The installer says whether it installs or updates, and from which version to which.
 - **Everything in one data folder.** Settings shows where every piece of Claude data is stored and can move it into one folder that you back up.
+
 ## Install
 
 Download the latest version from [Releases](../../releases):
@@ -148,7 +151,7 @@ On first start iAgentHub checks for Claude Code, Git and GitHub CLI and installs
 
 ## Codex
 
-Settings → **Claude, Codex and Gemini** installs the Codex CLI (winget on Windows, Homebrew on Mac, npm if neither is there) and signs it in with your ChatGPT account in the browser. Choose there whether new instances start with Claude or Codex; the New instance window lets you pick each time.
+Settings → **Claude, Codex and Gemini** installs the Codex CLI (winget on Windows, Homebrew on Mac, npm if neither is there) and signs it in with your ChatGPT account in the browser. Choose there whether new instances start with Claude, Codex, Gemini or Auto; the New instance window lets you pick each time.
 
 iAgentHub looks for a newer Codex CLI on start and every six hours. A bar and a notification tell you once for each new version, and **Update Codex** updates it the same way it was installed. On Windows, close the Codex instances first; continue them afterwards.
 
@@ -188,7 +191,7 @@ To run one at a set time, choose **Workflow** in a task in **Settings → Schedu
 
 Choose which events send a message and whether only while you are away from iAgentHub. Reply to a message to type into that instance; a single key such as `1` or `y` is pressed as it is. `/list` (or just **list**) shows what runs with numbers, `/today` (or **today**) what was done today. **chat 2 your text** types into instance 2, and so does **chat two**, **čet dva** or **Chat zwei**; **chat** and the chat's name works too, for example *chat checkout, add the tests*. **chat 2** alone sends your next messages there. All of it works in a voice message, so you can talk to your chats. Say **send** after the chat, for example *chat 4, send, fix the login bug*, and it goes at once, without asking you to confirm what was heard. `/send 2 text` and `/2 text` still work. A message without a command goes to the instance you last wrote to, or to the only one running.
 
-**Approve server access from Telegram** is off by default. Turned on, a server request comes with the whole command and buttons to allow that command, allow 30 minutes, or refuse. The command and the server name and address then go through Telegram, and whoever has your unlocked phone can answer.
+**Approve server access from Telegram** is off by default. Turned on, a server request comes with the whole command and buttons to allow that command, allow 30 minutes, or refuse. A change an agent wants to make in iMonitoring comes the same way, with the whole change. The command, the server name and address, and the change then go through Telegram, and whoever has your unlocked phone can answer.
 
 What the instance answers to a message you send from Telegram comes back to the same chat, as a reply to your message, even while you are at the computer. So does a question it asks you next, or an error it stops with.
 
@@ -333,7 +336,7 @@ The secret is sealed with Windows' key store (DPAPI) and only goes to the helper
 
 iAgentHub can read an iMonitoring tenant for Claude and Codex: its devices, alarms and their history, and its security findings (risk per device, vulnerabilities with CVE, severity and the fixed version, and what to update) where iMonitoring gives them through its API. Settings → iMonitoring shows for each tenant whether they are there and whether the key may read them.
 
-1. In iMonitoring, open Settings → **API access** and create a key. Read access is enough.
+1. In iMonitoring, open Settings → **API access** and create a key. Read access is enough, unless you want step 6.
 2. In iAgentHub, open Settings → **iMonitoring**. Paste the address of your iMonitoring and the key, choose who may read it (Claude Code, Codex or both), and click **Connect**. iAgentHub checks the key and shows the tenant's name. Connect each tenant with its own key.
 3. Start a new instance and ask it, for example: "What alarms are active in iMonitoring, and what do they mean?"
 4. Optional: under a tenant, **Look into new problems by itself**. iAgentHub then reads iMonitoring every 15 minutes (or as often as you choose). A device at or above the risk score you set, a device at critical risk or a critical alarm opens a chat that looks into it, reading only, in iMonitoring and on the server, and tells you what is wrong and what to do. It offers to plan the fix as a maintenance time, which you approve. Each problem is looked into once. With **One chat per incident** (on by default), problems that come while that chat is still open (up to 12 hours) go into it, so you get one chat and one report instead of a new chat at every look.
@@ -367,7 +370,7 @@ With Claude Code, sending, forwarding or replying to an email, saving a draft, s
 
 ## Privacy
 
-iAgentHub has no account, no server and no tracking. It talks only to the programs on your computer and to the services you connect yourself: GitHub, Google, Microsoft (through Claude or Codex), iMonitoring, your servers, and for voice dictation your speech server, ours if you use it, or OpenAI. Its local endpoint listens only on `127.0.0.1` and refuses requests from web pages.
+iAgentHub has no account, no server and no tracking. It talks only to the programs on your computer and to the services you connect yourself: GitHub, Google, Microsoft (through Claude or Codex), Telegram, iMonitoring, your servers, your paired computers (directly, see [Devices](#devices)), and for voice dictation your speech server, ours if you use it, or OpenAI. Its local endpoint listens only on `127.0.0.1` and refuses requests from web pages.
 
 ## Where data is stored
 
@@ -381,6 +384,8 @@ iAgentHub has no account, no server and no tracking. It talks only to the progra
 | Gemini conversations | `~/.gemini/antigravity-cli`, kept by the Antigravity CLI; iAgentHub only reads them. |
 | Gemini hooks | `~/.gemini/config/hooks.json`: iAgentHub adds and removes only its own entry. |
 | Voice dictation | `dictation.json` in `<data folder>/iagenthub`, with the token, the Cloudflare Access service token and the API key encrypted by the operating system; `dictation-stats.json` beside it with the length and timing of the last 100 recordings. Recordings and their text are not kept. |
+| Settings, roles, scheduled tasks, saved prompts, groups | `prefs.json`, `roles.json`, `schedules.json`, `prompts.json` and `groups.json` in `<data folder>/iagenthub`. |
+| Telegram, Server access and iMonitoring | `telegram.json`, `access.json` and `imonitoring.json` in `<data folder>/iagenthub`, with the bot token and the iMonitoring keys encrypted by the operating system. Server passwords stay in Remote Desktop Manager or your Devolutions Server. |
 | Project notes | `project-notes.json` in `<data folder>/iagenthub`; synced to your paired computers. |
 | Workflows | `workflows.json` in `<data folder>/iagenthub`; synced to your paired computers. Their runs, schedules and which ones you checked here stay in the app folder, only on this computer. |
 | Paired computers | `devices.json` in the app folder (not the data folder), with the pairing keys encrypted by the operating system. |
@@ -421,6 +426,8 @@ npm ci
 npm start            # build and run
 npm run dist:win     # Windows installer and portable exe
 npm run dist:mac     # Mac, Apple Silicon (run on a Mac)
+npm run dist:mac-intel  # Mac, Intel (run on a Mac)
+npm run dist:linux   # AppImage and .deb
 ```
 
 - `src/main/`: the Electron main process (terminals, hooks, Git, server access, Google)
