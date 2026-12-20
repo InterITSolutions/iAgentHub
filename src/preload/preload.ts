@@ -114,6 +114,7 @@ const api: HubApi = {
   imonitoringRemove: (id) => ipcRenderer.invoke('hub:imonitoringRemove', id),
   imonitoringSetAgents: (id, agents) => ipcRenderer.invoke('hub:imonitoringSetAgents', id, agents),
   imonitoringRename: (id, name) => ipcRenderer.invoke('hub:imonitoringRename', id, name),
+  imonitoringSetChanges: (id, on) => ipcRenderer.invoke('hub:imonitoringSetChanges', id, on),
   imonitoringTest: (id) => ipcRenderer.invoke('hub:imonitoringTest', id),
   imonitoringSetWatch: (id, w) => ipcRenderer.invoke('hub:imonitoringSetWatch', id, w),
   onIMonitoring: (cb) => listen('hub:imonitoring', cb),

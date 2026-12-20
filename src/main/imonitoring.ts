@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,8 +8,9 @@ import type { AgentKind, IMonitoringConnection, IMonitoringLogItem, IMonitoringS
 
 /**
  * iMonitoring: the user's monitoring service, reached with an API key of one tenant (iMonitoring → Settings → API access).
- * Agents read devices, sensors, alarms and history through iAgentHub and never see the key. Only GET requests go out,
- * so a key that may also write (changes:write) is still only read with here.
+ * Agents read devices, sensors, alarms and history through iAgentHub and never see the key. Changes (pause and resume,
+ * run a check, acknowledge an alarm, add a device or a sensor) go out only for a tenant where the user turned them on,
+ * only the few kinds listed in cleanChange, and each one only after the user allowed it.
  */
 
 const ALL_AGENTS = AGENT_KINDS;
@@ -33,6 +34,8 @@ type Saved = {
     agents: AgentKind[];
     tenant?: { id: string; name?: string | null; slug?: string | null };
     addedAt: number;
+    /** Agents may ask for changes in this tenant; each one is shown to the user first. */
+    changes?: boolean;
     watch?: IMonitoringWatch;
   }[];
   /** Problems already handed to a chat, per tenant, so each is looked into once. */
@@ -102,6 +105,152 @@ export function cleanPath(route: string, query: string): string | null {
   if (rest.split('/').some((p) => p === '.' || p === '..')) return null;
   if (query.length > 2000) return null;
   return '/api' + rest + (query ? (query.startsWith('?') ? query : '?' + query) : '');
+}
+
+/** A change an agent asks for, as the user is shown it before anything goes to iMonitoring. */
+export type MonitoringChangeAsk = {
+  id: string;
+  hubId: string;
+  agent: AgentKind;
+  instance: string;
+  tenant: string;
+  /** One line, in plain words: what happens to what. */
+  what: string;
+  /** The body as it goes out. */
+  body: string;
+  /** Whether "30 min" may be offered: for pausing, resuming, checks and alarms, never for adding things. */
+  timed: boolean;
+};
+export type MonitoringChoice = 'once' | '30m' | 'deny';
+
+export type CleanChange = {
+  apiPath: string;
+  body: string;
+  timed: boolean;
+  /** What it is done to, looked up for its name before the user is asked. */
+  target?: { kind: 'sensor' | 'device' | 'alarm'; id: string };
+  what: (name: string) => string;
+};
+
+const MAX_CHANGE_BODY = 16_000;
+const ID = '[A-Za-z0-9_-]{1,64}';
+/** A key in a body that looks like a credential: those are set in iMonitoring itself, never by an agent. */
+const SECRET_KEY = /pass(word|wd)?|secret|token|credential|private.?key|api.?key|community|^auth/i;
+const DEVICE_KEYS = ['name', 'address', 'device_type', 'collection_location', 'probe_id', 'group_id', 'monitor_pack', 'tags', 'notes', 'os_type'];
+
+function secretIn(v: unknown, depth = 0): string | undefined {
+  if (depth > 8 || !v || typeof v !== 'object') return undefined;
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (SECRET_KEY.test(k)) return k;
+    const inner = secretIn(x, depth + 1);
+    if (inner) return inner;
+  }
+  return undefined;
+}
+
+function duration(min: number): string {
+  if (min % 1440 === 0) return `${min / 1440} day${min === 1440 ? '' : 's'}`;
+  if (min % 60 === 0) return `${min / 60} hour${min === 60 ? '' : 's'}`;
+  return `${min} minute${min === 1 ? '' : 's'}`;
+}
+
+/** The changes an agent may ask for, written the way the agent is told them. */
+export const CHANGE_HELP = [
+  'POST /v1/sensors/<id>/pause with {"duration_minutes": 1..10080, "reason": "..."}; POST /v1/sensors/<id>/resume with {}',
+  'POST /v1/devices/<id>/pause with {"duration_minutes": 1..10080, "reason": "..."} (all its sensors); POST /v1/devices/<id>/resume with {}',
+  'POST /v1/sensors/<id>/run-now with {}: runs its check now; GET /v1/sensors/<id>/run-now?job_id=<job id> then shows the result',
+  'POST /v1/alarms/<id>/acknowledge with {"note": "..."} (note optional)',
+  'POST /v1/devices with {"name": "...", "address": "..."} and optionally device_type, collection_location ("customer_probe" or "cloud"), probe_id, group_id, monitor_pack, tags (list), notes, os_type',
+  'POST /v1/devices/<id>/sensors with {"type": "..."} and optionally name, interval_seconds (30..86400), config (object)',
+];
+
+/** Whether a change is one iAgentHub makes, and its body as it goes out; anything else is refused with the reason. */
+export function cleanChange(route: string, raw: string): CleanChange | { error: string } {
+  const rest = route.replace(/^\/imon/, '');
+  let b: unknown = {};
+  if (raw.trim()) {
+    if (raw.length > MAX_CHANGE_BODY) return { error: `The body is too long (${MAX_CHANGE_BODY} characters at most).` };
+    try {
+      b = JSON.parse(raw);
+    } catch {
+      return { error: 'Send the body as JSON, for example {"duration_minutes": 60, "reason": "maintenance"}.' };
+    }
+  }
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return { error: 'The body must be a JSON object.' };
+  const o = b as Record<string, unknown>;
+  const secret = secretIn(o);
+  if (secret) return { error: `"${short(secret, 40)}" looks like a credential. Credentials are set in iMonitoring by the user, never through iAgentHub.` };
+  const only = (...keys: string[]) => {
+    const extra = Object.keys(o).filter((k) => !keys.includes(k));
+    return extra.length ? `Not taken in this body: ${extra.map((k) => short(k, 40)).join(', ')}. It takes: ${keys.join(', ') || 'nothing, send {}'}.` : undefined;
+  };
+  const text = (k: string, max: number, need = false) => {
+    const v = o[k];
+    if (v === undefined || v === null || v === '') return need ? `${k} is needed.` : undefined;
+    return typeof v === 'string' && v.length <= max && !/[\u0000-\u001f\u007f]/.test(v.replace(/\n/g, ' ')) ? undefined : `${k} must be text of at most ${max} characters.`;
+  };
+  const whole = (k: string, min: number, max: number, need = false) => {
+    const v = o[k];
+    if (v === undefined) return need ? `${k} is needed.` : undefined;
+    return Number.isInteger(v) && (v as number) >= min && (v as number) <= max ? undefined : `${k} must be a whole number from ${min} to ${max}.`;
+  };
+  const body = JSON.stringify(o);
+  let m: RegExpExecArray | null;
+  if ((m = new RegExp(`^/v1/(sensors|devices)/(${ID})/(pause|resume)$`).exec(rest))) {
+    const pause = m[3] === 'pause';
+    const err = pause ? (only('duration_minutes', 'reason') ?? whole('duration_minutes', 1, 10080, true) ?? text('reason', 200)) : only();
+    if (err) return { error: err };
+    const kind = m[1] === 'sensors' ? 'sensor' : 'device';
+    const reason = typeof o.reason === 'string' && o.reason ? `, reason: ${short(o.reason, 200)}` : '';
+    return {
+      apiPath: '/api' + rest,
+      body,
+      timed: true,
+      target: { kind, id: m[2] },
+      what: (name) =>
+        pause ? `Pause ${kind === 'device' ? 'all sensors of device' : 'sensor'} ${name} for ${duration(o.duration_minutes as number)}${reason}` : `Resume ${kind === 'device' ? 'all sensors of device' : 'sensor'} ${name}`,
+    };
+  }
+  if ((m = new RegExp(`^/v1/sensors/(${ID})/run-now$`).exec(rest))) {
+    const err = only();
+    if (err) return { error: err };
+    return { apiPath: '/api' + rest, body, timed: true, target: { kind: 'sensor', id: m[1] }, what: (name) => `Run the check of sensor ${name} now` };
+  }
+  if ((m = new RegExp(`^/v1/alarms/(${ID})/acknowledge$`).exec(rest))) {
+    const err = only('note') ?? text('note', 500);
+    if (err) return { error: err };
+    const note = typeof o.note === 'string' && o.note ? `, note: ${short(o.note, 200)}` : '';
+    return { apiPath: '/api' + rest, body, timed: true, target: { kind: 'alarm', id: m[1] }, what: (name) => `Acknowledge alarm ${name}${note}` };
+  }
+  if (rest === '/v1/devices') {
+    const tags = o.tags;
+    const err =
+      only(...DEVICE_KEYS) ??
+      text('name', 120, true) ??
+      text('address', 255, true) ??
+      text('device_type', 64) ??
+      (o.collection_location === undefined || o.collection_location === 'customer_probe' || o.collection_location === 'cloud' ? undefined : 'collection_location is "customer_probe" or "cloud".') ??
+      text('probe_id', 64) ??
+      text('group_id', 64) ??
+      text('monitor_pack', 80) ??
+      text('notes', 2000) ??
+      text('os_type', 40) ??
+      (tags === undefined || (Array.isArray(tags) && tags.length <= 20 && tags.every((t) => typeof t === 'string' && t.length > 0 && t.length <= 40)) ? undefined : 'tags is a list of at most 20 short texts.');
+    if (err) return { error: err };
+    return { apiPath: '/api/v1/devices', body, timed: false, what: () => `Add device ${short(String(o.name), 120)} (${short(String(o.address), 255)})${o.collection_location === 'cloud' ? ', checked from the cloud' : ''}` };
+  }
+  if ((m = new RegExp(`^/v1/devices/(${ID})/sensors$`).exec(rest))) {
+    const err =
+      only('type', 'name', 'interval_seconds', 'config') ??
+      text('type', 64, true) ??
+      text('name', 120) ??
+      whole('interval_seconds', 30, 86400) ??
+      (o.config === undefined || (o.config && typeof o.config === 'object' && !Array.isArray(o.config) && JSON.stringify(o.config).length <= 8000) ? undefined : 'config is a JSON object of at most 8000 characters.');
+    if (err) return { error: err };
+    const named = typeof o.name === 'string' && o.name ? ` "${short(o.name, 120)}"` : '';
+    return { apiPath: '/api' + rest, body, timed: false, target: { kind: 'device', id: m[1] }, what: (name) => `Add a ${short(String(o.type), 64)} sensor${named} to device ${name}` };
+  }
+  return { error: `iAgentHub does not make this change. These are the changes it makes:\n${CHANGE_HELP.join('\n')}` };
 }
 
 function hintOf(key: string): string {
@@ -184,6 +333,7 @@ export class IMonitoringManager extends EventEmitter {
           error: this.checks.get(c.id)?.error,
           security: this.checks.get(c.id)?.security,
           watch: c.watch,
+          changes: !!c.changes,
           watchedAt: this.watched.get(c.id)?.at,
           watchNote: this.watched.get(c.id)?.note,
         }),
@@ -325,14 +475,28 @@ export class IMonitoringManager extends EventEmitter {
     this.changed();
   }
 
-  /** One GET to iMonitoring with the key; the key goes only in the Authorization header, and redirects are not followed. */
-  private async fetchWith(url: string, key: string, apiPath: string): Promise<{ status: number; body: string; type: string }> {
+  /**
+   * One request to iMonitoring with the key: a GET, or a change (POST) the user allowed. The key goes only in the
+   * Authorization header, and redirects are not followed.
+   */
+  private async fetchWith(
+    url: string,
+    key: string,
+    apiPath: string,
+    post?: { body: string; headers: Record<string, string> },
+  ): Promise<{ status: number; body: string; type: string }> {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
     try {
       const r = await fetch(url + apiPath, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${key}`, Accept: 'application/json, text/plain;q=0.8', 'User-Agent': 'iAgentHub' },
+        method: post ? 'POST' : 'GET',
+        body: post?.body,
+        headers: {
+          ...(post ? { ...post.headers, 'Content-Type': 'application/json' } : {}),
+          Authorization: `Bearer ${key}`,
+          Accept: 'application/json, text/plain;q=0.8',
+          'User-Agent': 'iAgentHub',
+        },
         redirect: 'manual',
         signal: ctl.signal,
       });
@@ -436,6 +600,16 @@ export class IMonitoringManager extends EventEmitter {
     return this.state();
   }
 
+  /** Lets agents ask for changes in this tenant, or not. Turned off, permissions given for 30 minutes end too. */
+  setChanges(id: string, on: boolean): IMonitoringState {
+    const c = this.list.find((x) => x.id === id);
+    if (!c) throw new Error('That tenant is no longer here.');
+    c.changes = !!on;
+    if (!on) for (const k of [...this.grants.keys()]) if (k.endsWith('|' + id)) this.grants.delete(k);
+    this.save();
+    return this.state();
+  }
+
   rename(id: string, name: string): IMonitoringState {
     const c = this.list.find((x) => x.id === id);
     if (!c) throw new Error('That tenant is no longer here.');
@@ -513,10 +687,23 @@ export class IMonitoringManager extends EventEmitter {
       const t = c.tenant;
       const k = this.checks.get(c.id);
       const sec = k?.security ? `, ${secText[k.security]}` : '';
-      return `- ${c.name}${t?.slug ? ` (tenant ${t.slug})` : ''}, ${new URL(c.url).host}${sec}${k?.error ? ` (last check failed: ${k.error})` : ''}`;
+      const ch = c.changes ? ', changes allowed (each one asks the user)' : ', read-only';
+      return `- ${c.name}${t?.slug ? ` (tenant ${t.slug})` : ''}, ${new URL(c.url).host}${sec}${ch}${k?.error ? ` (last check failed: ${k.error})` : ''}`;
     });
+    const changes = mine.some((c) => c.changes)
+      ? [
+          '',
+          'Changes, only in a tenant marked "changes allowed" above. Make one only when the user asked for it in this chat, or a task they gave you names it.',
+          'Each change is shown to the user, here or on Telegram, and goes to iMonitoring only after they allow it. The request waits for the answer up to 100 seconds;',
+          'an answer 202 means it still waits: send the same request again, unchanged. Nothing is changed before the user allows it.',
+          'POST these under http://127.0.0.1:47821/imon with the same headers, plus -H "Content-Type: application/json" and the body as --data-binary "@<file>":',
+          ...CHANGE_HELP,
+          'Find the ids first with GET (/v1/devices, /v1/devices/<id>/sensors, /v1/alarms). Never put passwords or other credentials in a body: the user sets them in iMonitoring.',
+          'If iMonitoring answers 403, the key may not make that change: tell the user which right it needs (iMonitoring → Settings → API access). A 404 on the path means this iMonitoring does not take that change yet.',
+        ]
+      : [];
     return [
-      'iMonitoring, read-only, through iAgentHub. You never see the key.',
+      `iMonitoring through iAgentHub${mine.some((c) => c.changes) ? '' : ', read-only'}. You never see the key.`,
       '',
       `Tenants you can read (${mine.length}):`,
       ...lines,
@@ -543,13 +730,24 @@ export class IMonitoringManager extends EventEmitter {
       'Lists take limit= and cursor= (next_cursor of the answer). A 404 on these means this iMonitoring does not have them yet; a 403 says why.',
       'Use them for questions about vulnerabilities, patches and security risk. Findings tell you what to look at; check on the machine before you claim it is affected.',
       '',
+      ...changes,
+      '',
       'To look into a machine behind an alarm, find it among the servers you may ask for (by name or address) and ask for it as usual; the user approves it.',
       'Tell the user what you found and what you suggest. Change nothing on a machine unless the user asks you to.',
     ].join('\n');
   }
 
-  /** An agent's request: /imon lists the tenants, /imon/v1/... reads from one. */
-  async handle(call: { route: string; query: string; tenant: string; agent: AgentKind; instance: string }): Promise<MonitoringReply> {
+  /** Asks the user about a change; set by the app. */
+  asker?: (a: MonitoringChangeAsk) => Promise<MonitoringChoice>;
+  /** How long one request waits for the user's answer before it says 202; tests make it short. */
+  askWaitMs = 100_000;
+  /** "30 min": this chat may make timed changes in this tenant without asking, until then. */
+  private grants = new Map<string, number>();
+  /** Questions out to the user, by chat and exact request, so asking again waits for the same answer. */
+  private asking = new Map<string, { at: number; done: Promise<MonitoringChoice>; choice?: MonitoringChoice }>();
+
+  /** An agent's request: /imon lists the tenants, /imon/v1/... reads from one, POST makes a change the user allows. */
+  async handle(call: { route: string; query: string; tenant: string; agent: AgentKind; instance: string; method?: string; body?: string; hubId?: string }): Promise<MonitoringReply> {
     const mine = this.list.filter((c) => c.agents.includes(call.agent));
     if (!mine.length)
       return {
@@ -562,8 +760,9 @@ export class IMonitoringManager extends EventEmitter {
       await this.refreshSecurity(mine);
       return { status: 200, text: this.index(call.agent) + '\n' };
     }
-    const apiPath = cleanPath(call.route, call.query);
-    if (!apiPath) return { status: 400, text: 'Ask for a path like /imon/v1/alarms?status=active. GET /imon lists the paths.' };
+    const post = (call.method ?? 'GET').toUpperCase() === 'POST';
+    const apiPath = post ? '' : cleanPath(call.route, call.query);
+    if (!post && !apiPath) return { status: 400, text: 'Ask for a path like /imon/v1/alarms?status=active. GET /imon lists the paths.' };
     let c: Conn | undefined;
     if (call.tenant) {
       const t = call.tenant.toLowerCase();
@@ -571,6 +770,8 @@ export class IMonitoringManager extends EventEmitter {
       if (!c) return { status: 404, text: `No tenant "${short(call.tenant, 60)}" for ${AGENT_NAME[call.agent]}. These are: ${mine.map((x) => x.name).join(', ')}.` };
     } else if (mine.length === 1) c = mine[0];
     else return { status: 400, text: `There is more than one tenant. Send the header X-Tenant with one of: ${mine.map((x) => x.name).join(', ')}.` };
+    if (post) return this.change(c, call);
+    if (!apiPath) return { status: 400, text: 'Ask for a path like /imon/v1/alarms?status=active. GET /imon lists the paths.' };
 
     const key = this.keyOf(c);
     if (!key) return { status: 503, text: `The key of "${c.name}" can not be opened on this computer. The user can enter it again in iAgentHub → Settings → iMonitoring.` };
@@ -606,4 +807,80 @@ export class IMonitoringManager extends EventEmitter {
     if (r.status === 429) return { status: 429, text: `iMonitoring asks to slow down (${why}). Wait a minute, then ask for less.` };
     return { status: r.status >= 400 && r.status < 600 ? r.status : 502, text: `iMonitoring answered ${r.status}: ${why}.` };
   }
+
+  /** The name of what a change is done to, for the user's question; 404 when it is not in this tenant. */
+  private async nameOf(c: Conn, key: string, t: NonNullable<CleanChange['target']>): Promise<{ name: string } | { missing: true }> {
+    const apiPath = `/api/v1/${t.kind}s/${t.id}`;
+    try {
+      const r = await this.fetchWith(c.url, key, apiPath);
+      if (r.status === 404) return { missing: true };
+      if (r.status !== 200) return { name: t.id };
+      const j = JSON.parse(r.body) as Record<string, unknown>;
+      const o = ([j.item, j[t.kind], j.data, j].find((x) => x && typeof x === 'object' && !Array.isArray(x)) ?? {}) as Record<string, unknown>;
+      const name = short(pick(o, 'name', 'title', 'message', 'hostname'), 80);
+      const dev = t.kind === 'device' ? '' : short(pick(o, 'device_name', 'device.name'), 80);
+      return { name: `${name ? `"${name}"` : t.id}${dev ? ` on ${dev}` : ''}` };
+    } catch {
+      return { name: t.id };
+    }
+  }
+
+  /** A change an agent asks for: checked, shown to the user, and sent only once they allow it. */
+  private async change(c: Conn, call: { route: string; agent: AgentKind; instance: string; body?: string; hubId?: string }): Promise<MonitoringReply> {
+    if (!c.changes)
+      return { status: 403, text: `Changes are off for "${c.name}". The user can turn on "Let agents make changes" for it in iAgentHub → Settings → iMonitoring. Nothing was changed.` };
+    if (!call.hubId) return { status: 403, text: 'Only chats started in iAgentHub can ask for changes.' };
+    const cc = cleanChange(call.route, call.body ?? '');
+    if ('error' in cc) return { status: 400, text: cc.error };
+    const key = this.keyOf(c);
+    if (!key) return { status: 503, text: `The key of "${c.name}" can not be opened on this computer. The user can enter it again in iAgentHub → Settings → iMonitoring.` };
+    const now = Date.now();
+    for (const [k, v] of this.asking) if (now - v.at > 30 * 60_000) this.asking.delete(k);
+    const grantKey = `${call.hubId}|${c.id}`;
+    if (!(cc.timed && (this.grants.get(grantKey) ?? 0) > now)) {
+      const sig = createHash('sha256').update([call.hubId, c.id, cc.apiPath, cc.body].join('\n')).digest('hex');
+      let q = this.asking.get(sig);
+      if (!q) {
+        if (!this.asker) return { status: 503, text: 'iAgentHub can not ask the user right now. Nothing was changed.' };
+        const named = cc.target ? await this.nameOf(c, key, cc.target) : { name: '' };
+        if ('missing' in named) return { status: 404, text: `There is no ${cc.target!.kind} ${cc.target!.id} in "${c.name}". Find the id with GET first. Nothing was changed.` };
+        const ask: MonitoringChangeAsk = { id: randomUUID(), hubId: call.hubId, agent: call.agent, instance: call.instance, tenant: c.name, what: cc.what(named.name), body: cc.body, timed: cc.timed };
+        const entry: { at: number; done: Promise<MonitoringChoice>; choice?: MonitoringChoice } = { at: now, done: this.asker(ask).catch(() => 'deny' as const) };
+        void entry.done.then((ch) => (entry.choice = ch));
+        this.asking.set(sig, entry);
+        q = entry;
+      }
+      let timer: NodeJS.Timeout | undefined;
+      const choice = q.choice ?? (await Promise.race([q.done, new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), this.askWaitMs)))]));
+      clearTimeout(timer);
+      if (!choice) return { status: 202, text: 'The user has not answered yet (in iAgentHub or on Telegram). Send the same request again, unchanged, to wait more. Nothing was changed yet.' };
+      this.asking.delete(sig);
+      if (choice === 'deny') {
+        this.addLog({ instance: call.instance, tenant: c.name, path: cc.apiPath.replace(/^\/api/, ''), method: 'POST', status: 0, note: 'not allowed' });
+        return { status: 403, text: 'The user did not allow this change. Nothing was changed.' };
+      }
+      if (choice === '30m' && cc.timed) this.grants.set(grantKey, Date.now() + 30 * 60_000);
+    }
+    const shown = cc.apiPath.replace(/^\/api/, '');
+    const started = Date.now();
+    const by = `iAgentHub: ${AGENT_NAME[call.agent]} in "${call.instance}"`.replace(/[^\x20-\x7e]/g, '?').slice(0, 200);
+    let r: { status: number; body: string; type: string };
+    try {
+      r = await this.fetchWith(c.url, key, cc.apiPath, { body: cc.body, headers: { 'Idempotency-Key': randomUUID(), 'X-Requested-By': by } });
+    } catch (e) {
+      this.addLog({ instance: call.instance, tenant: c.name, path: shown, method: 'POST', status: 0, ms: Date.now() - started });
+      return { status: 502, text: `${(e as Error).message} It is not known whether the change was made; read it back with GET before asking again.` };
+    }
+    this.addLog({ instance: call.instance, tenant: c.name, path: shown, method: 'POST', status: r.status, ms: Date.now() - started });
+    if (r.status === 200 || r.status === 201) return { status: 200, text: `Done. iMonitoring answered:\n${r.body.slice(0, 20_000)}` };
+    const why = errorOf(r.body);
+    if (r.status >= 300 && r.status < 400) return { status: 502, text: `iMonitoring sent the request elsewhere (${r.status}); iAgentHub does not follow it with the key. Nothing was changed.` };
+    if (r.status === 401) return { status: 401, text: `iMonitoring refused the key of "${c.name}": ${why}. Tell the user; they can enter a new key in iAgentHub → Settings → iMonitoring.` };
+    if (r.status === 403) return { status: 403, text: `The key of "${c.name}" may not make this change: ${why}. The user can give the key that right in iMonitoring → Settings → API access.` };
+    if (r.status === 404 || r.status === 405) return { status: 404, text: `iMonitoring did not take ${shown} (${why}). This iMonitoring may not take that change through its API yet, or the id is wrong.` };
+    if (r.status === 423) return { status: 423, text: `iMonitoring says the tenant "${c.name}" is expired or blocked: ${why}.` };
+    if (r.status === 429) return { status: 429, text: `iMonitoring asks to slow down (${why}). Wait a minute.` };
+    return { status: r.status >= 400 && r.status < 600 ? r.status : 502, text: `iMonitoring did not make the change (${r.status}): ${why}.` };
+  }
+
 }

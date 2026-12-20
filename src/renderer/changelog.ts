@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.68',
+    date: '20 Dec 2026',
+    items: [
+      "iMonitoring: under a tenant, Let agents make changes (off until you turn it on). An agent can then pause and resume sensors and devices, run a check now, acknowledge an alarm, and add devices and sensors. Each change shows you what it does and to what, by name, in iAgentHub (or on the computer that started the chat) and on Telegram when server approvals from Telegram are on, and goes to iMonitoring only after you allow it: this change only, or 30 minutes for pausing, resuming, checks and alarms of that chat. Adding always asks. Bodies with credentials are refused, and the key needs the rights for it in iMonitoring",
+      "A message from Telegram to a Claude chat no longer stays in its input: Enter is pressed once the pasted text has settled on the screen, and again when the chat did not start on it",
+    ],
+  },
+  {
     version: '1.6.67',
     date: '20 Dec 2026',
     items: [

@@ -163,6 +163,12 @@ const PHONE_CHOICES: { id: AccessChoice; label: string; done: string }[] = [
   { id: '30m', label: '30 min', done: 'Allowed for 30 min' },
   { id: 'deny', label: "Don't allow", done: 'Not allowed' },
 ];
+/** The same answers for an iMonitoring change. */
+const CHANGE_CHOICES: { id: AccessChoice; label: string; done: string }[] = [
+  { id: 'once', label: 'This change only', done: 'Allowed: this change only' },
+  { id: '30m', label: '30 min', done: 'Allowed for 30 min' },
+  { id: 'deny', label: "Don't allow", done: 'Not allowed' },
+];
 const DEFAULT_EVENTS: TelegramState['events'] = { waiting: true, done: true, error: true, scheduled: true };
 
 function statusWord(s: HubSession): string {
@@ -424,7 +430,7 @@ export class TelegramManager extends EventEmitter {
   // ---------- server requests ----------
 
   /** Requests shown in the chat: which message, and its text. */
-  private asked = new Map<string, { messageId: number; text: string; entities: unknown[] }>();
+  private asked = new Map<string, { messageId: number; text: string; entities: unknown[]; change?: boolean }>();
   /** Voice messages turned into text that wait for Send: key → the message as if it had been typed. */
   private heard = new Map<string, { m: TgMessage; at: number; messageId?: number }>();
 
@@ -460,6 +466,37 @@ export class TelegramManager extends EventEmitter {
     }
   }
 
+  /** An iMonitoring change an agent asks for, with buttons, under the same setting as server requests. */
+  async askChange(a: { id: string; agent: string; instance: string; tenant: string; what: string; body: string; timed: boolean }, appFocused: boolean) {
+    const st = this.state();
+    const token = this.token();
+    if (!st.enabled || !st.approvals || !token || !this.data.chatId || (st.onlyAway && appFocused)) return;
+    const line = (s: string, max: number) => visible(String(s)).replace(/\s+/g, ' ').trim().slice(0, max);
+    const head = `iMonitoring change in ${line(a.tenant, 80)}\n${line(a.what, 400)}\nAsked by: ${line(a.instance, 60)} (${AGENT_LABEL[asAgent(a.agent)]})`;
+    const body = visible(a.body);
+    if (head.length + body.length > MAX_APPROVAL) return this.send(`${head}\n\nThe change is too long to show here whole (${body.length} characters). Answer it in iAgentHub.`);
+    const start = `${head}\n\n`;
+    const entities = [{ type: 'pre', offset: start.length, length: body.length }];
+    const text = `${start}${body}${a.timed ? '\n\n30 min lets this chat pause, resume, run checks and acknowledge alarms in this tenant without asking.' : ''}`;
+    const choices = a.timed ? [CHANGE_CHOICES.slice(0, 2), CHANGE_CHOICES.slice(2)] : [[CHANGE_CHOICES[0], CHANGE_CHOICES[2]]];
+    try {
+      const m = (await this.call(token, 'sendMessage', {
+        chat_id: this.data.chatId,
+        text,
+        entities,
+        disable_web_page_preview: true,
+        reply_markup: { inline_keyboard: choices.map((row) => row.map((c) => ({ text: c.label, callback_data: `a:${a.id}:${c.id}` }))) },
+      })) as { message_id?: number };
+      if (!m.message_id) return;
+      this.asked.set(a.id, { messageId: m.message_id, text, entities, change: true });
+      if (!this.h.waits(a.id)) void this.closeApproval(a.id, 'It no longer waits.');
+      this.lastSent = Date.now();
+    } catch (e) {
+      this.lastError = (e as Error).message;
+      this.emit('changed', this.state());
+    }
+  }
+
   /** It was answered, here or in iAgentHub: the buttons go and the message says how. */
   async closeApproval(requestId: string, how: AccessChoice | string) {
     const a = this.asked.get(requestId);
@@ -468,7 +505,7 @@ export class TelegramManager extends EventEmitter {
     this.asked.delete(requestId);
     if (!token || !this.data.chatId) return;
     const words: Record<string, string> = { '2h': 'Allowed for 2 hours', '8h': 'Allowed for 8 hours' };
-    const done = PHONE_CHOICES.find((c) => c.id === how)?.done ?? words[how] ?? how;
+    const done = (a.change ? CHANGE_CHOICES : PHONE_CHOICES).find((c) => c.id === how)?.done ?? words[how] ?? how;
     try {
       await this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: a.messageId, text: `${a.text}\n\n${done}`, entities: a.entities, disable_web_page_preview: true });
     } catch {
@@ -499,7 +536,7 @@ export class TelegramManager extends EventEmitter {
     if (!st.enabled || !st.approvals) return answer('Turned off in iAgentHub → Settings → Telegram.');
     const ok = this.h.decide(m[1], m[2] as AccessChoice);
     if (!ok) void this.closeApproval(m[1], 'It no longer waits.');
-    await answer(ok ? PHONE_CHOICES.find((c) => c.id === m[2])!.done : 'This request no longer waits.');
+    await answer(ok ? (shown.change ? CHANGE_CHOICES : PHONE_CHOICES).find((c) => c.id === m[2])!.done : 'This request no longer waits.');
   }
 
   // ---------- receiving ----------

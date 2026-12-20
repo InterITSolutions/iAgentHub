@@ -189,6 +189,8 @@
 .imonitor-add .set-desc { margin-bottom: 8px; }
 .imonitor-add input[type='password'] { font-family: 'JetBrains Mono', monospace; }
 .imonitor-note { margin: 6px 0 12px; color: var(--text-2); }
+.imonitor-changes { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 13px; cursor: pointer; }
+.imonitor-changes input { margin: 0; }
 .imonitor-daily, .imonitor-log { margin-top: 18px; }
 .imonitor-daily .set-desc { margin-bottom: 8px; }
 .router-preferences { border-collapse: collapse; }

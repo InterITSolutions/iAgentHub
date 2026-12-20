@@ -50,7 +50,7 @@ import { TelegramManager } from './telegram';
 import { Dictation } from './dictation';
 import { SPEECH_SERVICE_EMAIL } from '../shared/speechService';
 import { asPaste } from '../shared/paste';
-import { IMonitoringManager, type IMonitoringProblems } from './imonitoring';
+import { IMonitoringManager, type IMonitoringProblems, type MonitoringChangeAsk, type MonitoringChoice } from './imonitoring';
 import { UpdateChecker } from './updates';
 import { CodexUpdater } from './codexupdate';
 import { ScheduleManager } from './schedules';
@@ -114,6 +114,8 @@ let roles: RoleStore;
 let telegram: TelegramManager;
 let dictation: Dictation;
 let imon: IMonitoringManager | undefined;
+/** iMonitoring changes waiting for the user, answered here or on Telegram, whichever comes first. */
+const imonAsks = new Map<string, (c: MonitoringChoice) => void>();
 let updates: UpdateChecker;
 let codexUpdates: CodexUpdater;
 let schedules: ScheduleManager;
@@ -1045,11 +1047,16 @@ async function init() {
     name: (s) => (controlId(s.id) ? s.name || 'Chat' : displayName(s)),
     where: (s) => (controlId(s.id) ? s.openOn : undefined),
     decide: (id, choice) => {
+      const change = imonAsks.get(id);
+      if (change) {
+        change(choice === 'once' ? 'once' : choice === '30m' ? '30m' : 'deny');
+        return true;
+      }
       if (!access.isPending(id)) return false;
       access.decide(id, choice);
       return true;
     },
-    waits: (id) => access.isPending(id),
+    waits: (id) => imonAsks.has(id) || access.isPending(id),
     atShell: (id) => (controlId(id) ? !!devices.controlledChats().find((x) => `rc:${x.peerId}:${x.chat.id}` === id)?.chat.atShell : manager.atShell(id)),
     today: async () => dailyText(await dailyOf(localDay(new Date()))),
   });
@@ -1189,6 +1196,7 @@ async function init() {
   access.fillAgents(serverAgents());
   imon = new IMonitoringManager(path.join(hubDir, 'imonitoring.json'));
   imon.on('changed', (st) => send('hub:imonitoring', st));
+  imon.asker = askMonitoringChange;
   // Looking into problems by itself: iAgentHub reads iMonitoring when it is time, and a new problem opens a chat that only reads.
   setInterval(() => void watchMonitoring(), 60_000).unref();
   setTimeout(() => void watchMonitoring(), 20_000).unref();
@@ -2225,11 +2233,61 @@ async function handleMonitoring(c: AccessCall): Promise<{ status: number; text: 
   const q = new URLSearchParams(c.query);
   q.delete('tenant');
   // No iMonitoring here, but the main computer lets chats here read its own.
+  const method = (c as AccessCall & { method?: string }).method ?? 'GET';
   if (!imon.usable(agent)) {
+    if (method === 'POST' && devices?.servedBy('imon', agent))
+      return { status: 403, text: 'iMonitoring is connected on the main computer, and changes are made only from chats there. Nothing was changed.' };
     const r = await viaMain('imon', s, { route: c.route, query: q.toString(), tenant });
     if (r) return r;
   }
-  return imon.handle({ route: c.route, query: q.toString(), tenant, agent, instance: displayName(s) });
+  return imon.handle({ route: c.route, query: q.toString(), tenant, agent, instance: displayName(s), method, body: method === 'POST' ? c.body : undefined, hubId: s.id });
+}
+
+/**
+ * An agent asks to change iMonitoring: the user is asked in iAgentHub (or on the computer that started the chat) and on
+ * Telegram when server approvals from Telegram are on. The first answer counts; no answer in 30 minutes is a no.
+ */
+function askMonitoringChange(a: MonitoringChangeAsk): Promise<MonitoringChoice> {
+  return new Promise((resolve) => {
+    let done = false;
+    const ctl = new AbortController();
+    const finish = (c: MonitoringChoice) => {
+      if (done) return;
+      done = true;
+      imonAsks.delete(a.id);
+      clearTimeout(expire);
+      ctl.abort();
+      void telegram.closeApproval(a.id, c);
+      resolve(c);
+    };
+    const expire = setTimeout(() => finish('deny'), 30 * 60_000);
+    imonAsks.set(a.id, finish);
+    void telegram.askChange(a, anyFocused());
+    if (!win?.isFocused()) win?.flashFrame(true);
+    if (!anyFocused()) playAlert('access');
+    // "Don't allow" is button 1: a window that can not be shown answers 1, and that must be a no.
+    const buttons = a.timed ? ['Allow this change', "Don't allow", 'Allow for 30 min'] : ['Allow this change', "Don't allow"];
+    void askForChat(
+      a.hubId,
+      {
+        type: 'question',
+        title: 'iMonitoring change',
+        message: `${a.instance} (${AGENT_NAME[a.agent]}) asks to change iMonitoring`,
+        detail:
+          `Tenant: ${a.tenant}\n${a.what}\n\nSent as: ${a.body.length > 1500 ? a.body.slice(0, 1500) + '…' : a.body}` +
+          (a.timed ? '\n\n30 min lets this chat pause, resume, run checks and acknowledge alarms in this tenant without asking. Adding devices and sensors always asks.' : ''),
+        buttons,
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        signal: ctl.signal,
+      },
+      () => !done && chatAlive(a.hubId),
+      true,
+    )
+      .then((r) => finish(r.response === 0 ? 'once' : a.timed && r.response === 2 ? '30m' : 'deny'))
+      .catch(() => finish('deny'));
+  });
 }
 
 /** One chat asks to open another: the user decides. Several questions wait their turn. */
@@ -2268,7 +2326,7 @@ async function askForChat(chatId: string, options: Electron.MessageBoxOptions, c
 }
 
 async function askHere(options: Electron.MessageBoxOptions, current: () => boolean, timeout?: number) {
-  if (worker) return askDesktop(options, current, () => runtime.attached() ? runtime.desktop : undefined,
+  if (worker) return askDesktop({ ...options, signal: undefined }, current, () => runtime.attached() ? runtime.desktop : undefined,
     () => waitingOnDesktop('A request'), timeout);
   if (!win || win.isDestroyed() || !current()) return { response: 1, checkboxChecked: false };
   const answer = await dialog.showMessageBox(win, options);
@@ -2717,6 +2775,7 @@ function registerIpc() {
   ipcMain.handle('hub:imonitoringRemove', (_e, id: string) => imon!.remove(String(id)));
   ipcMain.handle('hub:imonitoringSetAgents', (_e, id: string, agents: AgentKind[]) => imon!.setAgents(String(id), Array.isArray(agents) ? agents : []));
   ipcMain.handle('hub:imonitoringRename', (_e, id: string, name: string) => imon!.rename(String(id), String(name ?? '')));
+  ipcMain.handle('hub:imonitoringSetChanges', (_e, id: string, on: boolean) => imon!.setChanges(String(id), on === true));
   ipcMain.handle('hub:imonitoringTest', (_e, id: string) => imon!.test(String(id)));
   ipcMain.handle('hub:imonitoringSetWatch', (_e, id: string, w: IMonitoringWatch) => {
     const st = imon!.setWatch(String(id), w);

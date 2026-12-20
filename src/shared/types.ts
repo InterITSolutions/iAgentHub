@@ -1034,6 +1034,8 @@ export interface IMonitoringConnection {
   /** Security findings (vulnerabilities) through the API: there and readable with this key, not in this iMonitoring yet, or not for this key. */
   security?: 'available' | 'missing' | 'not-allowed';
   watch?: IMonitoringWatch;
+  /** Agents may ask for changes here (pause, resume, run a check, acknowledge, add a device or sensor); each one asks the user. */
+  changes?: boolean;
   /** When iAgentHub last looked for new problems, and what it found then. */
   watchedAt?: number;
   watchNote?: string;
@@ -1044,9 +1046,12 @@ export interface IMonitoringLogItem {
   instance: string;
   tenant: string;
   path: string;
-  /** HTTP status from iMonitoring; 0 when it could not be reached. */
+  /** HTTP status from iMonitoring; 0 when it could not be reached or the user did not allow it. */
   status: number;
   ms?: number;
+  /** POST for a change; reads leave it out. */
+  method?: 'POST';
+  note?: string;
 }
 
 export interface IMonitoringState {
@@ -1486,6 +1491,7 @@ export interface HubApi {
   imonitoringRemove(id: string): Promise<IMonitoringState>;
   imonitoringSetAgents(id: string, agents: AgentKind[]): Promise<IMonitoringState>;
   imonitoringRename(id: string, name: string): Promise<IMonitoringState>;
+  imonitoringSetChanges(id: string, on: boolean): Promise<IMonitoringState>;
   imonitoringTest(id: string): Promise<IMonitoringState>;
   /** Looking into problems by itself (Settings → iMonitoring). */
   imonitoringSetWatch(id: string, w: IMonitoringWatch): Promise<IMonitoringState>;

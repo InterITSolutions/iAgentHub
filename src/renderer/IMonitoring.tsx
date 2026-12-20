@@ -198,6 +198,14 @@ export function IMonitoringPanel({ prefs }: { prefs: Prefs }) {
                   </div>
                 )}
                 {c.error && <div className="git-error">{c.error}</div>}
+                <label className="imonitor-changes">
+                  <input type="checkbox" checked={!!c.changes} disabled={!!busy} onChange={(e) => void act('changes', () => hub.imonitoringSetChanges(c.id, e.target.checked))} />
+                  <span>Let agents make changes</span>
+                </label>
+                <div className="set-desc">
+                  Pause and resume sensors and devices, run a check now, acknowledge alarms, add devices and sensors. Each change shows you what it does, here or on Telegram, and goes to
+                  iMonitoring only after you allow it. Never credentials. The key needs the rights for it in iMonitoring → Settings → API access.
+                </div>
                 <WatchBox c={c} folder={prefs.lastCwd ?? ''} busy={!!busy} onSave={(w) => act('watch', () => hub.imonitoringSetWatch(c.id, w))} />
               </div>
               <div className="prompt-actions">
@@ -295,7 +303,7 @@ export function IMonitoringPanel({ prefs }: { prefs: Prefs }) {
 
       {st.log.length > 0 && (
         <div className="imonitor-log">
-          <div className="set-title">What the agents read</div>
+          <div className="set-title">What the agents read and changed</div>
           <table className="imonitor-table">
             <thead>
               <tr>
@@ -313,9 +321,9 @@ export function IMonitoringPanel({ prefs }: { prefs: Prefs }) {
                   <td>{l.instance}</td>
                   <td>{l.tenant}</td>
                   <td>
-                    <code>{l.path}</code>
+                    <code>{l.method ? `${l.method} ` : ''}{l.path}</code>
                   </td>
-                  <td>{statusText(l.status)}</td>
+                  <td>{l.note ?? statusText(l.status)}</td>
                 </tr>
               ))}
             </tbody>

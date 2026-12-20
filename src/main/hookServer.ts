@@ -32,7 +32,7 @@ export type HookHandlers = {
   /** An agent of a shared chat writes to the other one. */
   onChat?: (c: AccessCall) => { status: number; text: string };
   /** An agent reading iMonitoring (/imon, /imon/v1/...). */
-  onMonitoring?: (c: AccessCall) => Promise<{ status: number; text: string }>;
+  onMonitoring?: (c: AccessCall & { method?: string }) => Promise<{ status: number; text: string }>;
   /** An agent reading or adding the project's notes (/notes, /notes/delete). */
   onNotes?: (c: AccessCall & { method: string }) => Promise<{ status: number; text: string }>;
   /** Claude Code's status line report; the answer is the text it shows. */
@@ -72,7 +72,7 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
         !ALLOWED_HOSTS.has(req.headers.host ?? '') ||
         fromPage ||
         !(isOpen || isHook || isAccess || isStatus || isTeam || isChat || isChats || isImon || isReview || isSchedules || isNotes) ||
-        (isImon && req.method !== 'GET') ||
+        (isImon && req.method !== 'GET' && !(req.method === 'POST' && route.startsWith('/imon/v1/'))) ||
         (req.method !== 'POST' && !((isAccess || isTeam || isChats || isImon || isSchedules || isNotes) && req.method === 'GET'))
       ) {
         res.writeHead(404);
@@ -119,7 +119,7 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
             : isReview
             ? h.onReview?.(call)
             : isImon
-            ? h.onMonitoring?.(call)
+            ? h.onMonitoring?.({ ...call, method })
             : isTeam
               ? h.onTeam?.({ ...call, method })
               : isChats

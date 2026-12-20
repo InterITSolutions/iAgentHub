@@ -89,6 +89,8 @@ interface Entry {
   codexAsk?: boolean;
   /** Messages Codex got in this run, as its conversation file shows them. */
   codexPrompts?: number;
+  /** Messages Claude got in this run, as its UserPromptSubmit hook tells them. */
+  claudePrompts?: number;
   /** Screen questions are not looked for until then: the screen still shows one that was just answered. */
   codexMute?: number;
   /** Gemini: messages it got in this run (its hooks tell), and the last one, as agy passes it. */
@@ -1520,19 +1522,45 @@ export class SessionManager extends EventEmitter {
     if (agentOf(e.meta) === 'gemini') return this.sayGemini(e, proc, text);
     const from = e.offset;
     const want = text.replace(/\s+/g, '').slice(0, 14);
+    // While Claude works, Enter lines the message up and no hook says so at once; when it waits, its hook says it took it.
+    const busy = e.meta.status === 'working';
+    const before = e.claudePrompts ?? 0;
     proc.write(asPaste(text));
-    for (let i = 0; i < 40; i++) {
+    let shown = false;
+    for (let i = 0; i < 80 && !shown; i++) {
       await wait(100);
       if (e.proc !== proc) return false;
       const n = e.offset - from;
       const seen = n > 0 ? stripAnsi(e.buffer.slice(-n)).replace(/\s+/g, '') : '';
-      if (seen.includes(want) || /\[Pasted(text|content)/i.test(seen)) {
-        await wait(200);
-        // Something asked in the meantime.
-        if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id)) return false;
-        proc.write('\r');
+      shown = seen.includes(want) || /\[Pasted(text|content)/i.test(seen);
+    }
+    if (!shown) return false;
+    // Enter once the screen has been quiet a moment: one that comes while a long paste is still taken in became part of
+    // it, and the message stayed in the input.
+    let last = e.offset;
+    let quietSince = Date.now();
+    for (const t0 = Date.now(); Date.now() - t0 < 3000 && Date.now() - quietSince < 300; ) {
+      await wait(50);
+      if (e.offset !== last) {
+        last = e.offset;
+        quietSince = Date.now();
+      }
+    }
+    for (let k = 0; k < 3; k++) {
+      // Something asked in the meantime: Enter would answer it.
+      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id)) return false;
+      proc.write('\r');
+      if (busy || !e.sawHook) {
         e.draft = false;
         return true;
+      }
+      for (let i = 0; i < 30; i++) {
+        await wait(100);
+        if (e.proc !== proc) return false;
+        if ((e.claudePrompts ?? 0) > before) {
+          e.draft = false;
+          return true;
+        }
       }
     }
     return false;
@@ -2110,6 +2138,7 @@ export class SessionManager extends EventEmitter {
       }
       case 'UserPromptSubmit': {
         const prompt = typeof p.prompt === 'string' ? p.prompt.trim() : '';
+        e.claudePrompts = (e.claudePrompts ?? 0) + 1;
         e.draft = false;
         e.startPrompt = undefined;
         // An agent started again by hand in that terminal does not clear agentEnded: it would not say when it ends.
