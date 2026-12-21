@@ -1,11 +1,11 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
-    version: '1.6.74',
+    version: '1.6.75',
     date: '21 Dec 2026',
     items: [
       "Own LLM: Settings → Own LLM adds a model on your computer or your server (Ollama, LM Studio, vLLM, llama.cpp, or a provider such as DeepSeek or Mistral). iAgentHub runs Claude Code with it in place of Anthropic's models, in New instance, teams, workflows and roles, and as the agent that goes on when Claude reaches its usage limit",
-      "Test checks the server before you use it: that it answers, its models, Anthropic's Messages API, and that the model uses tools, which an agent needs. Over the internet only https; the key is kept encrypted and never sent to your other computers",
+      "Test checks the server before you use it: that it answers, its models, Anthropic's Messages API, and that the model uses tools, which an agent needs. Over the internet only https; the key is kept encrypted, never sent to your other computers, and only ever sent to the server it was entered for",
       "It says plainly what works with an own LLM and what does not: files, commands, Git, approvals, teams and workflows do; web search, Claude in Chrome and claude.ai connectors do not. A bar above such a chat says it runs with your LLM",
       "A browser for an own LLM, if you turn it on: Playwright's MCP server, for that chat only. Claude Code gets the model's context window, so it summarizes the conversation before it is full",
     ],

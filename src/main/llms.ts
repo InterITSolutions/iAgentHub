@@ -57,6 +57,15 @@ export function cleanBaseUrl(raw: string): string {
   return u.toString().replace(/\/+$/, '').replace(/\/v1$/i, '');
 }
 
+/** The server a key belongs to: a key is only ever sent to the server it was entered for. */
+const originOf = (base: string) => {
+  try {
+    return new URL(base).origin.toLowerCase();
+  } catch {
+    return '';
+  }
+};
+
 export class LlmStore {
   private list: Saved[] = [];
   private listeners = new Set<(l: OwnLlm[]) => void>();
@@ -95,7 +104,8 @@ export class LlmStore {
     const have = input.id ? this.list.find((l) => l.id === input.id) : undefined;
     if (input.id && !have) throw new Error('That LLM is not there any more.');
     if (this.list.some((l) => l !== have && l.name.toLowerCase() === name.toLowerCase())) throw new Error('Another LLM has that name already.');
-    let key = have?.key;
+    // A key kept here stays only with its server: another address needs the key entered again.
+    let key = have && originOf(have.baseUrl) === originOf(baseUrl) ? have.key : undefined;
     if (typeof input.key === 'string') {
       const k = input.key.trim();
       if (!k) key = undefined;
@@ -188,7 +198,10 @@ export class LlmStore {
     } catch (e) {
       return { ok: false, models: [], messages: false, tools: false, text: (e as Error).message };
     }
-    const key = typeof input.key === 'string' && input.key.trim() ? input.key.trim() : input.id ? this.key(input.id) : undefined;
+    // The kept key only for the server it belongs to, never for an address typed in the window.
+    const saved = input.id ? this.list.find((l) => l.id === input.id) : undefined;
+    const key =
+      typeof input.key === 'string' && input.key.trim() ? input.key.trim() : saved && originOf(saved.baseUrl) === originOf(base) ? this.key(saved.id) : undefined;
     const headers: Record<string, string> = { 'content-type': 'application/json', 'anthropic-version': '2023-06-01' };
     if (key) {
       headers.authorization = `Bearer ${key}`;
@@ -281,6 +294,8 @@ export class LlmStore {
       const smallModel = typeof it.smallModel === 'string' && MODEL_ID_RE.test(it.smallModel) ? it.smallModel : undefined;
       const have = this.list.find((l) => l.id === id);
       const item = { id, name: it.name.trim().slice(0, 40) || 'Own LLM', baseUrl, model: it.model, smallModel, browser: !!it.browser, contextTokens: cleanContext(it.contextTokens) };
+      // Another computer moved it to another server: the key kept here does not go along to that one.
+      if (have && originOf(have.baseUrl) !== originOf(baseUrl)) have.key = undefined;
       if (have) Object.assign(have, item);
       else this.list.push({ ...item, hasKey: false });
       done.push(id);

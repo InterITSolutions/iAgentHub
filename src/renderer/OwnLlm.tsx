@@ -81,7 +81,7 @@ export function OwnLlmFacts({ short }: { short?: boolean }) {
   );
 }
 
-type Draft = { id?: string; name: string; baseUrl: string; model: string; smallModel: string; browser: boolean; contextTokens: string; key: string; keyTouched: boolean; hasKey: boolean };
+type Draft = { id?: string; origBase?: string; name: string; baseUrl: string; model: string; smallModel: string; browser: boolean; contextTokens: string; key: string; keyTouched: boolean; hasKey: boolean };
 
 const blank = (): Draft => ({ name: '', baseUrl: 'http://localhost:11434', model: '', smallModel: '', browser: false, contextTokens: '65536', key: '', keyTouched: false, hasKey: false });
 
@@ -111,7 +111,7 @@ export function OwnLlmPanel() {
                 <div className="set-desc">{l.baseUrl}</div>
               </div>
               <div className="prompt-actions">
-                <button className="btn small ghost" onClick={() => setEdit({ id: l.id, name: l.name, baseUrl: l.baseUrl, model: l.model, smallModel: l.smallModel ?? '', browser: l.browser, contextTokens: String(l.contextTokens ?? 65536), key: '', keyTouched: false, hasKey: l.hasKey })}>
+                <button className="btn small ghost" onClick={() => setEdit({ id: l.id, origBase: l.baseUrl, name: l.name, baseUrl: l.baseUrl, model: l.model, smallModel: l.smallModel ?? '', browser: l.browser, contextTokens: String(l.contextTokens ?? 65536), key: '', keyTouched: false, hasKey: l.hasKey })}>
                   Edit
                 </button>
                 <ConfirmButton label="Remove" confirmLabel="Remove?" danger className="small" onConfirm={() => void hub.llmRemove(l.id)} />
@@ -194,6 +194,9 @@ function LlmEditor({ d, onChange, onDone }: { d: Draft; onChange: (d: Draft) => 
           onChange={(e) => set({ key: e.target.value, keyTouched: true })}
           placeholder={d.hasKey && !d.keyTouched ? 'A key is kept (type to replace it, clear to remove it)' : 'Only if the server asks for one'}
         />
+        {d.hasKey && !d.keyTouched && d.origBase && d.baseUrl.trim().replace(/\/+$/, '').replace(/\/v1$/i, '') !== d.origBase && (
+          <small className="muted">A key goes only to the server it was entered for: with the new address, enter it again (or leave it empty if that server needs none).</small>
+        )}
       </label>
       <div className="form-actions start">
         <button type="button" className="btn" disabled={testing || !d.baseUrl.trim()} onClick={() => void runTest()}>
