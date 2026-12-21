@@ -75,6 +75,7 @@ import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, se
 import { CLAUDE_DIR, PROJECTS_DIR } from './paths';
 import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, registerMediaScheme, saveForAgent } from './media';
 import { DeviceManager, type Collection, type ControlChat } from './devices/devices';
+import { keepOnce } from './devices/syncdata';
 import type { MailSignature as Signature, SyncOptions } from '../shared/types';
 
 import { askDesktop, installQuestions, routeAccess } from './workerApprovals';
@@ -614,8 +615,24 @@ function sessionsForWindow(): HubSession[] {
   return manager.list().map((s) => (s.alive || !devices ? s : { ...s, openOn: devices.openOn(s.claudeSessionId) }));
 }
 
-/** Settings that are the same on every computer of the user (not folders, sign-ins or server access of this one). */
-const SYNCED_PREFS: (keyof Prefs)[] = ['notifications', 'fontSize', 'restoreMode', 'defaultAgent', 'checkUpdates'];
+/**
+ * Settings that are the same on every computer of the user. Not: folders, windows, sign-ins, server access, the
+ * browser, starting with the computer, and anything else that depends on the computer itself.
+ */
+const SYNCED_PREFS: (keyof Prefs)[] = [
+  'notifications',
+  'fontSize',
+  'restoreMode',
+  'defaultAgent',
+  'checkUpdates',
+  // Since 1.6.78.
+  'sounds',
+  'routerPreferences',
+  'geminiApprovals',
+  'limitHandover',
+  'crossCheck',
+  'claudeTrust',
+];
 /** Was synced before 1.3.7. Each computer decides for itself which agents may use servers. */
 const LOCAL_PREFS = new Set(['accessAgents']);
 
@@ -717,11 +734,12 @@ function syncCollections(hubDir: string): Record<string, Collection> {
         for (const [id, v] of Object.entries(set)) {
           const p = v as { title?: string; text?: string; send?: boolean };
           if (typeof p?.title !== 'string' || typeof p.text !== 'string') continue;
+          const item = { id, title: p.title, text: p.text, send: p.send !== false };
+          const at = keepOnce(list, item, (x) => x.title === p.title && x.text === p.text);
+          if (at === 'later') continue;
           done.push(id);
-          const i = list.findIndex((x) => x.id === id);
-          if (i >= 0) list[i] = { id, title: p.title, text: p.text, send: p.send !== false };
-          // The same message saved on both computers (the ones every install starts with) is kept once.
-          else if (!list.some((x) => x.title === p.title && x.text === p.text)) list.push({ id, title: p.title, text: p.text, send: p.send !== false });
+          if (at >= 0) list[at] = item;
+          else list.push(item);
         }
         if (del.length) list = list.filter((x) => !del.includes(x.id));
         done.push(...del);
@@ -748,11 +766,11 @@ function syncCollections(hubDir: string): Record<string, Collection> {
         for (const [id, v] of Object.entries(set)) {
           const r = cleanRole(v as Partial<AgentRole>, id);
           if (!r) continue;
+          const at = keepOnce(list, r, (x) => x.name === r.name && x.instructions === r.instructions);
+          if (at === 'later') continue;
           done.push(id);
-          const i = list.findIndex((x) => x.id === id);
-          if (i >= 0) list[i] = r;
-          // The examples every install starts with are kept once.
-          else if (!list.some((x) => x.name === r.name && x.instructions === r.instructions)) list.push(r);
+          if (at >= 0) list[at] = r;
+          else list.push(r);
         }
         if (del.length) list = list.filter((x) => !del.includes(x.id));
         done.push(...del);
@@ -810,6 +828,12 @@ function syncCollections(hubDir: string): Record<string, Collection> {
       group: 'settings',
       read: () => llms?.syncItems() ?? null,
       apply: (set, del) => (llms ? llms.applySynced(set, del) : []),
+    },
+    // iMonitoring tenants without their keys (see IMonitoringManager.syncItems).
+    imonitoring: {
+      group: 'settings',
+      read: () => imon?.syncItems() ?? null,
+      apply: (set, del) => (imon ? imon.applySynced(set, del) : []),
     },
     groups: {
       group: 'instances',

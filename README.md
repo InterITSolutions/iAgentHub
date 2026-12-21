@@ -286,7 +286,7 @@ Over Remote Desktop, turn on *Remote audio → Record from this computer* in the
 
 ## Devices
 
-Settings → **Devices** keeps iAgentHub on your other computers (Windows or Mac) up to date. The computers have to be in the same network, or connected by a VPN.
+Settings → **Devices** keeps iAgentHub on your other computers (Windows or Mac) up to date. The computers have to be in the same network, or connected by a VPN such as Tailscale. Once connected, they tell each other all their private addresses (home or office network, Tailscale, another VPN); when one is not on the shared network, the other tries those and connects over whichever answers first. Port 47830 has to be reachable on at least one of them.
 
 1. On one computer, press **Show a code on this computer**.
 2. On the other, press **Enter a code from the other computer** and type it. It finds the first computer by itself in the same network; over a VPN, also type the address shown under the code.
@@ -298,7 +298,10 @@ What is kept the same:
 - The list of instances, with their names, groups, models and roles, and the colour, notes and tasks of each group.
 - Own LLMs, without their API keys: enter a key on each computer.
 - Teams, with their manager, workers and plan. A worker works on its own Git branch in a worktree: continued on the other computer, its worktree is made there from that branch. The branch has to be on the Git server for that (Take over all tells you when one is not); a branch that is only on the other computer is not guessed at, and the worker does not start without it.
-- iAgentHub settings, saved prompts, roles, workflows, scheduled tasks (each runs on the computer you choose), project notes and the mail signature.
+- iAgentHub settings: notifications, text size, restoring chats, the default agent, update checks, sounds, which agent does which kind of task, Gemini's approvals, who goes on at a usage limit, Cross-check and trusting folders. Saved prompts, roles, workflows, scheduled tasks (each runs on the computer you choose), project notes and the mail signature. The same prompt or role on both computers (the examples every install starts with) is kept once on both.
+- iMonitoring tenants: name, address, tenant and which agents may read them, without the key. Enter the key once on each computer (Add a tenant, the same address); until then that computer uses the main computer's iMonitoring if it may (see below). Letting agents ask for changes and looking into problems by itself stay on the computer where you turned them on, so a check does not run twice.
+
+What stays on each computer: the folders, windows, server access (which agents may use servers), the Telegram bot (one bot can only be read by one computer), Google and Microsoft sign-ins, dictation, the browser setting, starting with the computer, and every key and password.
 - Chats where two or three agents talk together (Claude, Codex and Gemini), with everything said in them and what each agent has heard, so the talk goes on where it stopped.
 - Instructions for every project: `CLAUDE.md`, Codex's `AGENTS.md`, and the commands, agents, skills and prompts of both.
 - Project files, for the projects you choose (**Sync files**, see below).

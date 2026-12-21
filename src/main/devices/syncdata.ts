@@ -604,3 +604,18 @@ export async function memoryDirs(index: ConvIndex): Promise<{ dir: string; cwd: 
 }
 
 export const homeDir = () => os.homedir();
+
+/**
+ * Where an item from another computer goes in a list: in place of the same id, in place of the same item saved here
+ * under another id (the examples every install starts with), or at the end (-1).
+ * The same item twice is kept once, under the lower id on both computers. Taking it without keeping it (as before
+ * 1.6.78) made each computer note the other one's copy as deleted here and send that deletion back, until both
+ * computers had lost the item: 'later' leaves the item to the other computer, which takes this one's copy instead.
+ */
+export function keepOnce<T extends { id: string }>(list: T[], item: T, same: (x: T) => boolean): number | 'later' {
+  const i = list.findIndex((x) => x.id === item.id);
+  if (i >= 0) return i;
+  const twin = list.findIndex((x) => same(x));
+  if (twin < 0) return -1;
+  return item.id < list[twin].id ? twin : 'later';
+}

@@ -153,6 +153,11 @@ interface PeerRec {
   secret: string;
   encrypted: boolean;
   addresses: string[];
+  /**
+   * The addresses the other computer has told it has (its own network, Tailscale or another VPN), tried when the
+   * others do not answer: the computers find each other also when they are not on the same network.
+   */
+  seen?: string[];
   lastAddr?: string;
   lastSync?: number;
   lastResult?: string;
@@ -244,6 +249,42 @@ function newCode(): string {
 }
 const cleanCode = (c: string) => c.toUpperCase().replace(/[^0-9A-Z]/g, '');
 const codeSecret = (c: string) => Buffer.from(sha(`iagenthub-pair|${cleanCode(c)}`), 'hex');
+
+/** A private network address (home or office, Tailscale's 100.64.0.0/10, VPNs): only those are taken from the other computer. */
+export function privateIPv4(a: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(a);
+  if (!m) return false;
+  const [x, y] = [Number(m[1]), Number(m[2])];
+  if ([m[1], m[2], m[3], m[4]].some((n) => Number(n) > 255)) return false;
+  return x === 10 || (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168) || (x === 100 && y >= 64 && y <= 127);
+}
+
+/** The addresses a computer tells the other one, as "address:port", private ones only. */
+export function cleanSeen(addrs: unknown, port: unknown): string[] {
+  const p = Number(port);
+  if (!Array.isArray(addrs) || !Number.isInteger(p) || p < 1 || p > 65535) return [];
+  return [...new Set(addrs.map(String).filter(privateIPv4))].slice(0, 8).map((a) => `${a}:${p}`);
+}
+
+/** Whether something answers at host:port, without a word: the fastest of several addresses is tried first. */
+function reachable(host: string, port: number, ms = 5000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const s = net.connect({ host, port });
+    const t = setTimeout(() => {
+      s.destroy();
+      reject(new Error('timeout'));
+    }, ms);
+    s.once('connect', () => {
+      clearTimeout(t);
+      s.destroy();
+      resolve();
+    });
+    s.once('error', (e) => {
+      clearTimeout(t);
+      reject(e);
+    });
+  });
+}
 
 function splitAddr(a: string): { host: string; port: number } | null {
   const s = a.trim();
@@ -972,10 +1013,22 @@ export class DeviceManager extends EventEmitter {
       p.lastError = 'The pairing key can not be read on this computer. Remove it and pair again.';
       return;
     }
-    const addrs = [...new Set([p.lastAddr, ...p.addresses].filter((a): a is string => !!a))];
+    let addrs = [...new Set([p.lastAddr, ...p.addresses, ...(p.seen ?? [])].filter((a): a is string => !!a))];
     if (!addrs.length) return;
     this.dialing.add(p.id);
     try {
+      // Off the shared network the last address does not answer: the one that answers first is tried first.
+      if (addrs.length > 1) {
+        const first = await Promise.any(
+          addrs.map(async (a) => {
+            const t = splitAddr(a);
+            if (!t) throw new Error('bad');
+            await reachable(t.host, t.port);
+            return a;
+          }),
+        ).catch(() => undefined);
+        if (first) addrs = [first, ...addrs.filter((a) => a !== first)];
+      }
       for (const a of addrs) {
         const t = splitAddr(a);
         if (!t) continue;
@@ -1035,7 +1088,8 @@ export class DeviceManager extends EventEmitter {
       this.changed();
       this.emit('presence');
     });
-    ch.send({ t: 'presence', name: this.name, open: this.host.openConversations() });
+    // With this computer's addresses (also Tailscale or another VPN), so the other one finds it off the shared network too.
+    ch.send({ t: 'presence', name: this.name, open: this.host.openConversations(), addrs: localIPv4().map((i) => i.address), port: PORT });
     this.sendServices();
     this.pushControl(true);
     this.changed();
@@ -1097,6 +1151,13 @@ export class DeviceManager extends EventEmitter {
       case 'presence': {
         l.open = new Set(Array.isArray(m.open) ? (m.open as unknown[]).map(String) : []);
         const p = this.peer(peerId);
+        if (p && 'addrs' in m) {
+          const seen = cleanSeen(m.addrs, m.port);
+          if (seen.join(',') !== (p.seen ?? []).join(',')) {
+            p.seen = seen;
+            this.save();
+          }
+        }
         if (p && typeof m.name === 'string' && m.name && m.name !== p.name) {
           p.name = m.name.slice(0, 80);
           this.save();

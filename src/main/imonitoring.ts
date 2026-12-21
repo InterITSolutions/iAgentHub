@@ -333,7 +333,7 @@ export class IMonitoringManager extends EventEmitter {
           agents: c.agents,
           tenant: c.tenant,
           checkedAt: this.checks.get(c.id)?.at,
-          error: this.checks.get(c.id)?.error,
+          error: this.checks.get(c.id)?.error ?? (c.key ? undefined : 'Came from your other computer without its key: keys are never sent between computers. Add it here again with the key (Add a tenant, the same address).'),
           security: this.checks.get(c.id)?.security,
           watch: c.watch,
           changes: !!c.changes,
@@ -438,7 +438,9 @@ export class IMonitoringManager extends EventEmitter {
 
   /** Whether this agent may read at least one tenant; only then is it told about iMonitoring at all. */
   usable(agent: AgentKind): boolean {
-    return this.list.some((c) => c.agents.includes(agent));
+    // A tenant from the other computer without its key here does not count: chats then use the main computer's
+    // iMonitoring when that one lets them (Settings → Devices).
+    return this.list.some((c) => c.agents.includes(agent) && !!c.key);
   }
 
   private save() {
@@ -585,6 +587,70 @@ export class IMonitoringManager extends EventEmitter {
     }
     this.save();
     return this.state();
+  }
+
+  /**
+   * The tenants for the user's other computers (Settings → Devices): name, address, tenant and which agents may read it.
+   * Never the key: it is sealed with this computer's key store, and keys are not sent between computers. Nor whether
+   * agents may ask for changes, nor looking into problems by itself, which would then run on every computer.
+   */
+  syncItems(): { items: Record<string, unknown>; times: Record<string, number> } {
+    const items: Record<string, unknown> = {};
+    const times: Record<string, number> = {};
+    for (const c of this.list) {
+      items[c.id] = { name: c.name, url: c.url, tenant: c.tenant, agents: c.agents };
+      times[c.id] = c.addedAt;
+    }
+    return { items, times };
+  }
+
+  /** Tenants from another computer: without a key here until the user enters it on this computer. */
+  applySynced(set: Record<string, unknown>, del: string[]): string[] {
+    const done: string[] = [];
+    let dirty = false;
+    for (const [id, v] of Object.entries(set)) {
+      const it = v as { name?: unknown; url?: unknown; tenant?: { id?: unknown; name?: unknown; slug?: unknown }; agents?: unknown };
+      let url: string;
+      try {
+        url = cleanUrl(String(it?.url ?? ''));
+      } catch {
+        continue;
+      }
+      if (!/^[A-Za-z0-9-]{1,80}$/.test(id) || typeof it.tenant?.id !== 'string') continue;
+      const tenant = { id: short(it.tenant.id, 80), name: typeof it.tenant.name === 'string' ? short(it.tenant.name, 120) : null, slug: typeof it.tenant.slug === 'string' ? short(it.tenant.slug, 80) : null };
+      const fields = { url, tenant, agents: cleanAgents(it.agents) };
+      let c = this.list.find((x) => x.id === id);
+      if (!c) {
+        // The same tenant added on both computers: kept once, under the lower id on both (see keepOnce in main.ts).
+        const twin = this.list.find((x) => x.url === url && x.tenant?.id === tenant.id);
+        if (twin && twin.id < id) continue;
+        if (twin) {
+          this.checks.delete(twin.id);
+          twin.id = id;
+          c = twin;
+        }
+      }
+      // A key goes only to the address it was entered for.
+      if (c && new URL(c.url).origin !== new URL(url).origin) {
+        c.key = '';
+        c.keyHint = '';
+        this.checks.delete(c.id);
+      }
+      const name = short(String(it.name ?? ''), 60) || this.nameFor(url, tenant, id);
+      if (c) Object.assign(c, fields, { name });
+      else this.list.push({ id, name, ...fields, key: '', keyHint: '', addedAt: Date.now() });
+      done.push(id);
+      dirty = true;
+    }
+    for (const id of del) {
+      const before = this.list.length;
+      this.saved.connections = this.list.filter((c) => c.id !== id);
+      this.checks.delete(id);
+      if (this.list.length !== before) dirty = true;
+      done.push(id);
+    }
+    if (dirty) this.save();
+    return done;
   }
 
   remove(id: string): IMonitoringState {
