@@ -630,12 +630,14 @@ export class IMonitoringManager extends EventEmitter {
           c = twin;
         }
       }
-      // A key goes only to the address it was entered for.
-      if (c && new URL(c.url).origin !== new URL(url).origin) {
+      // A key goes only to the address and tenant it was entered for: another one needs it entered here again.
+      if (c?.key && (new URL(c.url).origin !== new URL(url).origin || c.tenant?.id !== tenant.id)) {
         c.key = '';
         c.keyHint = '';
         this.checks.delete(c.id);
       }
+      // With a key here, the other computer can let fewer agents read the tenant, never more.
+      if (c?.key) fields.agents = fields.agents.filter((a) => c!.agents.includes(a));
       const name = short(String(it.name ?? ''), 60) || this.nameFor(url, tenant, id);
       if (c) Object.assign(c, fields, { name });
       else this.list.push({ id, name, ...fields, key: '', keyHint: '', addedAt: Date.now() });

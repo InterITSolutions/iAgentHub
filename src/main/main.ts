@@ -633,6 +633,20 @@ const SYNCED_PREFS: (keyof Prefs)[] = [
   'crossCheck',
   'claudeTrust',
 ];
+/**
+ * Approvals and trust: another computer can make them stricter here, never looser. Asking less, trusting folders or
+ * turning Cross-check off is decided on each computer itself.
+ */
+const STRICTER_ONLY = new Set<string>(['geminiApprovals', 'claudeTrust', 'crossCheck']);
+const GEMINI_STRICT = { ask: 0, read: 1, all: 2 } as const;
+function onlyStricter(patch: Partial<Prefs>, cur: Prefs): Partial<Prefs> {
+  const p = { ...patch };
+  if (p.geminiApprovals !== undefined && GEMINI_STRICT[p.geminiApprovals] > GEMINI_STRICT[cur.geminiApprovals ?? 'read']) delete p.geminiApprovals;
+  if (p.claudeTrust === true && cur.claudeTrust !== true) delete p.claudeTrust;
+  if (p.crossCheck === false && cur.crossCheck !== false) delete p.crossCheck;
+  return p;
+}
+
 /** Was synced before 1.3.7. Each computer decides for itself which agents may use servers. */
 const LOCAL_PREFS = new Set(['accessAgents']);
 
@@ -698,12 +712,17 @@ function syncCollections(hubDir: string): Record<string, Collection> {
         return { items, times };
       },
       apply: (set, del) => {
-        const patch = cleanPrefs(set as Partial<Prefs>, SYNCED_PREFS);
+        const patch = onlyStricter(cleanPrefs(set as Partial<Prefs>, SYNCED_PREFS), fullPrefs());
         const done: string[] = [];
         // A setting from an older version that is decided here is noted, not taken over.
         for (const k of Object.keys(set)) if (SYNCED_PREFS.includes(k as keyof Prefs) || LOCAL_PREFS.has(k)) done.push(k);
         for (const k of del) {
           if (!SYNCED_PREFS.includes(k as keyof Prefs)) continue;
+          // Back to the default could ask less: noted, not taken over.
+          if (STRICTER_ONLY.has(k)) {
+            done.push(k);
+            continue;
+          }
           (patch as Record<string, unknown>)[k] = undefined;
           done.push(k);
         }

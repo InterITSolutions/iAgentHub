@@ -1,11 +1,12 @@
 # Changelog
 
-## 1.6.78 (21 Dec 2026)
+## 1.6.79 (21 Dec 2026)
 
 - Saved prompts and agent roles no longer disappear between your computers. When both had the same examples under other ids, each noted the other's copy as deleted and sent that back until both had lost them. Now the same item is kept once, on both
 - Your computers find each other off the shared network too: once connected, they tell each other all their private addresses (Tailscale or another VPN included) and try them when the usual one does not answer
-- More settings are the same on your computers: sounds, which agent does which kind of task, Gemini's approvals, who goes on at a usage limit, Cross-check and trusting folders
-- iMonitoring tenants come over to your other computers without their keys: enter the key once there. Until then that computer uses the main computer's iMonitoring if it may. Changes and looking into problems by itself stay where you turned them on
+- More settings are the same on your computers: sounds, which agent does which kind of task, and who goes on at a usage limit. Gemini's approvals, Cross-check and trusting folders only ever get stricter from another computer; asking less is turned on at each computer itself
+- iMonitoring tenants come over to your other computers without their keys: enter the key once there. Until then that computer uses the main computer's iMonitoring if it may. Where a key is entered, the other computer can only let fewer agents read the tenant, and another tenant or address drops the key. Changes and looking into problems by itself stay where you turned them on
+- README: a quick start for an own LLM with Ollama, and what is and is not synced between your computers
 
 ## 1.6.77 (21 Dec 2026)
 

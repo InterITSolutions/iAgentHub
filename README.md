@@ -124,7 +124,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 
 - **Keep running in the background.** Settings → General: closing the window hides it, and chats, scheduled tasks and your other computers go on. The tray icon (the menu bar on a Mac) opens it again and shows how many chats need you; with Start when you sign in, iAgentHub starts without a window.
 - **Run when nobody is signed in** (Windows and Linux). Settings → General → **Install worker** runs iAgentHub at startup under your own account: a startup task on Windows (Windows asks for your password in its own window; iAgentHub never sees it) or a systemd user service on Linux (install the .deb, not the AppImage; it needs Xvfb and a keyring that unlocks at boot). Scheduled tasks, workflows, chats started from your other computers, sync, Telegram and iMonitoring then keep going after a restart, before anyone signs in, for example on a server or a VM. Sign in and the window shows the same running chats; closing it or signing out leaves them running. When something needs your OK while you are away, Telegram tells you, and nothing is approved by itself. Finish running work before installing it, since iAgentHub restarts, and use **Remove worker** before moving or uninstalling the app. A Mac runs in the background only while you are signed in.
-- **Your other computers.** Pair iAgentHub on your other computers, in the same network or over a VPN, and they keep each other up to date: conversations, the instance list with groups, teams and shared chats, settings and instructions. A conversation open on one computer can be taken over on another, always with its latest messages. When you switch computers, **Take over all** brings every chat open on the other one here at once, as they were. The files of projects without Git can be kept the same on both, and Git projects are pulled to the same version before you go on. From one computer you can start a chat that runs on the other, for example on the one with your servers, and follow and answer it from where you are (see [Devices](#devices)).
+- **Your other computers.** Pair iAgentHub on your other computers, in the same network or over a VPN such as Tailscale (they find each other's addresses by themselves), and they keep each other up to date: conversations, the instance list with groups, teams and shared chats, settings and instructions. A conversation open on one computer can be taken over on another, always with its latest messages. When you switch computers, **Take over all** brings every chat open on the other one here at once, as they were. The files of projects without Git can be kept the same on both, and Git projects are pulled to the same version before you go on. From one computer you can start a chat that runs on the other, for example on the one with your servers, and follow and answer it from where you are (see [Devices](#devices)).
 
 ### Connections (all optional)
 
@@ -165,6 +165,15 @@ Settings → **Own LLM** adds a model of your own: on this computer (Ollama, LM 
 
 ![Settings → Own LLM with a model on an office server and what works with it](docs/images/own-llm.png)
 
+**Quick start with Ollama on this computer**
+
+1. Install [Ollama](https://ollama.com) 0.14 or later, and give it a larger context window: set the variable `OLLAMA_CONTEXT_LENGTH` to `65536` and restart Ollama.
+2. Download a model made for code and tools, for example `ollama pull qwen3-coder:30b` (it needs a strong graphics card or a lot of memory; smaller models work, but weaker).
+3. In iAgentHub, Settings → **Own LLM** → **Add an LLM**: name it, keep the address `http://localhost:11434`, press **Test**, choose the model, set the context window to `65536`, and save.
+4. **New instance** → agent Claude → under **Model** choose your LLM. A bar above the chat shows that it runs with your LLM.
+
+On a server: the same with its `https://` address and, if it asks for one, its key.
+
 **What you enter**
 
 | Field | Example |
@@ -187,7 +196,7 @@ Settings → **Own LLM** adds a model of your own: on this computer (Ollama, LM 
 - **Teams:** as the manager or as a worker. The manager sees it in its list of models, with a note that it is mostly weaker than Claude.
 - **Workflows:** as the model of a step.
 - **Agent roles:** under **Runs with**.
-- **Usage limits:** as the agent that goes on when Claude reaches its usage limit (Settings → Claude, Codex and Gemini), or with its button next to **Usage limit**.
+- **Usage limits:** as the agent that goes on when Claude reaches its usage limit, only if you choose it there (Settings → Claude, Codex and Gemini); **Auto** never picks an own LLM. Or with its button next to **Usage limit** on a chat.
 - **Your other computers:** it is synced to your paired computers without the key; enter the key there once. An address with `localhost` means each computer's own server.
 
 **What works**
@@ -211,7 +220,7 @@ Settings → **Own LLM** adds a model of your own: on this computer (Ollama, LM 
 - **The key.** It is kept encrypted by the operating system, never sent to your other computers, and only ever sent to the server it was entered for: with another address, enter it again. Claude Code gets it as a variable of its terminal (`ANTHROPIC_AUTH_TOKEN`), so commands it runs could read it.
 - **No traffic to Anthropic.** With an own LLM, Claude Code is started without updates, error reports and statistics (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`). A bar above the chat says that it runs with your LLM, not with Anthropic's models.
 
-How it runs: iAgentHub starts Claude Code for that chat with `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_MODEL` set to your server, key and model. It uses the same model for each size Claude Code asks for, and for its subagents, and passes the context window (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`). With the browser on, it adds `--mcp-config`. Nothing else in Claude Code's setup changes, and other chats keep using Anthropic.
+How it runs: iAgentHub starts Claude Code for that chat with `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_MODEL` set to your server, key and model. It uses the same model for each size Claude Code asks for, and for its subagents, and passes the context window (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`). It starts in the mode that asks (`--permission-mode default`), without `--chrome`, and with the browser on it adds `--mcp-config`. Nothing else in Claude Code's setup changes, and other chats keep using Anthropic.
 
 ## Gemini
 
@@ -298,7 +307,7 @@ What is kept the same:
 - The list of instances, with their names, groups, models and roles, and the colour, notes and tasks of each group.
 - Own LLMs, without their API keys: enter a key on each computer.
 - Teams, with their manager, workers and plan. A worker works on its own Git branch in a worktree: continued on the other computer, its worktree is made there from that branch. The branch has to be on the Git server for that (Take over all tells you when one is not); a branch that is only on the other computer is not guessed at, and the worker does not start without it.
-- iAgentHub settings: notifications, text size, restoring chats, the default agent, update checks, sounds, which agent does which kind of task, Gemini's approvals, who goes on at a usage limit, Cross-check and trusting folders. Saved prompts, roles, workflows, scheduled tasks (each runs on the computer you choose), project notes and the mail signature. The same prompt or role on both computers (the examples every install starts with) is kept once on both.
+- iAgentHub settings: notifications, text size, restoring chats, the default agent, update checks, sounds, which agent does which kind of task, who goes on at a usage limit, and Gemini's approvals, Cross-check and trusting folders. Those last three only ever get stricter from another computer (asking more, Cross-check on, not trusting folders); asking less is turned on at each computer itself. Saved prompts, roles, workflows, scheduled tasks (each runs on the computer you choose), project notes and the mail signature. The same prompt or role on both computers (the examples every install starts with) is kept once on both.
 - iMonitoring tenants: name, address, tenant and which agents may read them, without the key. Enter the key once on each computer (Add a tenant, the same address); until then that computer uses the main computer's iMonitoring if it may (see below). Letting agents ask for changes and looking into problems by itself stay on the computer where you turned them on, so a check does not run twice.
 
 What stays on each computer: the folders, windows, server access (which agents may use servers), the Telegram bot (one bot can only be read by one computer), Google and Microsoft sign-ins, dictation, the browser setting, starting with the computer, and every key and password.
