@@ -172,11 +172,13 @@ export class LlmStore {
     };
   }
 
-  /** Playwright's MCP server, as a config file for Claude Code's --mcp-config: a browser for an LLM that has none of its own. */
-  browserConfig(dir: string): string {
+  /**
+   * Playwright's MCP server, as a config file for Claude Code's --mcp-config: the same browser Codex gets in
+   * iAgentHub (`command`, from browser.ts: its own Chrome or Edge window, without the user's sign-ins).
+   */
+  browserConfig(dir: string, command: string[]): string {
     const file = path.join(dir, 'own-llm-browser.json');
-    const npx = process.platform === 'win32' ? { command: 'cmd', args: ['/c', 'npx', '-y', '@playwright/mcp@latest'] } : { command: 'npx', args: ['-y', '@playwright/mcp@latest'] };
-    const text = JSON.stringify({ mcpServers: { playwright: npx } }, null, 2);
+    const text = JSON.stringify({ mcpServers: { playwright: { command: command[0], args: command.slice(1) } } }, null, 2);
     try {
       if (fs.readFileSync(file, 'utf8') === text) return file;
     } catch {

@@ -40,7 +40,7 @@ import { geminiBrainDir, geminiCommand, geminiConversationDir, geminiHooksState,
 import { HOOK_PORT } from './hooks';
 import { workflowFetch } from './workflowFetch';
 import { ConvList } from './convlist';
-import { browserState, installChrome, installNode, openExtensionPage, removePlaywright, setupPlaywright } from './browser';
+import { browserState, installChrome, installNode, openExtensionPage, playwrightBrowser, playwrightCommand, removePlaywright, setupPlaywright } from './browser';
 import { buildDaily, dailyText } from './daily';
 import { GroupStore } from './groups';
 import { LlmStore } from './llms';
@@ -1052,7 +1052,12 @@ async function init() {
   };
   manager.claudeChrome = () => !!prefs.data.claudeChrome;
   // Own LLMs: Claude Code with another server and model; the browser through Playwright's MCP server, if turned on.
-  manager.ownLlm = (id) => ({ env: llms.envFor(id), mcp: llms.get(id)?.browser ? llms.browserConfig(app.getPath('userData')) : undefined });
+  manager.ownLlm = (id) => {
+    const env = llms.envFor(id);
+    // The same Playwright browser as Codex: Chrome, or Edge when there is no Chrome. Without either, no browser.
+    const browser = llms.get(id)?.browser ? playwrightBrowser() : undefined;
+    return { env, mcp: browser ? llms.browserConfig(app.getPath('userData'), playwrightCommand(browser)) : undefined };
+  };
   manager.claudeTrust = () => !!prefs.data.claudeTrust;
   manager.geminiApprovals = () => prefs.data.geminiApprovals ?? 'read';
 

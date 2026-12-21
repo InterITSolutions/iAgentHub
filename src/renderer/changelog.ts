@@ -1,6 +1,13 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.76',
+    date: '21 Dec 2026',
+    items: [
+      "An own LLM gets the same browser Codex gets in iAgentHub: Playwright in a Chrome window of its own (Edge where there is no Chrome), without your sign-ins. Claude Code asks you before every step in it. It is on for a new own LLM; turn it off there if you do not want it",
+    ],
+  },
+  {
     version: '1.6.75',
     date: '21 Dec 2026',
     items: [

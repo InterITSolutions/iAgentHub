@@ -56,7 +56,7 @@ export function OwnLlmFacts({ short }: { short?: boolean }) {
         <ul>
           <li>Everything Claude Code does on your computer: reading and changing files, running commands, Git, subagents, MCP servers you set up in Claude Code.</li>
           <li>Everything iAgentHub adds: live status, approvals, queue, undo, project notes, roles, server access and iMonitoring (as you allow them for Claude), teams, workflows, scheduled tasks, Cross-check, sync to your other computers, taking over when Claude reaches its usage limit, and shared chats with Codex and Gemini (as the Claude voice).</li>
-          <li>A browser, if you turn on Browser for the LLM: Playwright's MCP server, which the model uses to open and read web pages.</li>
+          <li>A browser (on unless you turn it off): the same Playwright browser Codex gets, a Chrome or Edge window of its own without your sign-ins. Claude Code asks you before every step in it (open, click, type), as it asks for any tool, unless you answer &quot;don't ask again&quot; for that tool.</li>
         </ul>
       </div>
       <div>
@@ -83,7 +83,7 @@ export function OwnLlmFacts({ short }: { short?: boolean }) {
 
 type Draft = { id?: string; origBase?: string; name: string; baseUrl: string; model: string; smallModel: string; browser: boolean; contextTokens: string; key: string; keyTouched: boolean; hasKey: boolean };
 
-const blank = (): Draft => ({ name: '', baseUrl: 'http://localhost:11434', model: '', smallModel: '', browser: false, contextTokens: '65536', key: '', keyTouched: false, hasKey: false });
+const blank = (): Draft => ({ name: '', baseUrl: 'http://localhost:11434', model: '', smallModel: '', browser: true, contextTokens: '65536', key: '', keyTouched: false, hasKey: false });
 
 /** Settings → Own LLM. */
 export function OwnLlmPanel() {
@@ -232,7 +232,7 @@ function LlmEditor({ d, onChange, onDone }: { d: Draft; onChange: (d: Draft) => 
         <div className="set-text">
           <div className="set-title">Browser</div>
           <div className="set-desc">
-            Playwright's MCP server: the model can open web pages, click and read them. It needs Node.js; the first start downloads the server (npx @playwright/mcp) and uses Chrome if it is installed.
+            The same browser Codex gets in iAgentHub: Playwright's MCP server, in a Chrome (or Edge) window of its own, without your sign-ins. The model can open web pages, click and read them. It needs Node.js and Chrome or Edge (Settings → Browser); the first start downloads the server.
           </div>
         </div>
         <div className="set-ctl">

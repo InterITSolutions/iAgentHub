@@ -175,7 +175,7 @@ Settings → **Own LLM** adds a model of your own: on this computer (Ollama, LM 
 | Model | listed by **Test**, or typed |
 | Model for small tasks | optional: a smaller, faster model for titles and short summaries |
 | Context window | as large as the server gives the model, 64k tokens or more recommended |
-| Browser | optional: Playwright's MCP server |
+| Browser | on by default: the same Playwright browser Codex gets |
 
 **Test** checks that the server answers, lists its models, checks that it speaks Anthropic's Messages API, and asks the model to use a tool. An agent works only through tools: a model that does not use one answers questions, but hardly reads or changes files. A large model may need a minute to load for the first test.
 
@@ -194,7 +194,7 @@ Settings → **Own LLM** adds a model of your own: on this computer (Ollama, LM 
 
 - Everything Claude Code does on your computer: reading and changing files, commands, Git, subagents, and MCP servers you set up in Claude Code.
 - Everything iAgentHub adds to a Claude chat: live status, approvals, queue, undo, project notes, server access and iMonitoring (as you allow them for Claude), Cross-check, scheduled tasks, and sync to your other computers.
-- A browser, if you turn it on: the chat starts with [Playwright's MCP server](https://github.com/microsoft/playwright-mcp) (`npx @playwright/mcp`), and the model can open, click and read web pages. It needs Node.js. The first start downloads the server, and it uses Chrome if Chrome is installed. Only that chat gets it; your Claude Code settings are not changed.
+- A browser, on unless you turn it off: the same one Codex gets in iAgentHub. The chat starts with [Playwright's MCP server](https://github.com/microsoft/playwright-mcp) (`npx @playwright/mcp --browser chrome`, or Edge where there is no Chrome), and the model can open, click and read web pages in a window of its own, without your sign-ins. It needs Node.js and Chrome or Edge (Settings → Browser installs them), and the first start downloads the server. Only that chat gets it; your Claude Code settings are not changed. Claude Code asks you before every step in the browser (open a page, click, type), as it asks before any tool, unless you answer "don't ask again" for that tool.
 
 **What does not work**
 

@@ -63,8 +63,8 @@ export function claudeExtension(): boolean {
   }
 }
 
-/** The browser Playwright opens for Codex: Chrome, or Edge on Windows. */
-function playwrightBrowser(): 'chrome' | 'msedge' | undefined {
+/** The browser Playwright opens for Codex and for own LLMs: Chrome, or Edge on Windows. */
+export function playwrightBrowser(): 'chrome' | 'msedge' | undefined {
   if (chromePath()) return 'chrome';
   if (edgePath()) return 'msedge';
   return undefined;

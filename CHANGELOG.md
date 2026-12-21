@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.76 (21 Dec 2026)
+
+- An own LLM gets the same browser Codex gets in iAgentHub: Playwright in a Chrome window of its own (Edge where there is no Chrome), without your sign-ins. Claude Code asks you before every step in it. It is on for a new own LLM; turn it off there if you do not want it
+
 ## 1.6.75 (21 Dec 2026)
 
 - Own LLM: Settings → Own LLM adds a model on your computer or your server (Ollama, LM Studio, vLLM, llama.cpp, or a provider such as DeepSeek or Mistral). iAgentHub runs Claude Code with it in place of Anthropic's models, in New instance, teams, workflows and roles, and as the agent that goes on when Claude reaches its usage limit
