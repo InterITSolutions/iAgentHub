@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.71 (21 Dec 2026)
+
+- Take over all no longer warns about changes that are not there. Git's line-ending warnings were counted as changed files, a file that only got other line endings (CRLF on Windows, LF on a Mac) counted as changed, a folder whose Git has no server was checked, and a branch whose commits were pushed under another branch was called missing
+- Sync files is only for projects without Git. Where it was on for a Git project, it turns itself off on both computers without changing a file; before, it copied files back and forth between Windows and the Mac with other line endings, and Git on both showed them as changed
+- Git projects on the same version: a file that only got other line endings no longer stops the pull of new commits
+
 ## 1.6.70 (20 Dec 2026)
 
 - A calmer header above each chat: the tools are grouped (Prompts and Queue, Files and Git), + Agent brings Codex, Gemini or Claude into the chat from one menu, and Open folder and New window are in the ⋯ menu. The chat's name has room again

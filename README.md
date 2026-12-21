@@ -273,7 +273,7 @@ Keep Remote Desktop Manager, the iMonitoring key and the Telegram bot on one com
 For a project with Git on both computers (the same origin), what was pushed from one computer is pulled on the other each time they sync and before a conversation continues there, so you go on with the same code. Push your work before you switch computers.
 
 - Only a fast-forward, and only when nothing on this computer is uncommitted: your work here is never changed, merged or overwritten. When it can not be done (changes not committed here, new commits on both sides), **Git projects** in Settings → Devices shows why.
-- Before a conversation continues, you are told when the other computer has commits that are not pushed or changes that are not committed, and you decide whether to go on.
+- Before a conversation continues, you are told when the other computer has commits that are not pushed or changes that are not committed, and you decide whether to go on. Only real changes count: a file that only got other line endings is not one, a folder whose Git has no server is left out, and a branch whose commits are on the server under another branch is not missing.
 - It asks the Git server with the sign-in this computer already has, and never asks for a password. Turn it off with **Git projects on the same version**.
 
 ### Sync files
@@ -285,6 +285,7 @@ Conversations alone are not enough to work on a project on the other computer: i
 - Left out: `.git`, `node_modules`, `dist`, `release`, `.next`, `__pycache__`, `.venv` and similar build folders, and temporary files.
 - **Project files kept the same** lists each folder with its number of files, size and last result; **Stop** ends it on both computers and leaves every file where it is.
 - Both computers have to run 1.6.48 or later, and be on and connected while they sync.
+- Only for projects without Git. A project with Git gets its files through Git; Sync files can not be turned on for it, and where it was on, it turns itself off on both computers without changing a file. Copied as files as well, they went back and forth between Windows and a Mac with other line endings, and Git showed them as changed on both.
 
 How it stays safe:
 

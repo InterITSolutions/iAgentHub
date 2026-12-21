@@ -25,15 +25,17 @@ export interface PullResult {
   got: number;
 }
 
-function git(cwd: string, args: string[], ms: number): Promise<{ code: number; out: string }> {
+/** out: what Git printed, errors included (for messages); stdout: only its answer (for reading it). */
+function git(cwd: string, args: string[], ms: number): Promise<{ code: number; out: string; stdout: string }> {
   return new Promise((resolve) => {
     let out = '';
+    let stdout = '';
     let done = false;
     const finish = (code: number) => {
       if (done) return;
       done = true;
       clearTimeout(t);
-      resolve({ code, out: out.slice(-4000) });
+      resolve({ code, out: out.slice(-4000), stdout });
     };
     // No prompts for a user name or password: they would wait forever with no one to answer.
     const p = spawn('git', args, { cwd, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } });
@@ -41,7 +43,11 @@ function git(cwd: string, args: string[], ms: number): Promise<{ code: number; o
       out += '\ntook too long';
       p.kill();
     }, ms);
-    p.stdout.on('data', (b: Buffer) => (out += b.toString('utf8')));
+    p.stdout.on('data', (b: Buffer) => {
+      const s = b.toString('utf8');
+      out += s;
+      if (stdout.length < 2_000_000) stdout += s;
+    });
     p.stderr.on('data', (b: Buffer) => (out += b.toString('utf8')));
     p.on('error', (e) => {
       out += e.message;
@@ -62,8 +68,11 @@ const lastLine = (s: string) =>
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
+/** A line of `git status --porcelain` about a file. Git's warnings (such as "LF will be replaced by CRLF") are not files. */
+const ENTRY = /^[ MADRCUT?!]{2} /;
+
 export function parseStatus(out: string): GitStatus {
-  const lines = out.split(/\r?\n/).filter(Boolean);
+  const lines = out.split(/\r?\n/).filter((l) => l.startsWith('## ') || ENTRY.test(l));
   const head = lines.find((l) => l.startsWith('## ')) ?? '';
   const m = /^## (.+?)(?:\.\.\.(\S+))?(?: \[(.+)\])?$/.exec(head);
   const info = m?.[3] ?? '';
@@ -85,10 +94,39 @@ export const hasGit = (cwd: string) => {
   }
 };
 
+/** Status without the line-ending warnings, which a project with many files prints for every one of them. */
+const STATUS = ['-c', 'core.safecrlf=false', 'status', '--porcelain=v1', '-b'];
+
+/**
+ * How many tracked files really differ from the last commit. A file that only got other line endings (CRLF on
+ * Windows, LF on a Mac, for example after a copy from the other computer) is the same file to Git, but
+ * `git status` may still list it; `git diff` compares the content and leaves it out.
+ */
+async function realChanges(cwd: string, st: GitStatus): Promise<number> {
+  if (!st.changed) return 0;
+  const d = await git(cwd, ['-c', 'core.safecrlf=false', 'diff', 'HEAD', '--name-only'], 30_000);
+  return d.code === 0 ? d.stdout.split(/\r?\n/).filter((l) => l.trim()).length : st.changed;
+}
+
 /** Where the project stands, without asking the Git server. Null when it is not a Git project. */
 export async function gitState(cwd: string): Promise<GitStatus | null> {
-  const s = await git(cwd, ['status', '--porcelain=v1', '-b'], 20_000);
-  return s.code === 0 ? parseStatus(s.out) : null;
+  const s = await git(cwd, STATUS, 20_000);
+  if (s.code !== 0) return null;
+  const st = parseStatus(s.stdout);
+  st.changed = await realChanges(cwd, st);
+  return st;
+}
+
+/** Whether the project has a Git server at all. A folder someone only ran `git init` in has nothing to push to. */
+export async function hasRemote(cwd: string): Promise<boolean> {
+  const r = await git(cwd, ['remote'], 10_000);
+  return r.code === 0 && r.stdout.trim() !== '';
+}
+
+/** Whether what is checked out here is on the Git server already, also when it was pushed under another branch. */
+export async function onServer(cwd: string): Promise<boolean> {
+  const r = await git(cwd, ['branch', '-r', '--contains', 'HEAD'], 20_000);
+  return r.code === 0 && r.stdout.trim() !== '';
 }
 
 /** Gets what was pushed, if that is only a fast-forward and nothing here is uncommitted. */
@@ -96,9 +134,10 @@ export async function pullRepo(cwd: string): Promise<PullResult> {
   if (!hasGit(cwd)) return { ok: true, result: 'No Git', got: 0 };
   const f = await git(cwd, ['fetch', '--quiet'], 90_000);
   if (f.code !== 0) return { ok: false, result: `Could not ask the Git server: ${lastLine(f.out) || 'Git did not answer'}`, got: 0 };
-  const s = await git(cwd, ['status', '--porcelain=v1', '-b'], 20_000);
+  const s = await git(cwd, STATUS, 20_000);
   if (s.code !== 0) return { ok: false, result: `Git: ${lastLine(s.out)}`, got: 0 };
-  const st = parseStatus(s.out);
+  const st = parseStatus(s.stdout);
+  st.changed = await realChanges(cwd, st);
   if (!st.upstream) return { ok: true, result: `Branch ${st.branch} has no branch on the Git server to follow`, got: 0 };
   if (!st.behind) return { ok: true, result: st.ahead ? `Up to date on ${st.branch}; ${plural(st.ahead, 'commit')} here not pushed yet` : `Up to date on ${st.branch}`, got: 0 };
   if (st.ahead) return { ok: false, result: `Not updated: this computer and the Git server both have new commits on ${st.branch}. Merge them yourself`, got: 0 };

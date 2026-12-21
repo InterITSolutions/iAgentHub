@@ -43,7 +43,7 @@ import {
   type ConvKind,
   type FileTreeSpec,
 } from './syncdata';
-import { gitState, hasGit, pullRepo } from './gitsync';
+import { gitState, hasGit, hasRemote, onServer, pullRepo } from './gitsync';
 import { dropEmptyParents, fileIn, folderProblem, hashFile, PART, readPiece, scanFolder, sizeLabel, stash, stateKey, type FolderState, type FState } from './filesync';
 
 /**
@@ -61,6 +61,8 @@ const PORT = Number(process.env.IAGENTHUB_SYNC_PORT) || 47830;
 const LISTEN_HOST = process.env.IAGENTHUB_SYNC_HOST || '::';
 const DISCOVERY_PORT = process.env.IAGENTHUB_DISCOVERY_PORT !== undefined ? Number(process.env.IAGENTHUB_DISCOVERY_PORT) : 47831;
 const CODE_TTL = 5 * 60_000;
+/** Why the files of a Git project are not synced as files: Git brings them, and both ways at once undo each other. */
+const GIT_NOT_FILES = 'This project has Git: its files come through Git (commit and push on one computer, the other pulls). Synced as files as well, they would be written back and forth.';
 /** No 0/O, 1/I: easy to read out and type. 12 characters, 60 bits. */
 const CODE_CHARS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const DIAL_EVERY = 20_000;
@@ -1315,7 +1317,11 @@ export class DeviceManager extends EventEmitter {
         const cwd = (await this.index.list()).find((c) => c.kind === kind && c.id === id)?.cwd;
         if (!cwd || !isDir(cwd)) return null;
         const s = await gitState(cwd);
-        return s ? { branch: s.branch, ahead: s.ahead, changed: s.changed + s.untracked, upstream: !!s.upstream, folder: path.basename(cwd) } : null;
+        // No Git server (a home folder someone ran git init in, a local try-out): there is nothing to push, so nothing to say.
+        if (!s || !(await hasRemote(cwd))) return null;
+        // A branch without its own branch on the server whose commits are there already (pushed under another branch) is not missing.
+        const upstream = !!s.upstream || (await onServer(cwd));
+        return { branch: s.branch, ahead: s.ahead, changed: s.changed + s.untracked, upstream, folder: path.basename(cwd) };
       }
       case 'files-on':
         return this.filesOnRequest(peerId, String(a.folder ?? ''), String(a.theirs ?? ''));
@@ -2271,7 +2277,7 @@ export class DeviceManager extends EventEmitter {
               if (!st || (!st.ahead && !st.changed && st.upstream)) return;
               const name = this.peer(peerId)?.name ?? 'the other computer';
               const what: string[] = [];
-              if (!st.upstream) what.push(`branch ${st.branch} is not on the Git server`);
+              if (!st.upstream) what.push(st.branch ? `branch ${st.branch} is not on the Git server` : 'commits that are not on the Git server');
               if (st.ahead) what.push(`${st.ahead} commit${st.ahead === 1 ? '' : 's'} not pushed`);
               if (st.changed) what.push(`${st.changed} changed file${st.changed === 1 ? '' : 's'} not committed`);
               problems.push(`On ${name}, ${st.folder} has ${what.join(' and ')}: that is not here. Commit and push it there first.`);
@@ -2394,6 +2400,7 @@ export class DeviceManager extends EventEmitter {
     const same = (a: string, b: string) => (process.platform === 'linux' ? path.resolve(a) === path.resolve(b) : path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase());
     if (same(local, this.host.projectsRoot())) return 'This is the folder for all projects: choose one project in it.';
     if (under(this.dir, local)) return 'This folder holds iAgentHub’s own data: its files are not synced.';
+    if (hasGit(local)) return GIT_NOT_FILES;
     for (const other of Object.keys(this.data.files[peerId] ?? {})) {
       if (same(other, local)) continue;
       if (under(local, other) || under(other, local)) return `A folder inside it or around it is synced already: ${other}`;
@@ -2471,6 +2478,13 @@ export class DeviceManager extends EventEmitter {
         for (const [local, remote] of Object.entries(this.data.files[peerId] ?? {})) {
           const l = this.live.get(peerId);
           if (!l || l.ch.isClosed) throw new Error('The connection to the other computer was lost.');
+          // A project with Git gets its files through Git. Copied as files too, they went back and forth between
+          // Windows (CRLF) and a Mac (LF), and Git on both computers showed every such file as changed.
+          if (hasGit(local)) {
+            this.filesOff(peerId, local, true);
+            this.emit('notice', `${path.basename(local)} has Git, so its files now come only through Git: Sync files is off for it on both computers. No file was changed.`);
+            continue;
+          }
           try {
             await this.pullFolder(l, peerId, local, remote);
           } catch (e) {
