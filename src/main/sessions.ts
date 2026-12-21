@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentKind, CreateOptions, HubSession, ResumeOptions, SessionStatus, Snapshot, SubAgentInfo } from '../shared/types';
-import { CodexFollower, codexTitles, findCodexRollout, findNewRollout, isPacked, parseCodexLine, readCodexInfo, type CodexEvent } from './codex';
+import { CODEX_BROWSER_ASK, CodexFollower, codexHasPlaywright, codexTitles, findCodexRollout, findNewRollout, isPacked, parseCodexLine, readCodexInfo, type CodexEvent } from './codex';
 import { describeTool } from './describe';
 import type { HookPayload } from './hookServer';
 import { isNetworkPath } from './media';
@@ -176,6 +176,16 @@ function promptFile(text: string): string {
  * Codex gets iAgentHub's instructions as a one-run setting (-c developer_instructions=...); its own settings file is not touched.
  * The value is TOML, and a JSON string is a valid TOML string.
  */
+/**
+ * Claude Code with an own LLM starts asking before every change, command and browser step, whatever mode Claude
+ * Code was set to start in: the user approves what a model of their own does, also when it is not Anthropic's.
+ */
+function ownLlmArgs(claudeArgs: string[]): string[] {
+  const at = claudeArgs.indexOf('--permission-mode');
+  const rest = at >= 0 ? claudeArgs.filter((_a, i) => i !== at && i !== at + 1) : claudeArgs;
+  return [...rest.filter((a) => a !== '--dangerously-skip-permissions'), '--permission-mode', 'default'];
+}
+
 function buildCodexLaunch(
   codexArgs: string[],
   prompt: string | undefined,
@@ -184,6 +194,7 @@ function buildCodexLaunch(
   trustDirs: string[] = [],
   addDir?: string,
   more = '',
+  browserAsk = false,
 ): { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string } {
   const body = CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : '') + more + (extraSystem ? ` ${extraSystem}` : '');
   // The mark tells a continued chat whether it already has these instructions (Codex keeps a chat's first ones).
@@ -205,6 +216,8 @@ function buildCodexLaunch(
     if (!viaCmd) cmd += ' -c $env:IAGENTHUB_SYSTEM';
     if (!viaCmd && trust) cmd += ' -c $env:IAGENTHUB_TRUST';
     if (!viaCmd && addDir) cmd += ' --add-dir $env:IAGENTHUB_ADD_DIR';
+    // Plain letters, dots and one "=": safe also through cmd.exe.
+    if (browserAsk) cmd += ' -c ' + CODEX_BROWSER_ASK;
     if (codexArgs.length) cmd += ' ' + codexArgs.join(' ');
     let promptEnv: string | undefined;
     if (prompt) {
@@ -222,6 +235,7 @@ function buildCodexLaunch(
   let cmd = (found ? '"$IAGENTHUB_CODEX_EXE"' : 'codex') + ' -c "$IAGENTHUB_SYSTEM"';
   if (trust) cmd += ' -c "$IAGENTHUB_TRUST"';
   if (addDir) cmd += ' --add-dir "$IAGENTHUB_ADD_DIR"';
+  if (browserAsk) cmd += ' -c ' + CODEX_BROWSER_ASK;
   if (codexArgs.length) cmd += ' ' + codexArgs.join(' ');
   if (prompt) cmd += ' "$IAGENTHUB_PROMPT"';
   cmd += `${SH_ENDED}; exec '${sh}' -l -i`;
@@ -1020,8 +1034,8 @@ export class SessionManager extends EventEmitter {
     const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string; rulesEnv?: string; settingsEnv?: string } = gemini
       ? buildGeminiLaunch(claudeArgs, geminiFirst, gitDirOf(e.meta), rulesDir, approvals)
       : codex
-      ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined, (monitoring ? IMON_PROMPT : '') + this.codexMail() + opens)
-      : buildLaunch(this.claudeChrome() && !own ? [...claudeArgs, '--chrome'] : claudeArgs, prompt, manager ? this.managerPrompt() : '', (monitoring ? IMON_PROMPT : '') + opens, !!own?.mcp);
+      ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined, (monitoring ? IMON_PROMPT : '') + this.codexMail() + opens, codexHasPlaywright())
+      : buildLaunch(this.claudeChrome() && !own ? [...claudeArgs, '--chrome'] : own ? ownLlmArgs(claudeArgs) : claudeArgs, prompt, manager ? this.managerPrompt() : '', (monitoring ? IMON_PROMPT : '') + opens, !!own?.mcp);
     // The key for server access and iMonitoring goes only to agents the user allowed one of them; each checks its own allowance.
     e.token = servers || monitoring ? randomBytes(32).toString('hex') : undefined;
     e.teamToken = manager ? randomBytes(32).toString('hex') : undefined;

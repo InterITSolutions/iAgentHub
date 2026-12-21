@@ -11,9 +11,25 @@ import type { HistoryItem, SearchHit, UsageWindow } from '../shared/types';
  * Older conversations Codex packs into rollout-….jsonl.zst next to it; when one is opened again, Codex unpacks it into a
  * plain .jsonl and goes on writing there. iAgentHub reads the packed ones too, and always prefers the plain file.
  * iAgentHub only reads those files and session_index.jsonl (the titles). It never reads or changes
- * Codex's sign-in (auth.json) or its settings (config.toml).
+ * Codex's sign-in (auth.json), and it never changes its settings (config.toml): it only looks there whether
+ * Playwright's browser server is set up (codexHasPlaywright).
  */
 export const CODEX_HOME = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+
+/**
+ * Whether Codex's settings have Playwright's MCP server (Settings → Browser adds it as "playwright"). Codex refuses to
+ * start when a one-run setting names a server its settings do not have, so the approval setting goes only with one.
+ */
+export function codexHasPlaywright(): boolean {
+  try {
+    return /^\s*\[\s*mcp_servers\s*\.\s*(?:playwright|"playwright")\s*\]\s*(?:#.*)?$/m.test(fsSync.readFileSync(path.join(CODEX_HOME, 'config.toml'), 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+/** Codex asks before every step in the browser (open, click, type), as Claude Code does: a one-run setting. */
+export const CODEX_BROWSER_ASK = 'mcp_servers.playwright.default_tools_approval_mode=prompt';
 const SESSIONS = path.join(CODEX_HOME, 'sessions');
 const INDEX = path.join(CODEX_HOME, 'session_index.jsonl');
 const ID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(\.zst)?$/i;

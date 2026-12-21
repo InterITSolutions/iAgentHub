@@ -57,6 +57,7 @@ export function OwnLlmFacts({ short }: { short?: boolean }) {
           <li>Everything Claude Code does on your computer: reading and changing files, running commands, Git, subagents, MCP servers you set up in Claude Code.</li>
           <li>Everything iAgentHub adds: live status, approvals, queue, undo, project notes, roles, server access and iMonitoring (as you allow them for Claude), teams, workflows, scheduled tasks, Cross-check, sync to your other computers, taking over when Claude reaches its usage limit, and shared chats with Codex and Gemini (as the Claude voice).</li>
           <li>A browser (on unless you turn it off): the same Playwright browser Codex gets, a Chrome or Edge window of its own without your sign-ins. Claude Code asks you before every step in it (open, click, type), as it asks for any tool, unless you answer &quot;don't ask again&quot; for that tool.</li>
+          <li>It always asks you: such a chat starts in the mode that asks before every change, command and browser step, whatever mode Claude Code starts in otherwise.</li>
         </ul>
       </div>
       <div>

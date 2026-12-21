@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.77 (21 Dec 2026)
+
+- Codex asks you before every step in the browser (open a page, click, type), as Claude does: iAgentHub starts it with Playwright's tools set to ask, for that run only. Codex's own settings are not changed, and a Codex without Playwright starts as before
+- A chat with an own LLM always asks you: it starts in Claude Code's mode that asks before every change, command and browser step, whatever mode Claude Code starts in otherwise
+
 ## 1.6.76 (21 Dec 2026)
 
 - An own LLM gets the same browser Codex gets in iAgentHub: Playwright in a Chrome window of its own (Edge where there is no Chrome), without your sign-ins. Claude Code asks you before every step in it. It is on for a new own LLM; turn it off there if you do not want it

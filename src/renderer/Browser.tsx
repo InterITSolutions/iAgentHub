@@ -103,7 +103,7 @@ export function BrowserPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Pa
 
           <h3 className="setup-h">Codex: Playwright</h3>
           <p className="set-desc">
-            Codex gets browser tools from Playwright. It opens its own {browserName} window, which you can watch, without your sign-ins. This is set up in Codex itself, so every Codex instance started afterwards has it, also outside iAgentHub.
+            Codex gets browser tools from Playwright. It opens its own {browserName} window, which you can watch, without your sign-ins. This is set up in Codex itself, so every Codex instance started afterwards has it, also outside iAgentHub. In iAgentHub, Codex asks you before every step in the browser (open a page, click, type).
           </p>
           {!st.codex && <p className="set-desc">Install Codex first, in Settings → Programs.</p>}
           <Item
