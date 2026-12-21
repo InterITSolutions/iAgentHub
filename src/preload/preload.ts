@@ -27,6 +27,7 @@ const api: HubApi = {
   daily: (day) => ipcRenderer.invoke('hub:daily', day),
   dailyText: (day) => ipcRenderer.invoke('hub:dailyText', day),
   groups: () => ipcRenderer.invoke('hub:groups'),
+  onGroupInfo: (cb) => listen('hub:groupInfo', cb),
   setGroupInfo: (name, patch) => ipcRenderer.invoke('hub:setGroupInfo', name, patch),
   renameGroupInfo: (from, to) => ipcRenderer.invoke('hub:renameGroupInfo', from, to),
   queueAdd: (id, q) => ipcRenderer.invoke('hub:queueAdd', id, q),

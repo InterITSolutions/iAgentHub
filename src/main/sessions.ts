@@ -117,6 +117,20 @@ interface Entry {
 
 const agentOf = (m: HubSession): AgentKind => asAgent(m.agent);
 
+/** A team place from another computer, only with what it may have. */
+function cleanTeamRef(v: unknown): HubSession['team'] {
+  const t = (v ?? {}) as Record<string, unknown>;
+  if (typeof t.id !== 'string' || !/^[\w-]{1,80}$/.test(t.id) || (t.role !== 'manager' && t.role !== 'worker') || typeof t.name !== 'string') return undefined;
+  return { id: t.id, role: t.role, name: t.name.slice(0, 40), job: typeof t.job === 'string' ? t.job.slice(0, 60) : undefined };
+}
+
+/** A role from another computer. */
+function cleanChatRole(v: unknown): HubSession['role'] {
+  const r = (v ?? {}) as Record<string, unknown>;
+  if (typeof r.name !== 'string' || typeof r.text !== 'string') return undefined;
+  return { name: r.name.slice(0, 80), text: r.text.slice(0, 20_000), readOnly: typeof r.readOnly === 'boolean' ? r.readOnly : undefined };
+}
+
 /** The conversation file of a conversation, for each agent. */
 function transcriptOf(agent: AgentKind, id: string): string | undefined {
   if (!id) return undefined;
@@ -347,6 +361,33 @@ function addWorktree(cwd: string, from: string): { name: string; dir: string } {
   const dir = path.join(root, '.claude', 'worktrees', name);
   execFileSync('git', ['worktree', 'add', '-b', `worktree-${name}`, dir], { cwd: root, windowsHide: true, encoding: 'utf8' });
   return { name, dir };
+}
+
+const WORKTREE_NAME = /^[A-Za-z0-9._-]{1,80}$/;
+
+/**
+ * Puts back the worktree of an instance that came from another computer: its branch worktree-<name> is checked out
+ * in .claude/worktrees/<name>, from this computer's branch or from the Git server. Without that branch the work
+ * done on the other computer is not here, and the instance would go on without it: that is refused.
+ */
+export function restoreWorktree(cwd: string, name: string, dir: string) {
+  if (!WORKTREE_NAME.test(name)) throw new Error('Its worktree has a name that is not safe to use.');
+  const run = (args: string[]) => execFileSync('git', args, { cwd, windowsHide: true, encoding: 'utf8', stdio: 'pipe' });
+  const has = (ref: string) => {
+    try {
+      run(['rev-parse', '--verify', '--quiet', ref]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const branch = `worktree-${name}`;
+  if (has(`refs/heads/${branch}`)) run(['worktree', 'add', dir, branch]);
+  else if (has(`refs/remotes/origin/${branch}`)) run(['worktree', 'add', '--track', '-b', branch, dir, `origin/${branch}`]);
+  else
+    throw new Error(
+      `Its work is on the Git branch ${branch}, which is neither on this computer nor on the Git server. Push that branch on the computer it was made on, then continue it here.`,
+    );
 }
 
 /**
@@ -852,9 +893,12 @@ export class SessionManager extends EventEmitter {
     e.meta.ranThisRun = true;
     // A Claude conversation that never started (no transcript) gets the task it was made with again.
     const never = agentOf(e.meta) === 'claude' && !findTranscript(e.meta.claudeSessionId);
+    const missing = !!e.meta.worktree && !(e.meta.worktreePath && fs.existsSync(e.meta.worktreePath));
+    // Came from another computer: its worktree is made here from its branch.
+    if (missing && e.meta.syncedFrom && e.meta.worktreePath && !never) restoreWorktree(e.meta.cwd, e.meta.worktree!, e.meta.worktreePath);
     // Made before iAgentHub made worktrees itself: Claude Code's --worktree may have ended before making it.
-    if (never && e.meta.worktree && !(e.meta.worktreePath && fs.existsSync(e.meta.worktreePath))) {
-      const w = addWorktree(e.meta.cwd, e.meta.name || e.meta.worktree);
+    else if (never && missing) {
+      const w = addWorktree(e.meta.cwd, e.meta.name || e.meta.worktree!);
       e.meta.worktree = w.name;
       e.meta.worktreePath = w.dir;
     }
@@ -1815,7 +1859,21 @@ export class SessionManager extends EventEmitter {
       const sid = m.claudeSessionId?.toLowerCase();
       if (!m.managed || !sid || !UUID_RE.test(sid)) continue;
       const key = `${agentOf(m)}:${sid}`;
-      items[key] = { agent: agentOf(m), conv: sid, cwd: m.cwd, name: m.name, group: m.group ?? '', groupAt: m.groupAt ?? 0, aiTitle: m.aiTitle, firstPrompt: m.firstPrompt, createdAt: m.createdAt };
+      items[key] = {
+        agent: agentOf(m),
+        conv: sid,
+        cwd: m.cwd,
+        name: m.name,
+        group: m.group ?? '',
+        groupAt: m.groupAt ?? 0,
+        aiTitle: m.aiTitle,
+        firstPrompt: m.firstPrompt,
+        createdAt: m.createdAt,
+        model: m.model,
+        team: m.team,
+        worktree: m.worktree,
+        role: m.role,
+      };
       times[key] = m.createdAt;
     }
     return { items, times };
@@ -1823,7 +1881,10 @@ export class SessionManager extends EventEmitter {
 
   /** Instances from another computer: added here as closed, or their names brought up to date; removed ones leave the list. */
   applySynced(
-    set: Record<string, { agent?: AgentKind; conv?: string; cwd?: string; name?: string; group?: string; groupAt?: number; aiTitle?: string; firstPrompt?: string; createdAt?: number }>,
+    set: Record<
+      string,
+      { agent?: AgentKind; conv?: string; cwd?: string; name?: string; group?: string; groupAt?: number; aiTitle?: string; firstPrompt?: string; createdAt?: number; model?: string; team?: unknown; worktree?: string; role?: unknown }
+    >,
     del: string[],
     ctx: { mapCwd(cwd: string): string | null; hasConversation(kind: AgentKind, id: string): boolean; peerName: string },
   ): string[] {
@@ -1839,6 +1900,16 @@ export class SessionManager extends EventEmitter {
         if (!have.proc) {
           have.meta.name = it.name || undefined;
           if (it.aiTitle) have.meta.aiTitle = it.aiTitle;
+          // A team, model or role set there (also on an instance that came here before they were passed on).
+          const team = cleanTeamRef(it.team);
+          if (team) have.meta.team = team;
+          if (typeof it.model === 'string' && MODEL_RE.test(it.model)) have.meta.model = it.model;
+          const role = cleanChatRole(it.role);
+          if (role) have.meta.role = role;
+          if (!have.meta.worktree && typeof it.worktree === 'string' && WORKTREE_NAME.test(it.worktree)) {
+            have.meta.worktree = it.worktree;
+            have.meta.worktreePath = path.join(have.meta.cwd, '.claude', 'worktrees', it.worktree);
+          }
         }
         // The group is taken only when it was changed there after it was changed here: a newer title or an
         // older version of iAgentHub on the other computer never takes an instance out of its group.
@@ -1874,7 +1945,15 @@ export class SessionManager extends EventEmitter {
         ranThisRun: false,
         syncedFrom: ctx.peerName,
         transcriptPath: transcriptOf(agent, conv),
+        model: typeof it.model === 'string' && MODEL_RE.test(it.model) ? it.model : undefined,
+        team: cleanTeamRef(it.team),
+        role: cleanChatRole(it.role),
       };
+      // Its worktree is made from its branch when it is continued here (see restoreWorktree).
+      if (typeof it.worktree === 'string' && WORKTREE_NAME.test(it.worktree)) {
+        meta.worktree = it.worktree;
+        meta.worktreePath = path.join(cwd, '.claude', 'worktrees', it.worktree);
+      }
       this.entries.set(meta.id, this.newEntry(meta));
       done.push(key);
     }

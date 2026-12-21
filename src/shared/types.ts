@@ -1381,6 +1381,8 @@ export interface HubApi {
   daily(day: string): Promise<Daily>;
   dailyText(day: string): Promise<string>;
   groups(): Promise<Record<string, GroupInfo>>;
+  /** Group colours, notes and tasks changed by a sync from another computer. */
+  onGroupInfo(cb: (g: Record<string, GroupInfo>) => void): () => void;
   setGroupInfo(name: string, patch: Partial<GroupInfo>): Promise<Record<string, GroupInfo>>;
   renameGroupInfo(from: string, to: string): Promise<Record<string, GroupInfo>>;
   queueAdd(id: string, q: { text: string; to?: string; withAnswer?: boolean }): Promise<void>;

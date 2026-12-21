@@ -1,6 +1,16 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.72',
+    date: '21 Dec 2026',
+    items: [
+      "Teams come to your other computers: the team with its manager, workers and plan. A worker continued on the other computer gets its worktree made there from its Git branch on the Git server; a branch that is only on the computer it was made on is named, and the worker does not start without its work",
+      "Groups keep their colour, notes and tasks on your other computers, and instances keep their model and role there",
+      "Switching computers between Windows and a Mac: when a chat comes over, files of its Git project that differ from Git only in their line endings (CRLF on Windows, LF on a Mac) are put back as Git has them, with this computer's line endings. Nothing is left to commit by mistake, and a file with a real change is never touched",
+      "Git checks see through line endings on a Mac and Linux too, and read file names with spaces or letters such as č correctly",
+    ],
+  },
+  {
     version: '1.6.71',
     date: '21 Dec 2026',
     items: [

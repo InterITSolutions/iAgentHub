@@ -1851,7 +1851,9 @@ export class DeviceManager extends EventEmitter {
       const ctx = this.mapper(p, m);
       if (groupOn(o, 'conversations') && m.convs) await this.pullConversations(l, p, m, ctx, stats);
       // Memory, the instance list and the rest after the conversations they belong to.
-      const order = Object.entries(this.allCollections()).sort(([a], [b]) => (a === 'instances' ? 1 : 0) - (b === 'instances' ? 1 : 0));
+      // Teams after the instances: a team needs its manager's instance.
+      const rank = (n: string) => (n === 'teams' ? 2 : n === 'instances' ? 1 : 0);
+      const order = Object.entries(this.allCollections()).sort(([a], [b]) => rank(a) - rank(b));
       for (const [name, c] of order) {
         if (!groupOn(o, c.group) || !m.colls[name]) continue;
         // An older version on the other computer could overwrite memory lines written here: memory waits until both are up to date.
@@ -1932,7 +1934,9 @@ export class DeviceManager extends EventEmitter {
           const a = direct(anc);
           if (a) {
             const c = rebase(cwd, anc, a);
-            if (isDir(c)) r = c;
+            const rel = cwd.slice(anc.length).split(/[\\/]+/).filter(Boolean);
+            // A team worker's worktree is made here from its branch when it continues: its folder may not be here yet.
+            if (isDir(c) || (rel.length === 3 && rel[0] === '.claude' && rel[1] === 'worktrees')) r = c;
           }
         }
       }
@@ -2265,7 +2269,7 @@ export class DeviceManager extends EventEmitter {
           progress?.(`Git: ${path.basename(cwd)}`);
           // Not two Git runs in the same project at once.
           if (this.gitRunning) await within(this.gitRunning, 60_000, '').catch(() => {});
-          const r = await within(pullRepo(cwd), 150_000, 'Git took too long').catch((e: Error) => ({ ok: false, result: e.message, got: 0 }));
+          const r = await within(pullRepo(cwd, true), 150_000, 'Git took too long').catch((e: Error) => ({ ok: false, result: e.message, got: 0 }));
           this.noteGit(cwd, r);
           if (!r.ok) problems.push(`Git (${path.basename(cwd)}): ${r.result}.`);
         }

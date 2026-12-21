@@ -52,6 +52,34 @@ export class GroupStore {
     return this.all();
   }
 
+  /** Colour, notes and tasks of each group, for the user's other computers. `changedAt`: when groups.json was last written. */
+  syncItems(changedAt?: number): { items: Record<string, unknown>; times: Record<string, number> } {
+    const items: Record<string, unknown> = {};
+    const times: Record<string, number> = {};
+    for (const [name, info] of Object.entries(this.data)) {
+      items[name] = info;
+      if (changedAt) times[name] = changedAt;
+    }
+    return { items, times };
+  }
+
+  /** Groups from another computer: their colour, notes and tasks. A group removed there goes here too. */
+  applySynced(set: Record<string, unknown>, del: string[]): string[] {
+    const done: string[] = [];
+    for (const [name, v] of Object.entries(set)) {
+      const key = name.trim().slice(0, 80);
+      if (!key) continue;
+      this.data[key] = this.clean(v);
+      done.push(name);
+    }
+    for (const name of del) {
+      delete this.data[name];
+      done.push(name);
+    }
+    if (done.length) this.save();
+    return done;
+  }
+
   private save() {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });

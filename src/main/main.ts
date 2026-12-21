@@ -789,6 +789,22 @@ function syncCollections(hubDir: string): Record<string, Collection> {
         return ['signature'];
       },
     },
+    // After the instances (see the order in devices.ts): a team needs its manager's instance.
+    teams: {
+      group: 'instances',
+      read: () => teams.syncItems(),
+      hashOf: (v) => ({ ...(v as Record<string, unknown>), cwd: undefined }),
+      apply: (set, del, ctx) => teams.applySynced(set, del, ctx),
+    },
+    groups: {
+      group: 'instances',
+      read: () => groups.syncItems(mtimeOf(path.join(hubDir, 'groups.json'))),
+      apply: (set, del) => {
+        const done = groups.applySynced(set, del);
+        if (done.length) send('hub:groupInfo', groups.all());
+        return done;
+      },
+    },
     instances: {
       group: 'instances',
       read: () => manager.syncItems(),

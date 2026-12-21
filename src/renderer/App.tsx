@@ -1052,6 +1052,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   const [savedPrompts, setSavedPrompts] = useState<SavedPrompt[]>([]);
   useEffect(() => {
     void hub.groups().then(setGroupInfo);
+    return hub.onGroupInfo(setGroupInfo);
   }, []);
   const changeGroupInfo = (name: string, patch: Partial<GroupInfo>) =>
     void hub

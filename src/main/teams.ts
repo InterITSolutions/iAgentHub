@@ -191,6 +191,64 @@ export class TeamManager extends EventEmitter {
     return ids;
   }
 
+  /** "agent:conversation" of an instance: the same on every computer, unlike its id. */
+  private convKey(id: string): string | undefined {
+    const s = this.d.sessions.list().find((x) => x.id === id);
+    const conv = s?.claudeSessionId?.toLowerCase();
+    return s && conv ? `${asAgent(s.agent)}:${conv}` : undefined;
+  }
+
+  /** The teams as another computer gets them: the manager by its conversation, which is the same there. */
+  syncItems(): { items: Record<string, unknown>; times: Record<string, number> } {
+    const items: Record<string, unknown> = {};
+    const times: Record<string, number> = {};
+    for (const t of this.teams) {
+      const manager = this.convKey(t.managerId);
+      if (!manager) continue;
+      items[t.id] = { name: t.name, cwd: t.cwd, manager, createdAt: t.createdAt, plan: t.plan, ready: t.ready };
+      times[t.id] = Math.max(t.createdAt, t.plan?.at ?? 0, t.ready?.at ?? 0);
+    }
+    return { items, times };
+  }
+
+  /**
+   * Teams from another computer. A team comes once its manager's instance is here (the instance list comes first);
+   * until then it is not counted as done and comes with the next sync. A team removed there leaves the list here;
+   * its instances stay.
+   */
+  applySynced(set: Record<string, unknown>, del: string[], ctx: { mapCwd(cwd: string): string | null }): string[] {
+    const done: string[] = [];
+    const byConv = new Map<string, string>();
+    for (const s of this.d.sessions.list()) {
+      const conv = s.claudeSessionId?.toLowerCase();
+      if (s.managed && conv) byConv.set(`${asAgent(s.agent)}:${conv}`, s.id);
+    }
+    for (const [id, v] of Object.entries(set)) {
+      const it = (v ?? {}) as { name?: unknown; cwd?: unknown; manager?: unknown; createdAt?: unknown; plan?: Team['plan']; ready?: Team['ready'] };
+      if (!/^[\w-]{1,80}$/.test(id) || typeof it.name !== 'string' || !NAME_RE.test(it.name) || typeof it.manager !== 'string') continue;
+      const plan = it.plan && typeof it.plan.at === 'number' && typeof it.plan.summary === 'string' && Array.isArray(it.plan.workers) ? it.plan : undefined;
+      const ready = it.ready && typeof it.ready.at === 'number' && typeof it.ready.summary === 'string' ? it.ready : undefined;
+      const have = this.teams.find((t) => t.id === id);
+      if (have) {
+        have.name = it.name;
+        have.plan = plan;
+        have.ready = ready;
+        done.push(id);
+        continue;
+      }
+      const managerId = byConv.get(it.manager.toLowerCase());
+      const cwd = typeof it.cwd === 'string' ? ctx.mapCwd(it.cwd) : null;
+      if (!managerId || !cwd) continue;
+      this.teams.push({ id, name: it.name, cwd, managerId, createdAt: Number(it.createdAt) || Date.now(), plan, ready });
+      done.push(id);
+    }
+    const before = this.teams.length;
+    this.teams = this.teams.filter((t) => !del.includes(t.id));
+    done.push(...del);
+    if (done.length || before !== this.teams.length) this.save();
+    return done;
+  }
+
   models(): TeamModel[] {
     return teamModels(this.d.codexInstalled(), codexModels(this.d.codexModelsFile), this.d.geminiInstalled?.() ?? false);
   }
