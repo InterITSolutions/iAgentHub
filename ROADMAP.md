@@ -10,6 +10,7 @@ What came out already is in the [changelog](CHANGELOG.md).
 - **Shareable agent roles**: export and import roles as files, more examples (software architect, QA engineer, MSP engineer, marketing), and allowed tools and MCP servers for each role.
 - **Incident reports**: one chat per incident already collects related alarms. Next it writes a short report of the cause and the fix, ready to send to a customer.
 - **More from Telegram**: start a new chat or run a workflow by text or voice, not only talk to running chats.
+- **Own LLM in shared chats as a voice of its own**: next to Claude, Codex and Gemini, not in place of Claude.
 
 ## Later
 

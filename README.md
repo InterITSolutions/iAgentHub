@@ -11,6 +11,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 ## At a glance
 
 - **Every agent in one list.** Claude, Codex and Gemini chats with live status: working, needs you, ready. A chat that answered while you were in another one stays marked until you open it.
+- **Your own LLM.** A model on your computer or your server (Ollama, LM Studio, vLLM, llama.cpp, or a provider) runs through Claude Code in place of Anthropic's models, in chats, teams, workflows and roles, and takes over when Claude reaches its usage limit. iAgentHub says plainly what works with it and what does not.
 - **Agents that work together.** A shared chat where Claude, Codex and Gemini hear each other, a manager with a team of workers on their own Git branches, and Cross-check: one agent reviews another's changes before anything is pushed.
 - **Project notes all agents share.** What one agent learns about a project (how to build it, decisions, things to avoid) the next chat reads, whichever agent it is and on whichever of your computers.
 - **Agent roles.** Start a chat as a Code reviewer, Security analyst, Proxmox admin or Windows admin, or a role of your own: the agent gets its instructions at every start, and a role that only reads really can not change anything.
@@ -158,6 +159,59 @@ iAgentHub looks for a newer Codex CLI on start and every six hours. A bar and a 
 
 Codex has no hooks, so iAgentHub follows its conversation files in `~/.codex/sessions` for the status, task, answer, title, token use, plan usage and the files it changed, and watches its terminal for the questions it asks there. iAgentHub only reads those files. It never reads or changes Codex's sign-in. Its own instructions (open files in the editor, and use approved servers if you allow Codex to) are passed for that run only. Codex's settings file (`config.toml`) changes only when you add Google to Codex in Settings → Google; a copy from before is kept as `config.toml.before-iagenthub`.
 
+## Own LLM
+
+Settings → **Own LLM** adds a model of your own: on this computer (Ollama, LM Studio, vLLM, llama.cpp) or on a server with its own address (FQDN), also a provider such as DeepSeek or Mistral. iAgentHub runs **Claude Code** with it in place of Anthropic's models, so the chat has everything Claude Code and iAgentHub give a Claude chat. Several can be added; each is chosen by its name.
+
+![Settings → Own LLM with a model on an office server and what works with it](docs/images/own-llm.png)
+
+**What you enter**
+
+| Field | Example |
+|---|---|
+| Name | Qwen on the office server |
+| Server address | `http://localhost:11434` (Ollama), `http://localhost:1234` (LM Studio), or `https://llm.example.com`, with or without `/v1` |
+| API key | only if the server asks for one |
+| Model | listed by **Test**, or typed |
+| Model for small tasks | optional: a smaller, faster model for titles and short summaries |
+| Context window | as large as the server gives the model, 64k tokens or more recommended |
+| Browser | optional: Playwright's MCP server |
+
+**Test** checks that the server answers, lists its models, checks that it speaks Anthropic's Messages API, and asks the model to use a tool. An agent works only through tools: a model that does not use one answers questions, but hardly reads or changes files. A large model may need a minute to load for the first test.
+
+**The standard.** The server has to offer Anthropic's Messages API (`POST /v1/messages`), which Claude Code speaks. Ollama 0.14 or later, LM Studio, vLLM and llama.cpp have it, and so do some providers. For a server that only has the OpenAI API (`/v1/chat/completions`), put [LiteLLM](https://docs.litellm.ai/) in front of it; it translates. Over the internet only `https://`; plain `http://` is accepted only for this computer and your local network.
+
+**Where you can use it**
+
+- **New instance:** choose it under **Model** when the agent is Claude.
+- **Teams:** as the manager or as a worker. The manager sees it in its list of models, with a note that it is mostly weaker than Claude.
+- **Workflows:** as the model of a step.
+- **Agent roles:** under **Runs with**.
+- **Usage limits:** as the agent that goes on when Claude reaches its usage limit (Settings → Claude, Codex and Gemini), or with its button next to **Usage limit**.
+- **Your other computers:** it is synced to your paired computers without the key; enter the key there once. An address with `localhost` means each computer's own server.
+
+**What works**
+
+- Everything Claude Code does on your computer: reading and changing files, commands, Git, subagents, and MCP servers you set up in Claude Code.
+- Everything iAgentHub adds to a Claude chat: live status, approvals, queue, undo, project notes, server access and iMonitoring (as you allow them for Claude), Cross-check, scheduled tasks, and sync to your other computers.
+- A browser, if you turn it on: the chat starts with [Playwright's MCP server](https://github.com/microsoft/playwright-mcp) (`npx @playwright/mcp`), and the model can open, click and read web pages. It needs Node.js. The first start downloads the server, and it uses Chrome if Chrome is installed. Only that chat gets it; your Claude Code settings are not changed.
+
+**What does not work**
+
+- **Web search:** it runs on Anthropic's servers.
+- **Claude in Chrome and your claude.ai connectors** (Gmail, Google Calendar and others): they belong to your Anthropic account, not to your model. Use the browser option instead.
+- **Plan limits:** the usage at the top is Anthropic's. Your server has its own limits, or none.
+- **Shared chats:** an own LLM chat can talk with Codex and Gemini in a shared chat, where it counts as the Claude voice. It can not join as a fourth voice next to Claude.
+
+**Good to know**
+
+- **The model matters.** Models made for code and tools work best (for example Qwen3-Coder, Devstral, DeepSeek or GLM). Small models of 7–14B answer, but rarely change code well. In a team, let a stronger model review an own LLM's work.
+- **Context window.** Claude Code does not know the window of a model that is not Anthropic's, so iAgentHub tells it the one you entered. Claude Code then summarizes the conversation before it is full. With Ollama, also raise the server's own window (`OLLAMA_CONTEXT_LENGTH`, for example to 65536). Its default is much smaller.
+- **The key.** It is kept encrypted by the operating system and never sent to your other computers. Claude Code gets it as a variable of its terminal (`ANTHROPIC_AUTH_TOKEN`), so commands it runs could read it.
+- **No traffic to Anthropic.** With an own LLM, Claude Code is started without updates, error reports and statistics (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`). A bar above the chat says that it runs with your LLM, not with Anthropic's models.
+
+How it runs: iAgentHub starts Claude Code for that chat with `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_MODEL` set to your server, key and model. It uses the same model for each size Claude Code asks for, and for its subagents, and passes the context window (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`). With the browser on, it adds `--mcp-config`. Nothing else in Claude Code's setup changes, and other chats keep using Anthropic.
+
 ## Gemini
 
 Settings → **Claude, Codex and Gemini** installs Google's Antigravity CLI (`agy`) with Google's own installer and signs it in with your Google account in the browser (Google AI Pro or Ultra for Gemini 4 Neon). The Antigravity CLI keeps the sign-in in your system's keychain and updates itself; iAgentHub never reads the sign-in.
@@ -241,6 +295,7 @@ What is kept the same:
 - Claude Code and Codex conversations, and Claude's memory for each project. Each goes into the same project on the other computer, found by its place under the projects folder, its Git origin or its name. A project that is not found waits in a list, with the number of its Claude and Codex conversations. Use the folder it already has here (also under another name), **Create here** (one at a time or all at once), **Get from Git** with the same address as on the other computer, or **Create with files** for a project without Git.
 - Claude's memory list (`MEMORY.md`) written on two computers is joined, so no memory is lost; the memory of your home folder is the same on every computer. Memory is shared only between computers that both run 1.3.5 or later.
 - The list of instances, with their names, groups, models and roles, and the colour, notes and tasks of each group.
+- Own LLMs, without their API keys: enter a key on each computer.
 - Teams, with their manager, workers and plan. A worker works on its own Git branch in a worktree: continued on the other computer, its worktree is made there from that branch. The branch has to be on the Git server for that (Take over all tells you when one is not); a branch that is only on the other computer is not guessed at, and the worker does not start without it.
 - iAgentHub settings, saved prompts, roles, workflows, scheduled tasks (each runs on the computer you choose), project notes and the mail signature.
 - Chats where two or three agents talk together (Claude, Codex and Gemini), with everything said in them and what each agent has heard, so the talk goes on where it stopped.
@@ -390,6 +445,7 @@ iAgentHub has no account, no server and no tracking. It talks only to the progra
 | Gemini hooks | `~/.gemini/config/hooks.json`: iAgentHub adds and removes only its own entry. |
 | Voice dictation | `dictation.json` in `<data folder>/iagenthub`, with the token, the Cloudflare Access service token and the API key encrypted by the operating system; `dictation-stats.json` beside it with the length and timing of the last 100 recordings. Recordings and their text are not kept. |
 | Settings, roles, scheduled tasks, saved prompts, groups | `prefs.json`, `roles.json`, `schedules.json`, `prompts.json` and `groups.json` in `<data folder>/iagenthub`. |
+| Own LLMs | `llms.json` in `<data folder>/iagenthub`, with the API keys encrypted by the operating system; synced to your paired computers without the keys. The browser setting for Claude Code is `own-llm-browser.json` in the app folder. |
 | Telegram, Server access and iMonitoring | `telegram.json`, `access.json` and `imonitoring.json` in `<data folder>/iagenthub`, with the bot token and the iMonitoring keys encrypted by the operating system. Server passwords stay in Remote Desktop Manager or your Devolutions Server. |
 | Project notes | `project-notes.json` in `<data folder>/iagenthub`; synced to your paired computers. |
 | Workflows | `workflows.json` in `<data folder>/iagenthub`; synced to your paired computers. Their runs, schedules and which ones you checked here stay in the app folder, only on this computer. |

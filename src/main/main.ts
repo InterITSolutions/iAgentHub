@@ -9,7 +9,7 @@ import { WorkflowRunner } from './workflowRunner';
 import type { Workflow, RemoteChatAction, RemoteChatStart, AccessState, CreateOptions, DataChunk, HooksState, HubSession, NewChatOptions, Prefs, ResumeOptions, SoundKind } from '../shared/types';
 import { git, gitCommit, gitDiff, gitInit, gitPush, gitState } from './git';
 import { localDay } from '../shared/activityDate';
-import type { AccessChoice, AccessMode, AccessRequest, FileContent, GoogleKey, MailSignature, SavedWindow, TermSize, WindowInfo, WindowKind } from '../shared/types';
+import type { AccessChoice, AccessMode, AccessRequest, FileContent, GoogleKey, MailSignature, OwnLlmInput, SavedWindow, TermSize, WindowInfo, WindowKind } from '../shared/types';
 
 function readFileFor(p: string): FileContent {
   if (isNetworkPath(p)) throw new Error('Files on other computers (\\\\server\\share) open only outside iAgentHub.');
@@ -43,6 +43,8 @@ import { ConvList } from './convlist';
 import { browserState, installChrome, installNode, openExtensionPage, removePlaywright, setupPlaywright } from './browser';
 import { buildDaily, dailyText } from './daily';
 import { GroupStore } from './groups';
+import { LlmStore } from './llms';
+import { llmIdOf } from '../shared/llm';
 import { registerStats } from './stats';
 import { PromptStore } from './prompts';
 import { RoleStore, cleanRole } from './roles';
@@ -108,6 +110,7 @@ const routerAvailability = new RouterAvailability({
 });
 let autopilot: Autopilot;
 let groups: GroupStore;
+let llms: LlmStore;
 let undo: UndoStore;
 let prompts: PromptStore;
 let roles: RoleStore;
@@ -624,7 +627,7 @@ function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Pr
   if ('projectsRoot' in c && c.projectsRoot !== undefined && typeof c.projectsRoot !== 'string') delete c.projectsRoot;
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
   if ('geminiApprovals' in c && !['ask', 'read', 'all'].includes(String(c.geminiApprovals))) delete c.geminiApprovals;
-  if ('limitHandover' in c && !['off', 'auto', 'claude', 'codex', 'gemini'].includes(String(c.limitHandover))) delete c.limitHandover;
+  if ('limitHandover' in c && !['off', 'auto', 'claude', 'codex', 'gemini'].includes(String(c.limitHandover)) && !llmIdOf(String(c.limitHandover))) delete c.limitHandover;
   if ('sounds' in c) {
     const s = c.sounds as Record<string, unknown> | undefined;
     if (!s || typeof s !== 'object') delete c.sounds;
@@ -801,6 +804,12 @@ function syncCollections(hubDir: string): Record<string, Collection> {
       group: 'instances',
       read: () => chats?.syncItems() ?? null,
       apply: (set, del) => (chats ? chats.applySynced(set, del) : []),
+    },
+    // Own LLMs without their keys: a key stays on the computer it was entered on.
+    llms: {
+      group: 'settings',
+      read: () => llms?.syncItems() ?? null,
+      apply: (set, del) => (llms ? llms.applySynced(set, del) : []),
     },
     groups: {
       group: 'instances',
@@ -1042,6 +1051,8 @@ async function init() {
     }
   };
   manager.claudeChrome = () => !!prefs.data.claudeChrome;
+  // Own LLMs: Claude Code with another server and model; the browser through Playwright's MCP server, if turned on.
+  manager.ownLlm = (id) => ({ env: llms.envFor(id), mcp: llms.get(id)?.browser ? llms.browserConfig(app.getPath('userData')) : undefined });
   manager.claudeTrust = () => !!prefs.data.claudeTrust;
   manager.geminiApprovals = () => prefs.data.geminiApprovals ?? 'read';
 
@@ -1049,6 +1060,8 @@ async function init() {
   prompts = new PromptStore(path.join(hubDir, 'prompts.json'));
   roles = new RoleStore(path.join(hubDir, 'roles.json'));
   groups = new GroupStore(path.join(hubDir, 'groups.json'));
+  llms = new LlmStore(path.join(hubDir, 'llms.json'));
+  llms.onChange((l) => send('hub:llms', l));
   dictation = new Dictation(path.join(hubDir, 'dictation.json'));
   dictation.onRun = () => send('hub:dictationStats', dictation.stats());
   telegram = new TelegramManager(path.join(hubDir, 'telegram.json'), {
@@ -1270,6 +1283,10 @@ async function init() {
     name: displayName,
     handover: () => prefs.data.limitHandover ?? 'off',
     agentReady: (a) => (a === 'codex' ? !!codexCommand() : a === 'gemini' ? !!geminiCommand() : true),
+    llmName: (model) => {
+      const id = llmIdOf(model);
+      return id ? llms.get(id)?.name : undefined;
+    },
     notice: (title, body, id) => {
       if (worker || prefs.data.notifications === false || !Notification.isSupported()) return;
       const n = new Notification({ title, body });
@@ -1296,6 +1313,7 @@ async function init() {
     geminiInstalled: () => geminiInstalled,
     codexModelsFile: path.join(CODEX_HOME, 'models_cache.json'),
     usage: () => usage.state(),
+    ownLlms: () => llms.all(),
     interrupt: (id) => manager.interrupt(id),
     notice: (title, body, id) => {
       if (worker || prefs.data.notifications === false || !Notification.isSupported()) return;
@@ -3208,6 +3226,12 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:daily', (_e, day: string) => dailyOf(String(day)));
   ipcMain.handle('hub:dailyText', async (_e, day: string) => dailyText(await dailyOf(String(day))));
+  ipcMain.handle('hub:llms', () => llms.all());
+  ipcMain.handle('hub:llmSave', (_e, input: OwnLlmInput) => llms.save((input ?? {}) as OwnLlmInput));
+  ipcMain.handle('hub:llmRemove', (_e, id: string) => llms.remove(String(id ?? '')));
+  ipcMain.handle('hub:llmTest', (_e, input: { id?: string; baseUrl: string; model?: string; key?: string }) =>
+    llms.test({ id: typeof input?.id === 'string' ? input.id : undefined, baseUrl: String(input?.baseUrl ?? ''), model: typeof input?.model === 'string' ? input.model : undefined, key: typeof input?.key === 'string' ? input.key : undefined }),
+  );
   ipcMain.handle('hub:groups', () => groups.all());
   ipcMain.handle('hub:setGroupInfo', (_e, name: string, patch: unknown) => groups.set(String(name ?? ''), patch));
   ipcMain.handle('hub:renameGroupInfo', (_e, from: string, to: string) => groups.rename(String(from ?? ''), String(to ?? '')));
@@ -3217,7 +3241,9 @@ function registerIpc() {
   ipcMain.handle('hub:queueRemove', (_e, id: string, item: string) => autopilot.remove(String(id), String(item)));
   ipcMain.handle('hub:queuePause', (_e, id: string, on: boolean) => autopilot.pause(String(id), !!on));
   ipcMain.handle('hub:autoContinue', (_e, id: string, on: boolean) => autopilot.autoContinue(String(id), !!on));
-  ipcMain.handle('hub:limitHandover', (_e, id: string, agent?: string) => autopilot.limitHandover(String(id), agent ? asAgent(agent) : undefined));
+  ipcMain.handle('hub:limitHandover', (_e, id: string, agent?: string, model?: string) =>
+    autopilot.limitHandover(String(id), agent ? asAgent(agent) : undefined, llmIdOf(model) ? String(model) : undefined),
+  );
   ipcMain.handle('hub:handover', (_e, id: string) => autopilot.handover(String(id)));
   ipcMain.handle('hub:undoSteps', (_e, id: string) => undo.list(String(id)));
   ipcMain.handle('hub:undoStep', (_e, id: string, step: string) => {

@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AgentKind, CreateOptions, HubSession, Team, TeamModel, TeamWorker, UsageState } from '../shared/types';
+import type { AgentKind, CreateOptions, HubSession, OwnLlm, Team, TeamModel, TeamWorker, UsageState } from '../shared/types';
+import { LLM_PREFIX } from '../shared/llm';
 import { git } from './git';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 import { HOOK_PORT } from './hooks';
@@ -26,7 +27,7 @@ export function codexModels(file: string): { slug: string; name: string; note: s
 }
 
 /** The agents and models a team may use. New ones (other providers) are added here. */
-export function teamModels(codexInstalled: boolean, codexList: { slug: string; name: string; note: string }[] = [], geminiInstalled = false): TeamModel[] {
+export function teamModels(codexInstalled: boolean, codexList: { slug: string; name: string; note: string }[] = [], geminiInstalled = false, own: OwnLlm[] = []): TeamModel[] {
   const list: TeamModel[] = [
     { agent: 'claude', model: 'claude-opus-5-5', label: 'Claude Opus 5.5', note: 'The strongest: planning, hard changes, reviews. Uses the plan limits the fastest.' },
     { agent: 'claude', model: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', note: 'Fast and strong: most coding work.' },
@@ -36,6 +37,13 @@ export function teamModels(codexInstalled: boolean, codexList: { slug: string; n
     list.push({ agent: 'codex', model: '', label: 'Codex (its default model)', note: "OpenAI's agent, with plan limits of its own: a second, independent view, good for parts that stand alone." });
     for (const m of codexList) list.push({ agent: 'codex', model: m.slug, label: `Codex ${m.name}`, note: m.note });
   }
+  for (const l of own)
+    list.push({
+      agent: 'claude',
+      model: `${LLM_PREFIX}${l.id}`,
+      label: `${l.name} (own LLM)`,
+      note: `The user's own LLM (${l.model}) through Claude Code, with no plan limits of its own. Mostly weaker than Claude: good for clear, well-described tasks; let a stronger model review its work. No web search${l.browser ? '' : ' and no browser'}.`,
+    });
   if (geminiInstalled)
     list.push({ agent: 'gemini', model: '', label: 'Gemini (its default model)', note: "Google's Gemini in the Antigravity CLI, with plan limits of its own: another independent view, strong with large code bases and long documents." });
   return list;
@@ -109,6 +117,8 @@ export type TeamDeps = {
   geminiInstalled?: () => boolean;
   /** Plan limits used so far. */
   usage: () => UsageState;
+  /** Own LLMs set up on this computer (Settings → Own LLM). */
+  ownLlms?: () => OwnLlm[];
   /** Stops what an instance is doing right now; false when the agent is not running in it. */
   interrupt: (id: string) => boolean;
   /** Something for the user to look at: a plan, or a team that is done. */
@@ -250,7 +260,7 @@ export class TeamManager extends EventEmitter {
   }
 
   models(): TeamModel[] {
-    return teamModels(this.d.codexInstalled(), codexModels(this.d.codexModelsFile), this.d.geminiInstalled?.() ?? false);
+    return teamModels(this.d.codexInstalled(), codexModels(this.d.codexModelsFile), this.d.geminiInstalled?.() ?? false, this.d.ownLlms?.() ?? []);
   }
 
   private save() {

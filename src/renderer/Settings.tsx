@@ -11,6 +11,7 @@ import { AgentsPanel } from './Agents';
 import { PromptsPanel, TelegramPanel, UpdatesPanel } from './Extras';
 import { SetupPanel } from './Setup';
 import { RolesPanel } from './Roles';
+import { OwnLlmPanel } from './OwnLlm';
 import { DevicesPanel } from './Devices';
 import { BrowserPanel } from './Browser';
 import { ConfirmButton, Toggle } from './ui';
@@ -20,7 +21,7 @@ import { DictationPanel } from './Dictation';
 import { ProjectNotesPanel } from './ProjectNotes';
 import { dateLabel, formatBytes } from './util';
 
-type Section = 'notes' | 'dictation' | 'browser' | 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'roles' | 'updates' | 'programs' | 'github' | 'access' | 'imonitoring' | 'google' | 'microsoft' | 'projects' | 'status' | 'terminal' | 'about';
+type Section = 'llm' | 'notes' | 'dictation' | 'browser' | 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'roles' | 'updates' | 'programs' | 'github' | 'access' | 'imonitoring' | 'google' | 'microsoft' | 'projects' | 'status' | 'terminal' | 'about';
 
 /** Settings in groups: what the app does, the agents, the accounts it connects to, where data is kept, and the app itself.
  *  Workflows, scheduled tasks and statistics are not settings: they have pages of their own (Automation.tsx, Daily.tsx). */
@@ -30,6 +31,7 @@ export const SECTIONS: { id: Section; label: string; group: string }[] = [
   { id: 'status', label: 'Live status', group: 'General' },
   { id: 'dictation', label: 'Voice dictation', group: 'General' },
   { id: 'agents', label: 'Claude, Codex and Gemini', group: 'Agents' },
+  { id: 'llm', label: 'Own LLM', group: 'Agents' },
   { id: 'browser', label: 'Browser', group: 'Agents' },
   { id: 'notes', label: 'Project notes', group: 'Agents' },
   { id: 'prompts', label: 'Saved prompts', group: 'Agents' },
@@ -595,6 +597,7 @@ export function SettingsModal({
           {section === 'telegram' && <TelegramPanel />}
           {section === 'prompts' && <PromptsPanel />}
           {section === 'roles' && <RolesPanel />}
+          {section === 'llm' && <OwnLlmPanel />}
           {section === 'updates' && <UpdatesPanel prefs={prefs} onPrefs={onPrefs} />}
           {section === 'access' && <AccessPanel prefs={prefs} onPrefs={onPrefs} />}
           {section === 'google' && <GooglePanel />}

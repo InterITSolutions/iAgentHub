@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import type { AgentKind, HubSession, LimitHandover, QueuedMessage, UsageState } from '../shared/types';
 import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
 import { limitHandoverPrompt } from './handoff';
+import { llmIdOf } from '../shared/llm';
 import type { SessionManager } from './sessions';
 
 const CONTINUE = 'Continue where you left off.';
@@ -65,6 +66,8 @@ export class Autopilot {
       handover?: () => LimitHandover;
       /** The agent is installed on this computer. */
       agentReady?: (a: AgentKind) => boolean;
+      /** The name of an own LLM ("llm:<id>"), when it is set up on this computer. */
+      llmName?: (model: string) => string | undefined;
     },
   ) {
     m.on('status', (s: HubSession, prev: string) => {
@@ -130,12 +133,12 @@ export class Autopilot {
     if (this.handed.has(key)) return;
     const to = this.pickAgent(s, choice);
     if (!to) {
-      this.o.notice(`${this.o.name(s)}: usage limit`, `No other agent can take the work over now (not installed, or its limit is used up too).`, s.id);
+      this.o.notice(`${this.o.name(s)}: usage limit`, `No other agent can take the work over now (not installed or set up, or its limit is used up too).`, s.id);
       return;
     }
     this.handed.add(key);
     try {
-      this.limitHandover(s.id, to);
+      this.limitHandover(s.id, to.agent, to.model);
     } catch (e) {
       this.o.notice('The work could not be handed over', (e as Error).message, s.id);
     }
@@ -150,30 +153,41 @@ export class Autopilot {
   }
 
   /** The agent that takes the work over: the one the user chose, or with Auto the one with the most of its limits left. */
-  private pickAgent(s: HubSession, choice: LimitHandover | AgentKind): AgentKind | null {
+  private pickAgent(s: HubSession, choice: LimitHandover | AgentKind): { agent: AgentKind; model?: string } | null {
+    // An own LLM runs through Claude Code but has no plan limits of Anthropic's: it can take over from Claude too.
+    if (llmIdOf(choice)) return s.model !== choice && this.o.llmName?.(choice) ? { agent: 'claude', model: choice } : null;
     const from = asAgent(s.agent);
     const ok = (a: AgentKind) => a !== from && (this.o.agentReady?.(a) ?? true) && this.used(a) < 100;
-    if (choice === 'claude' || choice === 'codex' || choice === 'gemini') return ok(choice) ? choice : null;
-    return AGENT_KINDS.filter(ok).sort((a, b) => this.used(a) - this.used(b))[0] ?? null;
+    if (choice === 'claude' || choice === 'codex' || choice === 'gemini') return ok(choice) ? { agent: choice } : null;
+    const a = AGENT_KINDS.filter(ok).sort((x, y) => this.used(x) - this.used(y))[0];
+    return a ? { agent: a } : null;
   }
 
   /**
    * A usage limit stopped this instance: a new chat with another agent goes on with the work, with a handover made from
    * the conversation. The stopped one stays as it is and does not continue by itself, so two agents do not work on the same files.
    */
-  limitHandover(id: string, to?: AgentKind): string {
+  limitHandover(id: string, to?: AgentKind, model?: string): string {
     const s = this.get(id);
-    const agent = to ?? this.pickAgent(s, 'auto');
+    const own = llmIdOf(model) ? model : undefined;
+    const ownName = own ? this.o.llmName?.(own) : undefined;
+    if (own && !ownName) throw new Error('That own LLM is not set up on this computer (Settings → Own LLM).');
+    if (own && s.model === own) throw new Error(`This chat uses ${ownName} already.`);
+    const agent = own ? 'claude' : to ?? this.pickAgent(s, 'auto')?.agent;
     if (!agent) throw new Error('No other agent can take the work over now: it is not installed, or its limit is used up too.');
-    if (agent === asAgent(s.agent)) throw new Error(`This is already a ${AGENT_LABEL[agent]} chat.`);
+    if (!own && agent === asAgent(s.agent) && !llmIdOf(s.model)) throw new Error(`This is already a ${AGENT_LABEL[agent]} chat.`);
     if (this.o.agentReady && !this.o.agentReady(agent)) throw new Error(`${AGENT_LABEL[agent]} is not installed on this computer (Settings → Programs).`);
     if (s.team || s.reviewerOf) throw new Error('A team member or a Cross-check is not handed over; its manager or the chat it checks decides.');
     if (s.role?.readOnly) throw new Error('A chat whose role only reads is not handed over: the new chat would not be held to reading.');
-    const base = this.o.name(s).replace(/ \((Claude|Codex|Gemini)\)$/, '');
+    const fromName = llmIdOf(s.model) ? this.o.llmName?.(s.model!) : undefined;
+    let base = this.o.name(s).replace(/ \((Claude|Codex|Gemini)\)$/, '');
+    if (fromName && base.endsWith(` (${fromName})`)) base = base.slice(0, -(fromName.length + 3));
+    const label = ownName ?? AGENT_LABEL[agent];
     const newId = this.m.create({
       agent,
+      model: own,
       cwd: s.worktreePath && fs.existsSync(s.worktreePath) ? s.worktreePath : s.cwd,
-      name: `${base.slice(0, 60)} (${AGENT_LABEL[agent]})`,
+      name: `${base.slice(0, 60)} (${label})`,
       // A chat another chat opened may not open chats itself; the one that goes on with its work may not either.
       openedBy: { id: s.id, name: base.slice(0, 60), byUser: !s.openedBy || !!s.openedBy.byUser },
       prompt: limitHandoverPrompt(s, agent),
@@ -182,7 +196,7 @@ export class Autopilot {
     });
     if (s.group) this.m.setGroup([newId], s.group);
     this.m.patch(s.id, { autoContinue: undefined, handedTo: { id: newId, agent } });
-    this.o.notice(`${base}: ${AGENT_LABEL[agent]} goes on`, `${AGENT_LABEL[asAgent(s.agent)]} reached its usage limit, so a new ${AGENT_LABEL[agent]} chat took the work over.`, newId);
+    this.o.notice(`${base}: ${label} goes on`, `${AGENT_LABEL[asAgent(s.agent)]} reached its usage limit, so a new ${label} chat took the work over.`, newId);
     this.o.created(newId);
     return newId;
   }

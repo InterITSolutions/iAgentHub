@@ -220,6 +220,50 @@ export interface SharedChat {
   count?: number;
 }
 
+/** An own LLM: Claude Code runs with this server and model instead of Anthropic's (Settings → Own LLM). */
+export interface OwnLlm {
+  /** 8 hex characters; chats name it as model "llm:<id>". */
+  id: string;
+  name: string;
+  /** Without /v1: Claude Code adds /v1/messages itself. */
+  baseUrl: string;
+  model: string;
+  /** For Claude Code's small tasks (titles, summaries); the main model when empty. */
+  smallModel?: string;
+  /** A browser through Playwright's MCP server, which the model can use like Claude in Chrome. */
+  browser: boolean;
+  /** The model's context window in tokens: Claude Code compacts the conversation before it is full. */
+  contextTokens?: number;
+  /** A key is kept on this computer (encrypted; never sent to other computers or to the window). */
+  hasKey: boolean;
+}
+
+export interface OwnLlmInput {
+  id?: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+  smallModel?: string;
+  browser?: boolean;
+  contextTokens?: number;
+  /** A new key; '' removes it; left out keeps it. */
+  key?: string;
+}
+
+/** What Test found out about a server. */
+export interface OwnLlmTest {
+  ok: boolean;
+  /** Models the server lists. */
+  models: string[];
+  /** It answers through Anthropic's Messages API. */
+  messages: boolean;
+  /** The model called a tool when asked: it can work as an agent. */
+  tools: boolean;
+  /** The model that was tested. */
+  model?: string;
+  text: string;
+}
+
 /** An agent and model a team may use. */
 export interface TeamModel {
   agent: AgentKind;
@@ -1098,7 +1142,8 @@ export interface UpdateState {
   canInstall: boolean;
 }
 
-export type LimitHandover = 'off' | 'auto' | AgentKind;
+/** Also "llm:<id>": an own LLM (Settings → Own LLM). */
+export type LimitHandover = 'off' | 'auto' | AgentKind | `llm:${string}`;
 
 /** A note about a project that every agent shares (Settings → Project notes). */
 export interface ProjectNote {
@@ -1380,6 +1425,12 @@ export interface HubApi {
   onStatisticsProgress(cb: (progress: StatsProgress) => void): () => void;
   daily(day: string): Promise<Daily>;
   dailyText(day: string): Promise<string>;
+  /** Own LLMs (Settings → Own LLM). */
+  llms(): Promise<OwnLlm[]>;
+  llmSave(input: OwnLlmInput): Promise<OwnLlm>;
+  llmRemove(id: string): Promise<void>;
+  llmTest(input: { id?: string; baseUrl: string; model?: string; key?: string }): Promise<OwnLlmTest>;
+  onLlms(cb: (l: OwnLlm[]) => void): () => void;
   groups(): Promise<Record<string, GroupInfo>>;
   /** Group colours, notes and tasks changed by a sync from another computer. */
   onGroupInfo(cb: (g: Record<string, GroupInfo>) => void): () => void;
@@ -1390,7 +1441,8 @@ export interface HubApi {
   queuePause(id: string, on: boolean): Promise<void>;
   autoContinue(id: string, on: boolean): Promise<void>;
   /** A usage limit stopped it: another agent goes on with the work in a new chat. Returns the new chat. */
-  limitHandover(id: string, agent?: AgentKind): Promise<string>;
+  /** `model`: an own LLM ("llm:<id>"), with agent claude. */
+  limitHandover(id: string, agent?: AgentKind, model?: string): Promise<string>;
   /** Asks the instance for a handover and starts a new one with it. */
   handover(id: string): Promise<void>;
   undoSteps(id: string): Promise<UndoStep[]>;

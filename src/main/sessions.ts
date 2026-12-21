@@ -20,6 +20,7 @@ import { withCompact } from './compact';
 import { notesPrompt } from './notes';
 import { rolePrompt } from './roles';
 import { findTranscript, readTranscriptInfo, UsageTracker } from './transcripts';
+import { llmIdOf } from '../shared/llm';
 import type { UndoStore } from './undo';
 
 /** Claude's question whether it may work in a folder (its answer, what it shows in a short window), or that of older versions. */
@@ -312,13 +313,15 @@ function psClaudeAgain(claudeArgs: string[]): string {
   );
 }
 
-function buildLaunch(claudeArgs: string[], prompt?: string, extraSystem = '', more = ''): { file: string; args: string[]; promptEnv?: string; sysEnv: string } {
+function buildLaunch(claudeArgs: string[], prompt?: string, extraSystem = '', more = '', mcp = false): { file: string; args: string[]; promptEnv?: string; sysEnv: string } {
   const system = HUB_SYSTEM_PROMPT + more + (extraSystem ? ` ${extraSystem}` : '');
   if (process.platform === 'win32') {
     const pwsh = findOnPath('pwsh.exe');
     let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; try { claude ' + claudeArgs.join(' ') + ' --append-system-prompt $env:IAGENTHUB_SYSTEM';
     // The status line that reports plan usage to the app (see usage.ts).
     if (process.env.IAGENTHUB_SETTINGS) cmd += ' --settings $env:IAGENTHUB_SETTINGS';
+    // An own LLM's browser (Playwright's MCP server): the file's path comes in a variable, so spaces in it are safe.
+    if (mcp) cmd += ' --mcp-config $env:IAGENTHUB_MCP';
     const sysEnv = pwsh ? system : escapeForLegacyPowerShell(system);
     let promptEnv: string | undefined;
     if (prompt) {
@@ -332,6 +335,7 @@ function buildLaunch(claudeArgs: string[], prompt?: string, extraSystem = '', mo
   const sh = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
   let cmd = 'claude ' + claudeArgs.join(' ') + ' --append-system-prompt "$IAGENTHUB_SYSTEM"';
   if (process.env.IAGENTHUB_SETTINGS) cmd += ' --settings "$IAGENTHUB_SETTINGS"';
+  if (mcp) cmd += ' --mcp-config "$IAGENTHUB_MCP"';
   if (prompt) cmd += ' "$IAGENTHUB_PROMPT"';
   cmd += `${SH_ENDED}; exec '${sh}' -l -i`;
   return { file: sh, args: ['-l', '-i', '-c', cmd], promptEnv: prompt, sysEnv: system };
@@ -636,6 +640,13 @@ export class SessionManager extends EventEmitter {
   codexMail: () => string = () => '';
   /** Set by the app: Claude starts with Claude in Chrome turned on (Settings → Browser). */
   claudeChrome: () => boolean = () => false;
+  /**
+   * Set by the app: Claude Code's variables for an own LLM (its server, key and model in place of Anthropic's) and
+   * the MCP config of its browser, if it has one turned on. Throws when that LLM is not set up here.
+   */
+  ownLlm: (id: string) => { env: Record<string, string>; mcp?: string } = () => {
+    throw new Error('Own LLMs are not available.');
+  };
   /** Whether iAgentHub answers Claude's "trust this folder" question with Yes. */
   claudeTrust: () => boolean = () => false;
   /** Which tool calls Gemini runs without asking. */
@@ -991,11 +1002,26 @@ export class SessionManager extends EventEmitter {
     const settingsFile = rulesDir ? path.join(rulesDir, 'iagenthub-settings.json') : undefined;
     const approvals = gemini ? { settings: settingsFile && writeGeminiSessionSettings(settingsFile, approvalMode) ? settingsFile : undefined, skip: approvalMode === 'all' } : undefined;
     const geminiFirst = !geminiFresh ? undefined : rulesDir ? prompt || undefined : geminiFirstMessage(geminiBody, instructionsMark(geminiBody), prompt);
+    // Claude Code with an own LLM: "--model llm:<id>" is not a model Claude knows; the server and model come as variables.
+    let own: { env: Record<string, string>; mcp?: string } | undefined;
+    if (!codex && !gemini) {
+      const at = claudeArgs.indexOf('--model');
+      const llm = llmIdOf(at >= 0 ? claudeArgs[at + 1] : e.meta.model);
+      if (llm) {
+        if (at >= 0) claudeArgs = claudeArgs.filter((_a, i) => i !== at && i !== at + 1);
+        try {
+          own = this.ownLlm(llm);
+        } catch (err) {
+          this.setStatus(e, 'error', { alive: false, waitingReason: (err as Error).message });
+          throw err;
+        }
+      }
+    }
     const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string; rulesEnv?: string; settingsEnv?: string } = gemini
       ? buildGeminiLaunch(claudeArgs, geminiFirst, gitDirOf(e.meta), rulesDir, approvals)
       : codex
       ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined, (monitoring ? IMON_PROMPT : '') + this.codexMail() + opens)
-      : buildLaunch(this.claudeChrome() ? [...claudeArgs, '--chrome'] : claudeArgs, prompt, manager ? this.managerPrompt() : '', (monitoring ? IMON_PROMPT : '') + opens);
+      : buildLaunch(this.claudeChrome() && !own ? [...claudeArgs, '--chrome'] : claudeArgs, prompt, manager ? this.managerPrompt() : '', (monitoring ? IMON_PROMPT : '') + opens, !!own?.mcp);
     // The key for server access and iMonitoring goes only to agents the user allowed one of them; each checks its own allowance.
     e.token = servers || monitoring ? randomBytes(32).toString('hex') : undefined;
     e.teamToken = manager ? randomBytes(32).toString('hex') : undefined;
@@ -1023,6 +1049,13 @@ export class SessionManager extends EventEmitter {
     else delete env.IAGENTHUB_RULES_DIR;
     if (spec.settingsEnv) env.IAGENTHUB_GEMINI_SETTINGS = spec.settingsEnv;
     else delete env.IAGENTHUB_GEMINI_SETTINGS;
+    if (own) {
+      Object.assign(env, own.env);
+      // An API key of Anthropic's would win over the own server's key.
+      delete env.ANTHROPIC_API_KEY;
+    }
+    if (own?.mcp) env.IAGENTHUB_MCP = own.mcp;
+    else delete env.IAGENTHUB_MCP;
     let proc: pty.IPty;
     try {
       proc = pty.spawn(spec.file, spec.args, {

@@ -3,6 +3,7 @@ import type { AgentRole, HubSession } from '../shared/types';
 import { AgentBadge, AgentPicker, useCodexState } from './Agents';
 import { errorText, hub } from './api';
 import { ConfirmButton } from './ui';
+import { llmModel, ownLlmOf, useLlms } from './OwnLlm';
 
 let cache: AgentRole[] | null = null;
 
@@ -21,6 +22,7 @@ const blank = (): AgentRole => ({ id: `new-${Date.now()}`, name: '', agent: 'cla
 /** Settings → Agent roles. */
 export function RolesPanel() {
   const list = useRoles();
+  const llms = useLlms();
   const [edit, setEdit] = useState<AgentRole | null>(null);
   const [error, setError] = useState('');
 
@@ -50,7 +52,7 @@ export function RolesPanel() {
               <div className="prompt-text">
                 <div className="set-title">
                   {r.name} <AgentBadge agent={r.agent} />
-                  {r.model && <span className="badge">{r.model}</span>}
+                  {r.model && <span className="badge">{ownLlmOf(llms, r.model)?.name ?? r.model}</span>}
                   {r.readOnly && <span className="badge role-ro">Only reads</span>}
                 </div>
                 <div className="set-desc truncate-2">{r.instructions}</div>
@@ -81,6 +83,7 @@ export function RolesPanel() {
 
 function RoleEditor({ r, onChange, onSave, onCancel }: { r: AgentRole; onChange: (r: AgentRole) => void; onSave: () => void; onCancel: () => void }) {
   const [codex] = useCodexState();
+  const llms = useLlms();
   const ok = !!r.name.trim() && !!r.instructions.trim();
   return (
     <form
@@ -98,10 +101,25 @@ function RoleEditor({ r, onChange, onSave, onCancel }: { r: AgentRole; onChange:
         <span>Agent</span>
         <AgentPicker value={r.agent} onChange={(a) => onChange({ ...r, agent: a, model: '' })} codex={codex} />
       </div>
-      <label className="field">
-        <span>Model (optional)</span>
-        <input value={r.model} maxLength={80} placeholder="Agent default" onChange={(e) => onChange({ ...r, model: e.target.value.trim() })} />
-      </label>
+      {r.agent === 'claude' && llms.length > 0 && (
+        <label className="field">
+          <span>Runs with</span>
+          <select value={ownLlmOf(llms, r.model) ? r.model : ''} onChange={(e) => onChange({ ...r, model: e.target.value })}>
+            <option value="">Claude (Anthropic)</option>
+            {llms.map((l) => (
+              <option key={l.id} value={llmModel(l)}>
+                {l.name}: own LLM, {l.model}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {!ownLlmOf(llms, r.model) && (
+        <label className="field">
+          <span>Model (optional)</span>
+          <input value={r.model} maxLength={80} placeholder="Agent default" onChange={(e) => onChange({ ...r, model: e.target.value.trim() })} />
+        </label>
+      )}
       <label className="field">
         <span>Instructions</span>
         <textarea

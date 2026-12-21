@@ -5,6 +5,7 @@ import { CodexUpdateButton, useCodexUpdates } from './Extras';
 import { Toggle } from './ui';
 import { cleanRouterPrefs, ROUTER_TASK_KEYS, ROUTER_TASKS } from '../shared/router';
 import { AGENT_KINDS, AGENT_LABEL, AGENT_MAKER, AGENT_NAME, AGENT_SHORT, asAgent } from '../shared/agents';
+import { llmModel, ownLlmOf, useLlms } from './OwnLlm';
 
 export { AGENT_LABEL };
 
@@ -112,6 +113,7 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
   const [codex, reload] = useCodexState();
   const [gemini, reloadGemini] = useGeminiState();
   const cu = useCodexUpdates();
+  const llms = useLlms();
   const [claude, setClaude] = useState<ToolState | null>(null);
   const [busy, setBusy] = useState<'install' | 'login' | 'gemini-install' | 'gemini-login' | null>(null);
   const [error, setError] = useState('');
@@ -360,7 +362,7 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
           <div className="set-desc">
             {(prefs.limitHandover ?? 'off') === 'off'
               ? 'The chat waits until its limit is over (or continues by itself then, if you turned that on in its queue). You can still hand it over with the buttons next to Usage limit.'
-              : `A new ${prefs.limitHandover === 'auto' ? 'chat with the agent that has the most of its limits left' : `${prefs.limitHandover === 'codex' ? 'Codex' : prefs.limitHandover === 'gemini' ? 'Gemini' : 'Claude'} chat`} goes on right away. The stopped agent can not write a handover any more, so iAgentHub makes one from its conversation: what you asked, in order, its last answers and the files it changed. The new agent reads the project notes and the files and goes on with the next step. The stopped chat stays as it is and does not continue by itself, so two agents do not work on the same files. Not for teams and Cross-check.`}
+              : `A new ${prefs.limitHandover === 'auto' ? 'chat with the agent that has the most of its limits left' : ownLlmOf(llms, prefs.limitHandover) ? `chat with your own LLM ${ownLlmOf(llms, prefs.limitHandover)!.name}` : `${prefs.limitHandover === 'codex' ? 'Codex' : prefs.limitHandover === 'gemini' ? 'Gemini' : 'Claude'} chat`} goes on right away. The stopped agent can not write a handover any more, so iAgentHub makes one from its conversation: what you asked, in order, its last answers and the files it changed. The new agent reads the project notes and the files and goes on with the next step. The stopped chat stays as it is and does not continue by itself, so two agents do not work on the same files. Not for teams and Cross-check.`}
           </div>
         </div>
         <div className="set-ctl">
@@ -376,6 +378,11 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
             ).map(([v, l]) => (
               <button key={v} type="button" role="radio" aria-checked={(prefs.limitHandover ?? 'off') === v} className={(prefs.limitHandover ?? 'off') === v ? 'on' : ''} onClick={() => onPrefs({ limitHandover: v })}>
                 {l}
+              </button>
+            ))}
+            {llms.map((x) => (
+              <button key={x.id} type="button" role="radio" aria-checked={prefs.limitHandover === llmModel(x)} className={prefs.limitHandover === llmModel(x) ? 'on' : ''} title="Your own LLM (Settings → Own LLM)" onClick={() => onPrefs({ limitHandover: llmModel(x) as `llm:${string}` })}>
+                {x.name}
               </button>
             ))}
           </div>

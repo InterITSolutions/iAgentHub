@@ -7,6 +7,7 @@ import { SharedChatBar } from './SharedChat';
 import { SubAgentsPanel, SubAgentStrip } from './SubAgents';
 import { CrossCheckBar, useCrossChecks } from './CrossCheck';
 import { RoleBar } from './Roles';
+import { llmModel, OwnLlmBar, useLlms } from './OwnLlm';
 import { asPaste } from '../shared/paste';
 import { errorText, hub, isMac } from './api';
 import { GitModal } from './GitPanel';
@@ -492,6 +493,7 @@ function SessionHeader({
 }) {
   const [menu, setMenu] = useState(false);
   const [handing, setHanding] = useState(false);
+  const llms = useLlms();
   useEffect(() => setHanding(false), [s.id]);
   useEffect(() => {
     if (s.status === 'error' || s.status === 'ended') setHanding(false);
@@ -551,6 +553,16 @@ function SessionHeader({
                     {AGENT_LABEL[a]} goes on
                   </button>
                 ))}
+              {s.managed &&
+                !s.handedTo &&
+                !s.team &&
+                llms
+                  .filter((l) => llmModel(l) !== s.model)
+                  .map((l) => (
+                    <button key={l.id} className="link-btn" title={`A new chat with your own LLM ${l.name} goes on with this work now, with a handover made from this conversation`} onClick={() => void wrap(hub.limitHandover(s.id, 'claude', llmModel(l)))}>
+                      {l.name} goes on
+                    </button>
+                  ))}
               {s.handedTo && `, ${AGENT_LABEL[s.handedTo.agent]} took it over`}
             </span>
           )}
@@ -1845,6 +1857,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
               ) : null;
             })()}
           {selected?.managed && selected.role && <RoleBar s={selected} />}
+          {selected?.managed && <OwnLlmBar s={selected} />}
           {selected?.managed && <CrossCheckBar s={selected} checks={crossChecks} sessions={sessions} onSelect={(id) => setSelectedId(id)} onError={setToast} />}
           {selected?.team?.role === 'manager' &&
             (() => {

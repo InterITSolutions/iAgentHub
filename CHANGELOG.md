@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.74 (21 Dec 2026)
+
+- Own LLM: Settings → Own LLM adds a model on your computer or your server (Ollama, LM Studio, vLLM, llama.cpp, or a provider such as DeepSeek or Mistral). iAgentHub runs Claude Code with it in place of Anthropic's models, in New instance, teams, workflows and roles, and as the agent that goes on when Claude reaches its usage limit
+- Test checks the server before you use it: that it answers, its models, Anthropic's Messages API, and that the model uses tools, which an agent needs. Over the internet only https; the key is kept encrypted and never sent to your other computers
+- It says plainly what works with an own LLM and what does not: files, commands, Git, approvals, teams and workflows do; web search, Claude in Chrome and claude.ai connectors do not. A bar above such a chat says it runs with your LLM
+- A browser for an own LLM, if you turn it on: Playwright's MCP server, for that chat only. Claude Code gets the model's context window, so it summarizes the conversation before it is full
+
 ## 1.6.73 (21 Dec 2026)
 
 - Chats where two or three agents talk together come to your other computers too, with everything said in them and what each agent has heard, so the talk goes on there where it stopped. With teams, groups and every instance, all that is open on one computer is now on the other

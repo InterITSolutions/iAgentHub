@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AgentChoice, AgentKind, DevicePeer, GitState, HistoryItem, HubSession, NewChatOptions, ProjectInfo, RoutePreview, SearchHit } from '../shared/types';
 import { AgentBadge, AgentPicker, AGENT_LABEL, useCodexState, useGeminiState } from './Agents';
 import { useRoles } from './Roles';
+import { llmModel, OwnLlmFacts, ownLlmOf, useLlms } from './OwnLlm';
 import { chatAgent } from '../shared/router';
 import { errorText, hub, isMac } from './api';
 import { ConfirmButton } from './ui';
@@ -168,6 +169,7 @@ export function NewSessionModal({
   const [peers, setPeers] = useState<DevicePeer[]>([]);
   const [peerId, setPeerId] = useState('');
   const [model, setModel] = useState('');
+  const llms = useLlms();
   const online = peers.filter((p) => p.online);
   const target = online.find((p) => p.id === peerId);
   useEffect(() => {
@@ -321,7 +323,8 @@ export function NewSessionModal({
         setCwd(dir);
         setKind('project');
       }
-      await onCreate({ cwd: dir, name: name.trim() || undefined, prompt: prompt.trim() || undefined, worktree: kind === 'project' && worktree && !!git?.isRepo, agent: localChoice, expectedAgent: auto ? route?.agent ?? undefined : undefined, roleId: role?.id });
+      const own = !auto && localChoice === 'claude' ? ownLlmOf(llms, model) : undefined;
+      await onCreate({ cwd: dir, name: name.trim() || undefined, prompt: prompt.trim() || undefined, worktree: kind === 'project' && worktree && !!git?.isRepo, agent: localChoice, expectedAgent: auto ? route?.agent ?? undefined : undefined, roleId: role?.id, model: own ? llmModel(own) : undefined });
     } catch (e) {
       setError(errorText(e));
       if (auto) retryPreview((n) => n + 1);
@@ -361,6 +364,20 @@ export function NewSessionModal({
           {!peerId && !auto && agent === 'codex' && codex?.installed && codex.loggedIn === false && <span className="warn-inline">Codex is not signed in; it asks you to sign in when it starts.</span>}
           {!peerId && !auto && agent === 'gemini' && gemini?.installed && gemini.loggedIn === false && <span className="warn-inline">Gemini is not signed in; it asks you to sign in with Google when it starts.</span>}
         </div>
+        {!peerId && !auto && localChoice === 'claude' && llms.length > 0 && (
+          <label className="field">
+            <span>Model</span>
+            <select value={ownLlmOf(llms, model) ? model : ''} disabled={busy} onChange={(e) => setModel(e.target.value)}>
+              <option value="">Claude (Anthropic)</option>
+              {llms.map((l) => (
+                <option key={l.id} value={llmModel(l)}>
+                  {l.name}: own LLM, {l.model}
+                </option>
+              ))}
+            </select>
+            {ownLlmOf(llms, model) && <OwnLlmFacts short />}
+          </label>
+        )}
         {!peerId && !!roles?.length && (
           <label className="field">
             <span>Role (optional)</span>
