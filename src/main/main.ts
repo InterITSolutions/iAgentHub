@@ -792,9 +792,15 @@ function syncCollections(hubDir: string): Record<string, Collection> {
     // After the instances (see the order in devices.ts): a team needs its manager's instance.
     teams: {
       group: 'instances',
-      read: () => teams.syncItems(),
+      read: () => teams?.syncItems() ?? null,
       hashOf: (v) => ({ ...(v as Record<string, unknown>), cwd: undefined }),
-      apply: (set, del, ctx) => teams.applySynced(set, del, ctx),
+      apply: (set, del, ctx) => (teams ? teams.applySynced(set, del, ctx) : []),
+    },
+    // After the instances too: a shared chat needs the instances it is between.
+    chats: {
+      group: 'instances',
+      read: () => chats?.syncItems() ?? null,
+      apply: (set, del) => (chats ? chats.applySynced(set, del) : []),
     },
     groups: {
       group: 'instances',

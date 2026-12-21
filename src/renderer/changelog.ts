@@ -1,6 +1,13 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.73',
+    date: '21 Dec 2026',
+    items: [
+      "Chats where two or three agents talk together come to your other computers too, with everything said in them and what each agent has heard, so the talk goes on there where it stopped. With teams, groups and every instance, all that is open on one computer is now on the other",
+    ],
+  },
+  {
     version: '1.6.72',
     date: '21 Dec 2026',
     items: [

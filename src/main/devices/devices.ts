@@ -1851,8 +1851,8 @@ export class DeviceManager extends EventEmitter {
       const ctx = this.mapper(p, m);
       if (groupOn(o, 'conversations') && m.convs) await this.pullConversations(l, p, m, ctx, stats);
       // Memory, the instance list and the rest after the conversations they belong to.
-      // Teams after the instances: a team needs its manager's instance.
-      const rank = (n: string) => (n === 'teams' ? 2 : n === 'instances' ? 1 : 0);
+      // Teams and shared chats after the instances: they need their instances.
+      const rank = (n: string) => (n === 'teams' || n === 'chats' ? 2 : n === 'instances' ? 1 : 0);
       const order = Object.entries(this.allCollections()).sort(([a], [b]) => rank(a) - rank(b));
       for (const [name, c] of order) {
         if (!groupOn(o, c.group) || !m.colls[name]) continue;

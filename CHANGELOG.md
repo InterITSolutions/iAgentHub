@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.73 (21 Dec 2026)
+
+- Chats where two or three agents talk together come to your other computers too, with everything said in them and what each agent has heard, so the talk goes on there where it stopped. With teams, groups and every instance, all that is open on one computer is now on the other
+
 ## 1.6.72 (21 Dec 2026)
 
 - Teams come to your other computers: the team with its manager, workers and plan. A worker continued on the other computer gets its worktree made there from its Git branch on the Git server; a branch that is only on the computer it was made on is named, and the worker does not start without its work

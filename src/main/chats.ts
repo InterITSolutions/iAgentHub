@@ -228,6 +228,89 @@ export class ChatManager extends EventEmitter {
     return this.chats.map((c) => ({ ...c, turns: [], count: c.turns.length }));
   }
 
+  /** Instance id → "agent:conversation", which is the same on every computer, for the instances that have one. */
+  private convKeys(): { toKey: Map<string, string>; toId: Map<string, string> } {
+    const toKey = new Map<string, string>();
+    const toId = new Map<string, string>();
+    for (const s of this.d.sessions.list()) {
+      const conv = s.claudeSessionId?.toLowerCase();
+      if (!s.managed || !conv) continue;
+      const k = `${asAgent(s.agent)}:${conv}`;
+      toKey.set(s.id, k);
+      toId.set(k, s.id);
+    }
+    return { toKey, toId };
+  }
+
+  /**
+   * The shared chats as another computer gets them: each instance named by its conversation. A chat with an
+   * instance that has no conversation yet waits until it has one.
+   */
+  syncItems(): { items: Record<string, unknown>; times: Record<string, number> } {
+    const { toKey } = this.convKeys();
+    const items: Record<string, unknown> = {};
+    const times: Record<string, number> = {};
+    for (const c of this.chats) {
+      const members = c.members.map((m) => toKey.get(m));
+      if (!members.length || members.some((m) => !m)) continue;
+      const key = (id?: string) => (id ? toKey.get(id) : undefined);
+      const seen: Record<string, number> = {};
+      for (const [id, n] of Object.entries(c.seen)) if (key(id)) seen[key(id)!] = n;
+      items[c.id] = {
+        createdAt: c.createdAt,
+        members,
+        turns: c.turns.map((t) => ({ who: t.who, text: t.text, at: t.at, inst: key(t.inst), to: key(t.to) })),
+        seen,
+        brief: (c.brief ?? []).map(key).filter(Boolean),
+      };
+      times[c.id] = Math.max(c.createdAt, ...c.turns.map((t) => t.at || 0));
+    }
+    return { items, times };
+  }
+
+  /**
+   * Shared chats from another computer. One comes once all its instances are here (the instance list comes first);
+   * until then it is not counted as done. One whose instances are in another shared chat here is left as it is here.
+   */
+  applySynced(set: Record<string, unknown>, del: string[]): string[] {
+    const { toId } = this.convKeys();
+    const done: string[] = [];
+    const agents = ['claude', 'codex', 'gemini'];
+    for (const [id, v] of Object.entries(set)) {
+      const it = (v ?? {}) as { createdAt?: unknown; members?: unknown; turns?: unknown; seen?: unknown; brief?: unknown };
+      if (!/^[\w-]{1,80}$/.test(id) || !Array.isArray(it.members) || !Array.isArray(it.turns)) continue;
+      const local = (k: unknown) => (typeof k === 'string' ? toId.get(k.toLowerCase()) : undefined);
+      const members = it.members.map(local);
+      if (!members.length || members.some((m) => !m)) continue;
+      const have = this.chats.find((c) => c.id === id);
+      if (!have && members.some((m) => this.chatOf(m!))) {
+        done.push(id);
+        continue;
+      }
+      const turns: SharedChatTurn[] = [];
+      for (const raw of it.turns.slice(-MAX_TURNS)) {
+        const t = (raw ?? {}) as Record<string, unknown>;
+        if (typeof t.text !== 'string' || !(t.who === 'user' || agents.includes(String(t.who)))) continue;
+        turns.push({ who: t.who as SharedChatTurn['who'], text: t.text.slice(0, MAX_TURN), at: Number(t.at) || 0, inst: local(t.inst), to: local(t.to) });
+      }
+      const seen: Record<string, number> = {};
+      for (const [k, n] of Object.entries((it.seen ?? {}) as Record<string, unknown>)) {
+        const m = local(k);
+        if (m && typeof n === 'number') seen[m] = Math.max(0, Math.min(turns.length, Math.floor(n)));
+      }
+      const brief = (Array.isArray(it.brief) ? it.brief : []).map(local).filter((x): x is string => !!x);
+      const chat: SharedChat = { id, createdAt: Number(it.createdAt) || Date.now(), members: members as string[], turns, seen, brief: brief.length ? brief : undefined };
+      if (have) Object.assign(have, chat);
+      else this.chats.push(chat);
+      done.push(id);
+    }
+    const before = this.chats.length;
+    this.chats = this.chats.filter((c) => !del.includes(c.id));
+    done.push(...del);
+    if (done.length || before !== this.chats.length) this.save();
+    return done;
+  }
+
   chatOf(id: string): SharedChat | undefined {
     return this.chats.find((c) => c.members.includes(id));
   }
