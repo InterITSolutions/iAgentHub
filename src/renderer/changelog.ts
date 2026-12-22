@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.90',
+    date: '23 Dec 2026',
+    items: [
+      "Everything of 1.6.89, 1.6.88 and 1.6.87, which were not released on their own (see below)",
+      "Gemini: the file guard checks every include entry, checks relative files where they are in a folder the tool names, refuses a protected file before it asks, and asks for a read by include patterns",
+    ],
+  },
+  {
     version: '1.6.89',
     date: '23 Dec 2026',
     items: [

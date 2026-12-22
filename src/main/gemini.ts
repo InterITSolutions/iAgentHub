@@ -209,6 +209,8 @@ const FIND_TOOLS = /^(grep_search|search|find_by_name|list_dir|glob)$/i;
 const PATH_KEYS = /^(TargetFile|AbsolutePath|FilePath|File|file_path|filePath|path|Path|SearchPath|DirectoryPath|paths|Paths|files|Files|file_paths|filePaths|AbsolutePaths|TargetFiles)$/;
 /** Arguments that name a folder: where a search looks, or what a relative file is relative to. Never a file by itself. */
 const DIR_KEYS = /^(dir_path|dirPath|DirPath|directory|Directory|dir|Dir|folder|Folder|root|Root|cwd|Cwd)$/;
+/** Files or patterns a tool takes in addition (a read of several files, the filter of a search). */
+const INCLUDE_KEYS = /^(include|Include|includes|Includes)$/;
 /** Arguments of a search that are not where it looks. */
 const SEARCH_TEXT_KEYS = /^(Query|query|Pattern|pattern|Flags|flags|CaseSensitive|case_sensitive|caseSensitive|MatchPerLine|IsRegex|is_regex|MaxResults|max_results|Type|type|Extensions|extensions|Excludes|excludes|exclude)$/;
 
@@ -255,10 +257,16 @@ export function fromGeminiHook(raw: Record<string, unknown>): HookPayload {
   // All of them, so the guard sees each file the tool would use; more is in "paths". A search also counts every other
   // argument that looks like a path, under a name iAgentHub does not know.
   const named = allPaths(args);
-  const dirs = allPaths(args, DIR_KEYS).filter((d) => !named.includes(d));
+  const allDirs = allPaths(args, DIR_KEYS);
+  const dirs = allDirs.filter((d) => !named.includes(d));
+  const includes = allPaths(args, INCLUDE_KEYS).filter((f) => !named.includes(f) && !dirs.includes(f));
   const find = FIND_TOOLS.test(name);
-  // A search: where it looks is checked as well (a folder argument, or any argument that looks like a path).
-  const files = find ? [...named, ...dirs] : [...named];
+  const relative = (f: string) => !path.isAbsolute(f) && !/^~/.test(f);
+  // A relative file or include under a folder argument of the tool is checked where it is in that folder too.
+  const under = allDirs.flatMap((d) => [...named, ...includes].filter(relative).map((f) => path.resolve(d, f)));
+  // A search: where it looks is checked as well (a folder argument, or any argument that looks like a path). Every
+  // include entry is checked too, after the search folder.
+  const files = [...new Set([...named, ...(find ? dirs : []), ...includes, ...under])];
   if (find)
     for (const [k, v] of Object.entries(args))
       if (!PATH_KEYS.test(k) && !DIR_KEYS.test(k) && !SEARCH_TEXT_KEYS.test(k) && typeof v === 'string' && /[\\/]|^~|^[A-Za-z]:/.test(v) && !files.includes(v)) files.push(v);
@@ -266,7 +274,8 @@ export function fromGeminiHook(raw: Record<string, unknown>): HookPayload {
   const more = files.length > 1 ? { paths: files } : {};
   // A file tool without a file argument, or with a relative file under a folder of its own: iAgentHub can not tell
   // which file it is, so the guard asks.
-  const unclear = !named.length || (dirs.length > 0 && named.some((f) => !path.isAbsolute(f) && !/^~/.test(f)));
+  // A read that takes files by include patterns: which files they match is not known before, so it asks too.
+  const unclear = !named.length || (includes.length > 0 && !find) || (allDirs.length > 0 && named.some(relative));
   switch (event) {
     case 'SessionStart':
       p.hook_event_name = 'SessionStart';

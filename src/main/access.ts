@@ -2040,13 +2040,15 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
   if (isMailSend(tool))
     return { decision: 'ask', reason: 'iAgentHub: this sends an email. Check the recipients, subject and text, then allow it only if it is right.' };
   const input = (p.tool_input ?? {}) as Record<string, unknown>;
-  if (p.gemini_nopath === true)
-    return { decision: 'ask', reason: 'iAgentHub: it can not see which file this Gemini tool uses. Allow it only if you know it is not a file of iAgentHub or Remote Desktop Manager.' };
+  // A Gemini tool whose files iAgentHub can not tell for sure: refused when it names a protected file, else it asks.
+  const unclear: GuardResult = p.gemini_nopath === true
+    ? { decision: 'ask', reason: 'iAgentHub: it can not see which file this Gemini tool uses. Allow it only if you know it is not a file of iAgentHub or Remote Desktop Manager.' }
+    : null;
   let text = '';
   if (tool === 'Bash' || tool === 'PowerShell') text = String(input.command ?? '');
   else if (['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'].includes(tool)) text = [input.file_path, input.path, input.pattern, input.notebook_path, ...(Array.isArray(input.paths) ? input.paths : [])].filter((x) => typeof x === 'string' && x).join(' ');
-  else return null;
-  if (!text) return null;
+  else return unclear;
+  if (!text) return unclear;
   const cwd = typeof p.cwd === 'string' ? p.cwd : '';
   const reads = ['Read', 'Grep', 'Glob'].includes(tool);
   const hit = touches(tool, input, cwd, reads ? protectedFiles : [...protectedFiles, ...writeProtected]);
@@ -2060,7 +2062,7 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
       decision: 'deny',
       reason: 'iAgentHub blocks reading Remote Desktop Manager passwords and changing its access settings. To run something on a server, use the iAgentHub access endpoint (/access/ssh, /access/ps or /access/api); the user approves it there.',
     };
-  return null;
+  return unclear;
 }
 
 /** The addresses of a server's host: the address itself, or what its name resolves to. */

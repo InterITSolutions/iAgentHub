@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.90 (23 Dec 2026)
+
+- Everything of 1.6.89, 1.6.88 and 1.6.87, which were not released on their own (see below)
+- Gemini: the file guard checks every include entry, checks relative files where they are in a folder the tool names, refuses a protected file before it asks, and asks for a read by include patterns
+
 ## 1.6.89 (23 Dec 2026)
 
 - Everything of 1.6.88 and 1.6.87, which were not released on their own (see below)
