@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.83 (22 Dec 2026)
+
+- Settings → Devices → Projects not found on this computer keeps every project listed while a sync runs. Choosing a folder for one project started a sync that emptied the list until it was done (or for good, if it failed), so the other projects seemed gone; now only the project you chose leaves the list
+- README: the list of projects not found during a sync
+
 ## 1.6.82 (22 Dec 2026)
 
 - Take over all shows what did not come over in a window that scrolls, grouped by why: each reason once, the chats it holds back, what to do, and a button to do it (Get from Git, Start these again, Open Settings → Devices). The same window asks before chats start when work on the other computer is not pushed

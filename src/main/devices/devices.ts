@@ -176,6 +176,16 @@ interface Saved {
   files: Record<string, Record<string, string>>;
 }
 
+interface PendingFolder {
+  chat?: boolean;
+  peerId: string;
+  cwd: string;
+  count: number;
+  claude: number;
+  codex: number;
+  git?: string;
+}
+
 interface ItemState {
   h: string;
   s: number;
@@ -338,7 +348,12 @@ export class DeviceManager extends EventEmitter {
   private scanUntil = 0;
   private found = new Map<string, { name: string; address: string; port: number; pairing: boolean; at: number }>();
   private pairing: { code: string; expires: number; fails: number } | null = null;
-  private pendingFolders = new Map<string, { chat?: boolean; peerId: string; cwd: string; count: number; claude: number; codex: number; git?: string }>();
+  private pendingFolders = new Map<string, PendingFolder>();
+  /**
+   * The list of a computer's projects not found here, made anew while a sync with it runs. It takes the place of the
+   * shown list only when that sync is done: while it runs (and if it fails) the user keeps seeing every project.
+   */
+  private pendingNext = new Map<string, Map<string, PendingFolder>>();
   private timers: NodeJS.Timeout[] = [];
   private syncTimer?: NodeJS.Timeout;
   private lastOpen = '';
@@ -748,6 +763,7 @@ export class DeviceManager extends EventEmitter {
     for (const local of Object.keys(this.data.files[peerId] ?? {})) this.filesOff(peerId, local, false);
     delete this.data.files[peerId];
     for (const k of [...this.pendingFolders.keys()]) if (k.startsWith(peerId + '|')) this.pendingFolders.delete(k);
+    this.pendingNext.delete(peerId);
     this.save();
     this.live.get(peerId)?.ch.close();
     this.live.delete(peerId);
@@ -1917,11 +1933,8 @@ export class DeviceManager extends EventEmitter {
       await this.scanCollections();
       const m = await this.request<Manifest>(l, 'manifest', { mem: MEM_VERSION });
       l.urls = m.urls && typeof m.urls === 'object' ? m.urls : {};
-      for (const [k, f] of this.pendingFolders) {
-        if (f.peerId !== peerId) continue;
-        if (f.chat) this.pendingFolders.set(k, { peerId, cwd: f.cwd, count: 1, claude: 0, codex: 0, chat: true });
-        else this.pendingFolders.delete(k);
-      }
+      // Made anew in pendingNext; the list shown stays as it is until this sync is done.
+      this.pendingNext.set(peerId, new Map());
       const ctx = this.mapper(p, m);
       if (groupOn(o, 'conversations') && m.convs) await this.pullConversations(l, p, m, ctx, stats);
       // Memory, the instance list and the rest after the conversations they belong to.
@@ -1939,6 +1952,7 @@ export class DeviceManager extends EventEmitter {
       if (stats.convs) parts.push(`${stats.convs} conversation${stats.convs === 1 ? '' : 's'}`);
       if (stats.items) parts.push(`${stats.items} setting${stats.items === 1 ? '' : 's'} and files`);
       if (stats.copies) parts.push(`${stats.copies} kept as a copy`);
+      this.takePending(peerId);
       p.lastResult = parts.length ? `Got ${parts.join(', ')}` : 'Up to date';
       p.lastSync = Date.now();
       p.lastError = undefined;
@@ -1947,10 +1961,30 @@ export class DeviceManager extends EventEmitter {
       if (Object.keys(this.data.files[peerId] ?? {}).length) void this.syncFiles(peerId).catch(() => {});
       if (o.git !== false) void this.pullRepos(m);
     } catch (e) {
+      // The list made so far is not all of it: the one shown stays.
+      this.pendingNext.delete(peerId);
       p.lastError = (e as Error).message;
       this.save();
       throw e;
     }
+  }
+
+  /** The list made during a sync with that computer becomes the one shown; a chat waiting for a folder stays. */
+  private takePending(peerId: string) {
+    const next = this.pendingNext.get(peerId);
+    this.pendingNext.delete(peerId);
+    if (!next) return;
+    for (const [k, f] of [...this.pendingFolders]) {
+      if (f.peerId !== peerId) continue;
+      if (f.chat) {
+        const n = next.get(k);
+        this.pendingFolders.set(k, n ? { ...n, chat: true } : { peerId, cwd: f.cwd, count: 1, claude: 0, codex: 0, chat: true });
+        next.delete(k);
+      } else this.pendingFolders.delete(k);
+    }
+    // A folder chosen while the sync ran is not waiting any more.
+    const mapped = this.data.mappings[peerId] ?? {};
+    for (const [k, f] of next) if (!(f.cwd in mapped)) this.pendingFolders.set(k, f);
   }
 
   /** Finds this computer's folder for a folder of the other computer. */
@@ -2026,12 +2060,14 @@ export class DeviceManager extends EventEmitter {
 
   private notFound(peerId: string, cwd: string, kind?: ConvKind, git?: string) {
     const k = `${peerId}|${cwd}`;
-    const cur = this.pendingFolders.get(k) ?? { peerId, cwd, count: 0, claude: 0, codex: 0 };
+    // During a sync, into the list it makes anew; otherwise (a remote chat start) into the one shown.
+    const list = this.pendingNext.get(peerId) ?? this.pendingFolders;
+    const cur = list.get(k) ?? { peerId, cwd, count: 0, claude: 0, codex: 0 };
     cur.count++;
     if (kind === 'claude') cur.claude++;
     if (kind === 'codex') cur.codex++;
     if (git) cur.git = git;
-    this.pendingFolders.set(k, cur);
+    list.set(k, cur);
   }
 
   /** Folder name here for a project folder of another computer: its last part, without characters a folder can not have. */

@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.83',
+    date: '22 Dec 2026',
+    items: [
+      "Settings → Devices → Projects not found on this computer keeps every project listed while a sync runs. Choosing a folder for one project started a sync that emptied the list until it was done (or for good, if it failed), so the other projects seemed gone; now only the project you chose leaves the list",
+      "README: the list of projects not found during a sync",
+    ],
+  },
+  {
     version: '1.6.82',
     date: '22 Dec 2026',
     items: [
