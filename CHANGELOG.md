@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.88 (23 Dec 2026)
+
+- Everything of 1.6.87, which was not released on its own: the For each, Snapshot, Approval and Email steps, roles in workflow steps, workflows that start on iMonitoring alarms or a webhook, and the security fixes listed under 1.6.87
+- An Approval answered no, or not in time, also stops a step that runs after it and after other steps
+- The run shows the whole question of an Approval step above Approve and Not approved; a question longer than 20000 characters pauses the run
+- Read-only checks on Windows servers: a program argument with a double quote in it is not counted as reading only
+- Gemini: the file guard also checks the folder a search looks in, under any argument name
+
 ## 1.6.87 (23 Dec 2026)
 
 - Everything of 1.6.86, which was not released on its own: Telegram voice messages show only the text that was heard

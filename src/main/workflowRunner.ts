@@ -58,6 +58,8 @@ type Active = {
   passed: Set<number>;
   /** For a Check that went on: what its other branch would have done. With free links, a step after it that is that branch's target is skipped. */
   other: Map<number, WorkflowAction>;
+  /** Approval steps answered no (or not in time): no step that runs after them runs, also when it runs after others too. */
+  vetoed: Set<number>;
   /** The command a Run on server step sent, while it may still wait for approval. */
   commands: Map<number, string>;
   /** {{trigger}} and {{item}}. */
@@ -176,7 +178,7 @@ export class WorkflowRunner {
         status: 'pending', visits: 0,
       })),
     };
-    const a: Active = { workflow: w, run, outputs: new Map(), jumps: new Map(), watches: new Map(), passed: new Set(), other: new Map(), commands: new Map(), values: trigger ? { trigger: trigger.text } : {},
+    const a: Active = { workflow: w, run, outputs: new Map(), jumps: new Map(), watches: new Map(), passed: new Set(), other: new Map(), vetoed: new Set(), commands: new Map(), values: trigger ? { trigger: trigger.text } : {},
       oks: new Map(), loops: new Map(), budget: LIMIT };
     this.store.record(run, manual ? w : undefined);
     this.active.set(id, a);
@@ -344,7 +346,7 @@ export class WorkflowRunner {
         const own = loopOf(workflow.steps, n - 1);
         if (deps.some((d) => looping(d) && looping(d) !== own)) continue;
         if (!deps.every((d) => settled(run.steps[d - 1].status))) continue;
-        if (deps.some((d) => goesOn(d, n))) ready.push(n);
+        if (deps.some((d) => goesOn(d, n)) && !deps.some((d) => a.vetoed.has(d))) ready.push(n);
         else {
           row.status = 'skipped';
           changed = true;
@@ -442,6 +444,7 @@ export class WorkflowRunner {
     if (step.kind !== 'approval') return;
     row.question = undefined;
     if (step.no === 'next') return this.complete(a, n, answer);
+    a.vetoed.add(n);
     a.outputs.set(n, answer);
     row.status = 'done';
     row.output = answer;
@@ -467,6 +470,7 @@ export class WorkflowRunner {
         this.host.withdraw?.(this.hubId(a), command);
       }
       if (a.oks.delete(m)) this.host.closeOk(run.id, m, 'No longer needed.');
+      a.vetoed.delete(m);
       a.loops.delete(m);
       // A snapshot made by a step that runs again is not the one later steps may roll back to or remove.
       this.snaps.delete(run.id + ':' + m);

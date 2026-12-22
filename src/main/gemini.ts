@@ -205,7 +205,9 @@ const EDIT_TOOLS = /^(edit_file|replace_file_content|multi_replace_file_content|
 const READ_TOOLS = /^(read_file|view_file|view_file_outline|view_code_item|read_many_files)$/i;
 const FIND_TOOLS = /^(grep_search|search|find_by_name|list_dir|glob)$/i;
 
-const PATH_KEYS = /^(TargetFile|AbsolutePath|FilePath|File|file_path|filePath|path|Path|SearchPath|DirectoryPath|paths|Paths|files|Files|file_paths|filePaths|AbsolutePaths|TargetFiles)$/;
+const PATH_KEYS = /^(TargetFile|AbsolutePath|FilePath|File|file_path|filePath|path|Path|SearchPath|DirectoryPath|paths|Paths|files|Files|file_paths|filePaths|AbsolutePaths|TargetFiles|dir_path|dirPath|DirPath|directory|Directory|dir|Dir|folder|Folder|include|Include|Includes|root|Root|cwd|Cwd)$/;
+/** Arguments of a search that are not where it looks. */
+const SEARCH_TEXT_KEYS = /^(Query|query|Pattern|pattern|Flags|flags|CaseSensitive|case_sensitive|caseSensitive|MatchPerLine|IsRegex|is_regex|MaxResults|max_results|Type|type|Extensions|extensions|Excludes|excludes|exclude)$/;
 
 /** Every path in a tool's arguments, also in lists and in the objects of a list (one edit per file). */
 function allPaths(o: Record<string, unknown>, depth = 0): string[] {
@@ -247,8 +249,12 @@ export function fromGeminiHook(raw: Record<string, unknown>): HookPayload {
   const call = (raw.toolCall ?? {}) as { name?: unknown; args?: unknown };
   const name = String(call.name ?? '');
   const args = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>;
-  // All of them, so the guard sees each file the tool would use; more is in "paths".
+  // All of them, so the guard sees each file the tool would use; more is in "paths". A search also counts every other
+  // argument that looks like a path, under a name iAgentHub does not know.
   const files = allPaths(args);
+  if (FIND_TOOLS.test(name))
+    for (const [k, v] of Object.entries(args))
+      if (!PATH_KEYS.test(k) && !SEARCH_TEXT_KEYS.test(k) && typeof v === 'string' && /[\\/]|^~|^[A-Za-z]:/.test(v) && !files.includes(v)) files.push(v);
   const file = files[0];
   const more = files.length > 1 ? { paths: files } : {};
   switch (event) {

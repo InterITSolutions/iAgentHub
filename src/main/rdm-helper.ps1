@@ -749,6 +749,12 @@ function Test-HubReadOnly([string]$Text) {
           if ($n -eq 'sc') { return 'sc is Set-Content in Windows PowerShell; use sc.exe' }
           return "$name is not on the list of commands that only read"
         }
+        # A double quote inside an argument is passed on to the program in a way it may split differently than
+        # PowerShell did (one argument here, several there): never counted as reading only.
+        foreach ($x in @($a.CommandElements | Select-Object -Skip 1)) {
+          if ($x -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $x.Value.Contains('"')) { return "${name}: an argument has a double quote in it" }
+          if ($x -is [System.Management.Automation.Language.CommandParameterAst] -and $x.Extent.Text.Contains('"')) { return "${name}: an argument has a double quote in it" }
+        }
         if ($rule.any) { break }
         $words = @()
         $els = @($a.CommandElements)
