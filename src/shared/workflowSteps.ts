@@ -15,8 +15,103 @@ export function groupEnd(steps: WorkflowStep[], i: number) {
 /** {{project}}, {{previous}}, {{step 2}}, and a JSON field of an answer: {{previous.status}}, {{step 2.items.0.name}}. */
 export const templateTokens = /\{\{(project|previous|step\s+(\d+))((?:\.[\w-]+)*)\}\}/gi;
 
-/** Steps whose result later steps can use: an agent's answer, data that was read. */
-export const hasResult = (s?: WorkflowStep) => s?.kind === 'agent' || s?.kind === 'data';
+/** Steps whose result later steps can use: an agent's answer, data that was read, a command's output, a web answer. */
+export const hasResult = (s?: WorkflowStep) => s?.kind === 'agent' || s?.kind === 'data' || s?.kind === 'server' || s?.kind === 'http';
+
+/** The text of a step that later results are filled into. */
+export const templateOf = (s: WorkflowStep) => s.kind === 'server' ? s.command : s.kind === 'http' ? s.body ?? '' : 'message' in s ? s.message : '';
+
+/** Free links: some step chooses what it runs after. Then every step has its own list and none starts "together". */
+export const linked = (steps: WorkflowStep[]) => steps.some((s) => Array.isArray(s.after));
+
+/** The steps (numbers) a step waits for. Without its own list: the step above it, or all of the steps above that start together. */
+export function depsOf(steps: WorkflowStep[], i: number): number[] {
+  const s = steps[i];
+  if (Array.isArray(s?.after)) return s.after;
+  if (i <= 0) return [];
+  if (together(s)) return depsOf(steps, groupStart(steps, i));
+  const first = groupStart(steps, i - 1);
+  return Array.from({ length: i - first }, (_, k) => first + k + 1);
+}
+
+/** Every step (number) a step waits for, also through others. */
+export function ancestorsOf(steps: WorkflowStep[], i: number): Set<number> {
+  const seen = new Set<number>();
+  const todo = [...depsOf(steps, i)];
+  while (todo.length) {
+    const n = todo.pop()!;
+    if (seen.has(n) || !Number.isInteger(n) || n < 1 || n > i) continue;
+    seen.add(n);
+    todo.push(...depsOf(steps, n - 1));
+  }
+  return seen;
+}
+
+/** The steps that run after these, also through others; the steps themselves included. */
+export function downstream(steps: WorkflowStep[], from: number[]): Set<number> {
+  const out = new Set(from);
+  for (let n = Math.min(...from) + 1; n <= steps.length; n++) {
+    if (!out.has(n) && depsOf(steps, n - 1).some((d) => out.has(d))) out.add(n);
+  }
+  return out;
+}
+
+/** The step {{previous}} means: the one above, or with its own list the last step it runs after. 0: none. */
+export function previousOf(steps: WorkflowStep[], i: number): number {
+  const s = steps[i];
+  if (!Array.isArray(s?.after)) return i;
+  return s.after.length ? Math.max(...s.after) : 0;
+}
+
+/** Every step with its own list of what it runs after, as it runs now; "together" is then said by the lists. */
+export function withLinks(steps: WorkflowStep[]): WorkflowStep[] {
+  return steps.map((s, i) => {
+    const after = [...depsOf(steps, i)];
+    if (s.kind !== 'agent') return { ...s, after };
+    const { together: _, ...rest } = s;
+    return { ...rest, after };
+  });
+}
+
+/** How deep a step is in the flow: 0 for those that start with the workflow. */
+export function levelsOf(steps: WorkflowStep[]): number[] {
+  const level: number[] = [];
+  steps.forEach((_, i) => {
+    const deps = depsOf(steps, i).filter((d) => d >= 1 && d <= i);
+    level[i] = deps.length ? Math.max(...deps.map((d) => level[d - 1])) + 1 : 0;
+  });
+  return level;
+}
+
+/** With free links: every step runs after steps above it, and uses only results and chats of steps it waits for. */
+export function linkProblem(steps: WorkflowStep[]): string | undefined {
+  if (!linked(steps)) return;
+  for (const [i, s] of steps.entries()) {
+    const n = i + 1;
+    const after = depsOf(steps, i);
+    if (after.some((d) => !Number.isInteger(d) || d < 1 || d >= n))
+      return 'Step ' + n + ' can only run after steps above it. Move it down, or change what it runs after.';
+    const before = ancestorsOf(steps, i);
+    const need = (k: number, what: string) => before.has(k) ? undefined : 'Step ' + n + ' uses ' + what + ' of step ' + k + ', so it must run after it. Add step ' + k + ' to its Runs after, or to a step it runs after.';
+    let p = s.kind === 'check' ? need(s.source, 'the answer') : s.kind === 'agent' && s.sameAs ? need(s.sameAs, 'the chat') : undefined;
+    if (p) return p;
+    for (const [, key, k] of templateOf(s).matchAll(templateTokens)) {
+      if (key.toLowerCase() === 'project') continue;
+      const from = k ? Number(k) : previousOf(steps, i);
+      if (!from) return 'Step ' + n + ' starts with the workflow, so it has no previous result. Choose what it runs after.';
+      p = need(from, 'the result');
+      if (p) return p;
+    }
+    // Two steps in one chat must not run at the same time.
+    if (s.kind === 'agent') {
+      const root = chatRoot(steps, n);
+      for (let k = 1; k < n; k++) {
+        if (steps[k - 1].kind === 'agent' && chatRoot(steps, k) === root && !before.has(k))
+          return 'Step ' + n + ' and step ' + k + ' use the same chat, so step ' + n + ' must run after step ' + k + '.';
+      }
+    }
+  }
+}
 
 /** Field paths: letters, digits, _ and -, separated by dots. */
 export const FIELD_RE = /^[\w-]+(?:\.[\w-]+)*$/;
@@ -80,7 +175,7 @@ export function dataText(s: { source: string; target: string; tenant?: string })
 }
 export const agentPrompt = (text: string) => /^[-/!]/.test(text) ? 'Task\n' + text : text;
 
-export function previewStep(step: WorkflowStep, number: number, cwd: string) {
+export function previewStep(step: WorkflowStep, number: number, cwd: string, previous?: number) {
   if (step.kind === 'check') {
     const branch = (a: WorkflowAction) => a === 'next' ? 'continue' : a === 'stop' ? 'stop' :
       (a < number ? 'go back to step ' : 'go to step ') + a;
@@ -91,13 +186,15 @@ export function previewStep(step: WorkflowStep, number: number, cwd: string) {
   if (step.kind === 'data') return 'Reads ' + dataText(step) + '. Later steps use it as the result of step ' + number + '.';
   // Repeated paths in a received template must not expand without a bound in the renderer.
   let paths = 0;
-  const msg = step.message.trim().replace(templateTokens, (_, key, n, field) => {
-    if (key.toLowerCase() !== 'project') return '(' + (field ? 'the field ' + field.slice(1) + ' of ' : '') + 'the answer of step ' + (n ? Number(n) : number - 1) + ' goes here)';
+  const msg = templateOf(step).trim().replace(templateTokens, (_, key, n, field) => {
+    if (key.toLowerCase() !== 'project') return '(' + (field ? 'the field ' + field.slice(1) + ' of ' : '') + 'the answer of step ' + (n ? Number(n) : previous ?? number - 1) + ' goes here)';
     paths += cwd.length;
     return paths > 20_000 ? '' : cwd || '(project chosen before running)';
   });
   if (paths > 20_000) return 'The project paths alone exceed 20,000 characters. Shorten this message.';
   if (step.kind === 'save') return (step.to === 'notes' ? 'Adds a project note: ' : (step.append ? 'Adds to ' : 'Writes ') + (step.path.trim() || '…') + ': ') + msg;
+  if (step.kind === 'server') return 'Runs on ' + (step.server.trim() || '…') + ': ' + (msg || '…') + (step.continueOnError ? ' Goes on if it fails.' : '');
+  if (step.kind === 'http') return step.method + ' ' + (step.url.trim() || '…') + (msg ? ' with: ' + msg : '') + (step.continueOnError ? ' Goes on if it answers with an error.' : '');
   if (step.kind !== 'agent') return msg;
   const files = step.files?.length ? '\n\nFiles for this task:\n' + step.files.map((f) => '- ' + f).join('\n') : '';
   return agentPrompt(msg) + files + (step.json ? '\n\n' + JSON_ASK : '');
@@ -139,20 +236,29 @@ export function groupProblem(steps: WorkflowStep[]) {
   }
 }
 
-/** Preserve the target of an explicit reference when moving or removing a card. Zero marks a missing target. */
+/**
+ * Preserve the target of an explicit reference when moving or removing a card. Zero marks a missing target.
+ * A removed step's own links go to the steps that ran after it, so the flow stays connected.
+ */
 export function reorderSteps(steps: WorkflowStep[], index: number, to?: number): WorkflowStep[] {
   const order = steps.map((_, i) => i + 1);
   order.splice(index, 1);
   if (to !== undefined) order.splice(to, 0, index + 1);
   const ref = (n: number) => order.indexOf(n) + 1;
   const action = (a: WorkflowAction) => typeof a === 'number' ? ref(a) : a;
-  const result = order.map((n, i) => {
-    const s = steps[n - 1];
+  const removed = to === undefined ? depsOf(steps, index) : [];
+  const links = (after: number[]) => [...new Set(after.flatMap((d) => d === index + 1 && to === undefined ? removed.map(ref) : [ref(d)]))].filter((d) => d > 0).sort((x, y) => x - y);
+  const retarget = (t: string) => t.replace(/\{\{step\s+(\d+)((?:\.[\w-]+)*)\}\}/gi, (_, k, f) => `{{step ${ref(Number(k))}${f}}}`);
+  const result = order.map((n, i): WorkflowStep => {
+    const old = steps[n - 1];
+    const s = Array.isArray(old.after) ? { ...old, after: links(old.after) } : old;
     if (s.kind === 'check') return { ...s, source: ref(s.source), yes: action(s.yes), no: action(s.no) };
     if (s.kind === 'data') return s;
-    const message = s.message.replace(/\{\{step\s+(\d+)((?:\.[\w-]+)*)\}\}/gi, (_, k, f) => `{{step ${ref(Number(k))}${f}}}`);
+    if (s.kind === 'server') return { ...s, command: retarget(s.command) };
+    if (s.kind === 'http') return s.body === undefined ? s : { ...s, body: retarget(s.body) };
+    const message = retarget(s.message);
     // A card only stays linked to a neighbour from its original group.
-    const linked = i > 0 && !/\{\{previous\}\}/i.test(message) &&
+    const linked = !Array.isArray(s.after) && i > 0 && !/\{\{previous\}\}/i.test(message) &&
       groupStart(steps, n - 1) === groupStart(steps, order[i - 1] - 1);
     return s.kind !== 'agent' ? { ...s, message } : { ...s, message, together: linked || undefined, sameAs: s.sameAs === undefined ? undefined : ref(s.sameAs) };
   });

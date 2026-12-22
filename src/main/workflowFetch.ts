@@ -25,7 +25,18 @@ export function isSelf(address: string): boolean {
  * redirects not followed. iAgentHub's own port on this computer is refused where the connection is made, after the
  * name is resolved, so no other name for this computer reaches it.
  */
-export function workflowFetch(url: string, ownPort: number): Promise<string> {
+export async function workflowFetch(url: string, ownPort: number): Promise<string> {
+  const r = await workflowRequest({ method: 'GET', url, headers: [] }, ownPort);
+  if (r.status >= 400) throw new Error(`${new URL(url).host} answered ${r.status}: ${r.body.slice(0, 300)}`);
+  return r.body;
+}
+
+/**
+ * A web request step: the method, headers and body it was given, no cookies or keys of this app, at most 1 MB back and
+ * 30 seconds, redirects not followed, iAgentHub's own port on this computer refused. Any answer comes back with its status.
+ */
+export function workflowRequest(req: { method: string; url: string; headers: [string, string][]; body?: string }, ownPort: number): Promise<{ status: number; body: string }> {
+  const { url } = req;
   const u = new URL(url);
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return Promise.reject(new Error('Use an http:// or https:// address.'));
   if (u.username || u.password) return Promise.reject(new Error('Do not put a user name or password in the address.'));
@@ -41,10 +52,17 @@ export function workflowFetch(url: string, ownPort: number): Promise<string> {
       cb(null, all[0].address, all[0].family);
     });
   };
-  const get = u.protocol === 'https:' ? https.get : http.get;
-  return new Promise<string>((resolve, reject) => {
+  const request = u.protocol === 'https:' ? https.request : http.request;
+  const headers: Record<string, string> = { accept: 'application/json, text/plain;q=0.9, */*;q=0.5' };
+  for (const [k, v] of req.headers) headers[k.toLowerCase()] = v;
+  const body = req.body === undefined ? undefined : Buffer.from(req.body, 'utf8');
+  if (body) {
+    headers['content-length'] = String(body.length);
+    headers['content-type'] ??= /^\s*[[{]/.test(req.body!) ? 'application/json' : 'text/plain; charset=utf-8';
+  }
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
     const fail = (e: Error) => reject(e.message === refused().message ? e : new Error(`${u.host} could not be read: ${e.message}.`));
-    const req = get(u, { lookup, agent: false, timeout: 30_000, headers: { accept: 'application/json, text/plain;q=0.9, */*;q=0.5' } }, (res) => {
+    const r = request(u, { method: req.method, lookup, agent: false, timeout: 30_000, headers }, (res) => {
       if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400) {
         res.destroy();
         return reject(new Error(`${u.host} sends to another address (${res.statusCode}). Redirects are not followed; use the final address.`));
@@ -59,16 +77,13 @@ export function workflowFetch(url: string, ownPort: number): Promise<string> {
         } else chunks.push(c);
       });
       res.on('error', fail);
-      res.on('end', () => {
-        const body = Buffer.concat(chunks).toString('utf8');
-        if ((res.statusCode ?? 0) >= 400) reject(new Error(`${u.host} answered ${res.statusCode}: ${body.slice(0, 300)}`));
-        else resolve(body);
-      });
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
     });
-    req.on('timeout', () => req.destroy(new Error('no answer in 30 seconds')));
-    req.on('error', fail);
+    r.on('timeout', () => r.destroy(new Error('no answer in 30 seconds')));
+    r.on('error', fail);
     // 30 seconds for all of it, also when an answer comes in a drop at a time.
-    const all = setTimeout(() => req.destroy(new Error('no full answer in 30 seconds')), 30_000);
-    req.on('close', () => clearTimeout(all));
+    const all = setTimeout(() => r.destroy(new Error('no full answer in 30 seconds')), 30_000);
+    r.on('close', () => clearTimeout(all));
+    r.end(body);
   });
 }

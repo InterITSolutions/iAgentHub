@@ -1174,7 +1174,16 @@ export interface ProjectNotesGroup {
 export type WorkflowAction = 'next' | 'stop' | number;
 /** How a Check compares: the answer (or one of its JSON fields) contains, equals, or is more or less than a number. */
 export type WorkflowCompare = 'contains' | 'equals' | 'more' | 'less';
-export type WorkflowStep =
+export type WorkflowHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+/** What every step has: the steps it waits for. */
+export interface WorkflowStepLinks {
+  /**
+   * Runs after these earlier steps (numbers), like the lines between nodes: it starts when they are finished and at least
+   * one of them went on. Empty: starts with the workflow. Missing: the step (or the steps started together) above it.
+   */
+  after?: number[];
+}
+export type WorkflowStep = WorkflowStepLinks & (
   | {
       kind: 'agent'; agent: AgentChoice; model: string; sameAs?: number; peerId?: string; together?: boolean; message: string; ask: boolean;
       /** Files the agent is given with the task (their paths, it reads them itself). */
@@ -1197,7 +1206,23 @@ export type WorkflowStep =
   | {
       /** Keeps a result: a file in the project, or a project note. */
       kind: 'save'; to: 'file' | 'notes'; path: string; message: string; append?: boolean;
-    };
+    }
+  | {
+      /** A command on a server of Settings → Server access: SSH, or PowerShell on Windows. Approvals as for an agent. */
+      kind: 'server'; server: string; command: string; timeout?: number;
+      /** Go on when the command fails (exit not 0); the result keeps the output and [exit N]. */
+      continueOnError?: boolean;
+    }
+  | {
+      /** Calls a web address: a webhook, an API. The address is fixed; the body can use results. */
+      kind: 'http'; method: WorkflowHttpMethod; url: string;
+      /** "Name: value" lines. Saved with the workflow, so they go to paired computers too. */
+      headers?: string;
+      body?: string;
+      /** Go on when the answer is an error (400 and up). */
+      continueOnError?: boolean;
+    }
+);
 
 export interface Workflow {
   id: string;

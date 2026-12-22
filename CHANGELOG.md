@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.84 (22 Dec 2026)
+
+- Workflows connect steps like nodes: each step has Runs after, so steps run side by side and join again, several steps can start with the workflow, and the editor draws the flow with lines between the steps. + under a step adds one after it, Alongside adds one that runs at the same time, and removing a step keeps the flow connected
+- If / else after a Check: of two steps after it, the one chosen under Otherwise runs only when the check is not true, the other only when it is; a step after both runs either way. A jump back runs that step and everything after it again, other branches go on
+- New workflow step Run on server: a command over SSH, or PowerShell on Windows, on a server from Settings → Server access, with its approvals; a command that uses results of other steps always asks first, and the approvals end with the run
+- New workflow step HTTP request: GET, POST, PUT, PATCH or DELETE to a webhook or an API, with headers and a body that can use results (escaped in JSON); the answer and its JSON fields go to the next steps, and the run log shows only the names of the headers
+- New example workflow: Server updates with a decision
+- Agent roles: ready-made roles for Windows Server, Active Directory, Proxmox, network, firewall, Exchange, Microsoft 365, Linux, VMware / Hyper-V, backup, database and Docker admins, a monitoring analyst and helpdesk, next to Code reviewer, Security analyst and Docs writer. They are added once on each computer, which also brings back the roles that sync removed before 1.6.78, and Predefined roles adds one you removed again
+- README: connected workflow steps, Run on server, HTTP request and the ready-made roles
+
 ## 1.6.83 (22 Dec 2026)
 
 - Settings → Devices → Projects not found on this computer keeps every project listed while a sync runs. Choosing a folder for one project started a sync that emptied the list until it was done (or for good, if it failed), so the other projects seemed gone; now only the project you chose leaves the list

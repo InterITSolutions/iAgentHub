@@ -16,3 +16,5 @@
 @media (prefers-reduced-motion: reduce) { .xc-mark.checking circle:last-of-type { animation: none; } }
 .xc-bar.role-bar { box-shadow: inset 3px 0 0 var(--accent, #7aa2f7); }
 .badge.role-ro { color: var(--waiting, #e0af68); }
+.role-library-title { display: flex; align-items: center; gap: 8px; margin-top: 18px; }
+.role-library-title .btn { margin-left: auto; }

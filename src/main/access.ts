@@ -1049,6 +1049,20 @@ export class AccessManager extends EventEmitter {
 
   // ---------- requests from Claude ----------
 
+  /**
+   * A server for a workflow step: the first agent whose list has it by its exact name (its approvals apply) and how it
+   * is reached: PowerShell on Windows, SSH otherwise.
+   */
+  async serverFor(ref: string): Promise<{ agent: AgentKind; kind: 'ssh' | 'ps' } | { error: string }> {
+    if (!this.entries) await this.load();
+    const r = ref.trim().toLowerCase();
+    for (const agent of AGENT_KINDS) {
+      const e = this.listFor(agent).find((x) => x.name.toLowerCase() === r);
+      if (e) return e.type === 'WebBrowser' ? { error: `${e.name} is a web entry. Use the name of its SSH entry.` } : { agent, kind: isWinEntry(e) ? 'ps' : 'ssh' };
+    }
+    return { error: `No server called "${ref}" is ticked in Settings → Server access. Tick it there, and use its exact name.` };
+  }
+
   /** The servers this agent may ask for. */
   private listFor(agent: AgentKind): AccessEntry[] {
     const allowed = new Set((this.saved.allowed ?? []).filter((id) => this.agentsFor(id).includes(agent)));
@@ -1161,7 +1175,7 @@ export class AccessManager extends EventEmitter {
     instance: string,
     kind: Kind,
     ref: string,
-    opts: { command?: string; method?: string; path?: string; body?: string; timeout?: number; full?: boolean },
+    opts: { command?: string; method?: string; path?: string; body?: string; timeout?: number; full?: boolean; ask?: boolean },
     agent: AgentKind = 'claude',
   ): Promise<AccessReply> {
     if (!this.entries) await this.load();
@@ -1190,7 +1204,8 @@ export class AccessManager extends EventEmitter {
     // - Read and write: everything.
     // - A time the user approved ahead (night updates): changes in it run, for that task's instances only.
     // Anything else waits for the user.
-    const mode = found.unlisted ? 'ask' : this.modeOf(e.id);
+    // ask: a workflow command with results of other steps in it; only what the read-only account may do runs unasked.
+    const mode = found.unlisted || opts.ask ? 'ask' : this.modeOf(e.id);
     const hasRo = !found.unlisted && !!this.saved.ro?.[e.id];
     const fullAsked = hasRo && !!opts.full;
     const check = mode === 'read' || hasRo;
@@ -1212,9 +1227,9 @@ export class AccessManager extends EventEmitter {
     const as = ro;
     // On Ask, reading runs unasked only as the read-only account, never with the full one.
     const readUnasked = notRead === null && (mode === 'read' || mode === 'write' || !!as);
-    const tg = !found.unlisted && !readUnasked && mode !== 'write' ? this.timeGrantFor(hubId, e.id, agent) : undefined;
+    const tg = !found.unlisted && !opts.ask && !readUnasked && mode !== 'write' ? this.timeGrantFor(hubId, e.id, agent) : undefined;
     // In a maintenance time: on the Proxmox host, only the snapshots of the VMs it maintains (and starting them).
-    const sg = !tg && !found.unlisted && !readUnasked && mode !== 'write' && kind === 'api' ? this.snapshotGrantFor(hubId, e.id, agent, opts.method, opts.path, opts.body) : undefined;
+    const sg = !tg && !found.unlisted && !opts.ask && !readUnasked && mode !== 'write' && kind === 'api' ? this.snapshotGrantFor(hubId, e.id, agent, opts.method, opts.path, opts.body) : undefined;
     const unasked = readUnasked
       ? `ran without asking (read-only${as ? ', as ' + ('roUser' in as ? as.roUser : 'the read-only token') : ''})`
       : mode === 'write'

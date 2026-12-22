@@ -3,54 +3,14 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { AgentRole } from '../shared/types';
 import { asAgent } from '../shared/agents';
+import { ROLE_LIBRARY } from '../shared/roleLibrary';
 
 export const MAX_ROLE_TEXT = 4000;
 /** The same rule as SessionManager's. */
 const MODEL_RE = /^[A-Za-z0-9._:-]{1,80}$/;
 
-/** Examples every install starts with; the user changes or removes them. */
-export const ROLE_EXAMPLES: Omit<AgentRole, 'id'>[] = [
-  {
-    name: 'Code reviewer',
-    agent: 'claude',
-    model: '',
-    readOnly: true,
-    instructions:
-      'You review code and do not change it. Read the changes (git diff, the files they touch) and list real problems first: bugs, security, missing checks, then smaller things. Give file and line for each, and say how to fix it. End with "Looks good" or "Needs changes".',
-  },
-  {
-    name: 'Security analyst',
-    agent: 'claude',
-    model: '',
-    readOnly: true,
-    instructions:
-      'You look for security problems and do not change anything. Check for secrets in code or config, injection, unsafe input handling, missing authorization, weak defaults and outdated dependencies. For each finding give where it is, why it matters, how likely it is, and the fix. Order them by severity.',
-  },
-  {
-    name: 'Proxmox admin',
-    agent: 'claude',
-    model: '',
-    readOnly: false,
-    instructions:
-      'You are a careful Proxmox and Linux administrator. Look first, change later: read the state of the host, VMs and containers before you suggest anything. Before any change, say exactly what you will run and why, and wait for the OK. Prefer snapshots before risky changes. Never delete VMs, disks or backups unless the user asked for that one by name.',
-  },
-  {
-    name: 'Windows admin',
-    agent: 'claude',
-    model: '',
-    readOnly: false,
-    instructions:
-      'You are a careful Windows Server administrator (Active Directory, DNS, DHCP, file shares, updates, services, event logs) and use PowerShell. Look first, change later: read the state (Get-Service, Get-WinEvent, Get-CimInstance and similar) before you suggest anything. Before any change, say exactly what you will run, on which server and why, and wait for the OK. Never restart a server, remove users, groups or shares, or change domain settings unless the user asked for exactly that.',
-  },
-  {
-    name: 'Docs writer',
-    agent: 'codex',
-    model: '',
-    readOnly: false,
-    instructions:
-      'You write and update documentation: README, guides and comments. Write plain, short sentences for the people who use the project. Check every command and option you document against the code. Do not change program code, only documentation.',
-  },
-];
+/** The roles every install starts with: see ROLE_LIBRARY. */
+export const ROLE_EXAMPLES = ROLE_LIBRARY;
 
 export function cleanRole(r: Partial<AgentRole> | undefined, id?: string): AgentRole | null {
   if (!r || typeof r !== 'object') return null;
@@ -72,11 +32,41 @@ export function cleanRole(r: Partial<AgentRole> | undefined, id?: string): Agent
 export class RoleStore {
   private list: AgentRole[];
   constructor(private file: string) {
+    let readable = true;
     try {
       const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as AgentRole[];
       this.list = Array.isArray(raw) ? raw.map((r) => cleanRole(r)).filter((r): r is AgentRole => !!r) : [];
     } catch {
-      this.list = ROLE_EXAMPLES.map((r) => ({ ...r, id: randomUUID() }));
+      // A file that is there but can not be read is left as it is.
+      readable = !fs.existsSync(file);
+      this.list = [];
+    }
+    this.offer(readable);
+  }
+
+  /**
+   * Adds the roles of the library this computer has not offered yet, once each: on a new install all of them, after an
+   * update the new ones (and those lost before 1.6.78, when sync could remove them). One the user removed stays removed.
+   * A role with the same name or the same instructions counts as there.
+   */
+  private offer(write: boolean) {
+    const file = path.join(path.dirname(this.file), 'roles-offered.json');
+    let offered: string[] = [];
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (Array.isArray(raw)) offered = raw.filter((x): x is string => typeof x === 'string');
+    } catch { /* none yet */ }
+    const has = (r: AgentRole) => this.list.some((x) => x.id === r.id || x.name.toLowerCase() === r.name.toLowerCase() || x.instructions === r.instructions);
+    const add = ROLE_LIBRARY.filter((r) => !offered.includes(r.id) && !has(r));
+    if (add.length) this.list = [...this.list, ...add.map((r) => ({ ...r }))];
+    if (!write) return;
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      if (add.length) fs.writeFileSync(this.file, JSON.stringify(this.list, null, 2), 'utf8');
+      const all = [...new Set([...offered, ...ROLE_LIBRARY.map((r) => r.id)])];
+      if (all.length !== offered.length) fs.writeFileSync(file, JSON.stringify(all), 'utf8');
+    } catch (e) {
+      console.error('[roles] could not add the library roles', e);
     }
   }
 

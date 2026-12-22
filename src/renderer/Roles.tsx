@@ -4,6 +4,7 @@ import { AgentBadge, AgentPicker, useCodexState } from './Agents';
 import { errorText, hub } from './api';
 import { ConfirmButton } from './ui';
 import { llmModel, ownLlmOf, useLlms } from './OwnLlm';
+import { ROLE_LIBRARY } from '../shared/roleLibrary';
 
 let cache: AgentRole[] | null = null;
 
@@ -37,11 +38,15 @@ export function RolesPanel() {
   };
 
   if (!list) return <p className="set-desc">Loading…</p>;
+  // Predefined roles that are not in the list (removed, or lost before 1.6.78): one click adds them again.
+  const missing = ROLE_LIBRARY.filter((r) => !list.some((x) => x.id === r.id || x.name.toLowerCase() === r.name.toLowerCase() || x.instructions === r.instructions));
   return (
     <div className="setup">
       <p className="set-intro">
         A role is how an agent should work: for example a Proxmox admin who looks first and asks before every change, or a security analyst who only reads.
-        Choose it in <b>New instance</b>; the agent gets its instructions at every start, also when the chat is continued later.
+        Choose it in <b>New instance</b>; the agent gets its instructions at every start, also when the chat is continued later. Ready-made roles for
+        Windows Server, Active Directory, Proxmox, network, firewall, Exchange, Microsoft 365, Linux, VMware and Hyper-V, backups, databases, Docker,
+        monitoring and helpdesk are in the list; change them to fit, or add one again under Predefined roles.
       </p>
       <div className="prompt-list">
         {list.map((r) =>
@@ -77,6 +82,36 @@ export function RolesPanel() {
         </button>
       )}
       {error && <div className="git-error">{error}</div>}
+      {!edit && missing.length > 0 && (
+        <>
+          <div className="set-title role-library-title">
+            Predefined roles <span className="muted">· ready to use, not in your list</span>
+            {missing.length > 1 && (
+              <button className="btn small ghost" onClick={() => void save([...list, ...missing.map((r) => ({ ...r }))])}>
+                Add all {missing.length}
+              </button>
+            )}
+          </div>
+          <div className="prompt-list">
+            {missing.map((r) => (
+              <div key={r.id} className="prompt-item role-item">
+                <div className="prompt-text">
+                  <div className="set-title">
+                    {r.name} <AgentBadge agent={r.agent} />
+                    {r.readOnly && <span className="badge role-ro">Only reads</span>}
+                  </div>
+                  <div className="set-desc truncate-2">{r.instructions}</div>
+                </div>
+                <div className="prompt-actions">
+                  <button className="btn small" onClick={() => void save([...list, { ...r }])}>
+                    Add
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }

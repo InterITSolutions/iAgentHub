@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DeviceManager } from './devices/devices';
-import { agentPrompt, compareText, dataText, fieldOf, groupEnd, JSON_ASK } from '../shared/workflowSteps';
-import type { RemoteChatStart, HubSession, RoutePreview, SavedWorkflow, WorkflowRun } from '../shared/types';
+import { agentPrompt, compareText, dataText, depsOf, downstream, fieldOf, groupEnd, JSON_ASK, linked, previousOf, templateTokens } from '../shared/workflowSteps';
+import type { RemoteChatStart, HubSession, RoutePreview, SavedWorkflow, WorkflowAction, WorkflowRun } from '../shared/types';
 import { agentChoiceLabel, AGENT_LABEL } from '../shared/agents';
 import type { SessionManager } from './sessions';
 import { isNetworkPath } from './media';
-import { expand, toolPath, type WorkflowStore } from './workflowStore';
+import { expand, headerLines, toolPath, type WorkflowStore } from './workflowStore';
+import type { AccessReply } from './access';
 
 type Host = {
   devices(): Pick<DeviceManager, 'getState' | 'startChat' | 'chatAction' | 'remoteChats'>;
@@ -22,6 +23,12 @@ type Host = {
   fetchUrl(url: string): Promise<string>;
   /** Adds a project note for a Save step. */
   note(cwd: string, text: string, label: string): void;
+  /** One command on a server of Settings → Server access, with its approvals. 202: still waiting for the user. */
+  server(hubId: string, label: string, server: string, command: string, timeout: number, ask: boolean): Promise<AccessReply>;
+  /** A web request step. */
+  http(req: { method: string; url: string; headers: [string, string][]; body?: string }): Promise<{ status: number; body: string }>;
+  /** A run ended: its server approvals end too. */
+  ended?(hubId: string): void;
   approval(id: string): string | undefined;
   quitting(): boolean;
 };
@@ -34,8 +41,15 @@ type Active = {
   outputs: Map<number, string>;
   jumps: Map<number, number>;
   watches: Map<number, Watch>;
-  end: number;
+  /** Finished steps whose next steps may run: not a Check that jumped elsewhere. */
+  passed: Set<number>;
+  /** For a Check that went on: what its other branch would have done. With free links, a step after it that is that branch's target is skipped. */
+  other: Map<number, WorkflowAction>;
 };
+type Status = WorkflowRun['steps'][number]['status'];
+/** Steps still at work or waiting for something. */
+const busyStatus = (s: Status) => s === 'running' || s === 'approval' || s === 'waiting' || s === 'paused';
+const settled = (s: Status) => s === 'done' || s === 'skipped';
 
 const WAIT_MS = 5 * 60_000;
 const LIMIT = 50;
@@ -83,7 +97,9 @@ export class WorkflowRunner {
         label: s.kind === 'agent' ? agentChoiceLabel(s.agent) + (s.sameAs ? ` · chat from step ${s.sameAs}` : '')
           : s.kind === 'check' ? `Check step ${s.source}${s.field ? ' · ' + s.field : ''}`
           : s.kind === 'data' ? 'Get data · ' + dataText(s)
-          : s.kind === 'save' ? (s.to === 'notes' ? 'Save to project notes' : 'Save to ' + s.path) : 'Notify',
+          : s.kind === 'save' ? (s.to === 'notes' ? 'Save to project notes' : 'Save to ' + s.path)
+          : s.kind === 'server' ? 'Run on ' + s.server
+          : s.kind === 'http' ? s.method + ' ' + s.url.replace(/^https?:\/\//i, '').slice(0, 60) : 'Notify',
         ...(s.kind === 'agent' ? {
           together: s.together, peerId: s.peerId,
           peerName: s.peerId ? this.host.devices().getState().peers.find((p) => p.id === s.peerId)?.name || 'Unavailable computer' : undefined,
@@ -91,11 +107,22 @@ export class WorkflowRunner {
         status: 'pending', visits: 0,
       })),
     };
-    const a: Active = { workflow: w, run, outputs: new Map(), jumps: new Map(), watches: new Map(), end: 1 };
+    const a: Active = { workflow: w, run, outputs: new Map(), jumps: new Map(), watches: new Map(), passed: new Set(), other: new Map() };
     this.store.record(run, manual ? w : undefined);
     this.active.set(id, a);
-    this.advance(a);
+    // The steps that start with the workflow: the first one, and with free links every step that runs after nothing.
+    this.launch(a, w.steps.flatMap((_, i) => depsOf(w.steps, i).length ? [] : [i + 1]));
     return run.id;
+  }
+
+  /** Who asks for servers in a run: approvals belong to the run and end with it. */
+  private hubId(a: Active) {
+    return 'workflow:' + a.run.id;
+  }
+
+  /** Runs that may still ask for a server. */
+  hubIds(): string[] {
+    return [...this.active.values()].map((a) => this.hubId(a));
   }
 
   private owns(a: Active) {
@@ -107,6 +134,8 @@ export class WorkflowRunner {
   }
 
   private record(a: Active) {
+    const at = a.run.steps.findIndex((s) => busyStatus(s.status));
+    if (at >= 0) a.run.current = at + 1;
     try {
       this.store.record(a.run);
     } catch (e) {
@@ -117,6 +146,7 @@ export class WorkflowRunner {
 
   private finish(a: Active, why?: string) {
     this.active.delete(a.workflow.id);
+    this.host.ended?.(this.hubId(a));
     // A run that stops early stops the chats of its other steps too (a parallel group), not only the one that stopped it.
     if (why) this.halt(a);
     a.run.status = why ? 'stopped' : 'done';
@@ -152,13 +182,15 @@ export class WorkflowRunner {
   }
 
   private halt(a: Active) {
-    for (const { id, peerId } of a.watches.values()) {
-      if (peerId) {
-        if (this.remote(peerId, id)?.status === 'working')
-          void this.host.devices().chatAction(peerId, id, 'stop').catch((e) => this.host.notice(a.run.name, reason(e), false));
-      } else if (this.host.sessions.list().some((s) => s.id === id && s.status === 'working')) {
-        this.host.sessions.interrupt(id);
-      }
+    for (const watch of a.watches.values()) this.stopChat(a, watch);
+  }
+
+  private stopChat(a: Active, { id, peerId }: Watch) {
+    if (peerId) {
+      if (this.remote(peerId, id)?.status === 'working')
+        void this.host.devices().chatAction(peerId, id, 'stop').catch((e) => this.host.notice(a.run.name, reason(e), false));
+    } else if (this.host.sessions.list().some((s) => s.id === id && s.status === 'working')) {
+      this.host.sessions.interrupt(id);
     }
   }
 
@@ -167,7 +199,7 @@ export class WorkflowRunner {
     const { run } = a;
     if (run.status !== 'paused') return;
     const retry: number[] = [];
-    for (let n = run.current; n <= a.end; n++) {
+    for (let n = 1; n <= run.steps.length; n++) {
       const row = run.steps[n - 1];
       if (row.status !== 'paused') continue;
       const watch = a.watches.get(n);
@@ -191,37 +223,84 @@ export class WorkflowRunner {
       }
     }
     if (retry.length) this.launch(a, retry);
-    else this.join(a);
+    else this.settle(a);
   }
 
-  private complete(a: Active, n: number, answer: string, next = a.end + 1) {
-    a.outputs.set(n, answer);
+  /** A step has its result. `pass`: the steps after it may run (a Check that jumps passes nothing on). */
+  private complete(a: Active, n: number, answer: string, pass = true) {
     const row = a.run.steps[n - 1];
+    // A result of a step that a jump has set back, or that was stopped, comes too late.
+    if (row.status === 'pending' || row.status === 'skipped' || row.status === 'stopped') return;
+    a.outputs.set(n, answer);
     row.status = 'done';
     row.output = clip(answer);
     row.endedAt = Date.now();
     a.watches.delete(n);
-    this.join(a, next);
+    if (pass) a.passed.add(n);
+    else a.passed.delete(n);
+    this.settle(a);
   }
 
-  private join(a: Active, next = a.end + 1) {
-    const { run } = a;
-    if (!this.live(a) || run.steps.slice(run.current - 1, a.end).some((s) => s.status !== 'done')) {
+  /**
+   * Starts every waiting step whose steps before it are finished and at least one of them went on; skips those whose
+   * steps before it all ended without going on (a branch that was not taken). The run is done when nothing is left.
+   */
+  private settle(a: Active) {
+    const { run, workflow } = a;
+    if (!this.live(a)) {
       this.record(a);
       return;
     }
-    if (next > run.steps.length) return this.finish(a);
-    for (let i = a.end; i < next - 1; i++) {
-      if (!run.steps[i].visits) run.steps[i].status = 'skipped';
+    const ready: number[] = [];
+    const free = linked(workflow.steps);
+    // A step goes on from d unless it is the target of the branch a Check did not take (if / else with free links).
+    const goesOn = (d: number, n: number) => a.passed.has(d) && !(free && a.other.get(d) === n);
+    for (let changed = true; changed;) {
+      changed = false;
+      for (let n = 1; n <= run.steps.length; n++) {
+        const row = run.steps[n - 1];
+        const deps = depsOf(workflow.steps, n - 1);
+        if (row.status !== 'pending' || ready.includes(n) || !deps.length) continue;
+        if (!deps.every((d) => settled(run.steps[d - 1].status))) continue;
+        if (deps.some((d) => goesOn(d, n))) ready.push(n);
+        else {
+          row.status = 'skipped';
+          changed = true;
+        }
+      }
     }
-    run.current = next;
-    this.advance(a);
+    if (ready.length) return this.launch(a, ready);
+    if (run.steps.some((s) => busyStatus(s.status))) return this.record(a);
+    this.finish(a);
   }
 
-  private advance(a: Active) {
-    const n = a.run.current;
-    a.end = groupEnd(a.workflow.steps, n - 1) + 1;
-    this.launch(a, Array.from({ length: a.end - n + 1 }, (_, i) => n + i));
+  /** A Check jumps to step `to`: it and everything after it runs again, the rest of the run goes on as it is. */
+  private jump(a: Active, to: number) {
+    const { run, workflow } = a;
+    // Without free links a jump starts the whole group that starts together there.
+    const targets = linked(workflow.steps) ? [to] : Array.from({ length: groupEnd(workflow.steps, to - 1) + 2 - to }, (_, i) => to + i);
+    for (const m of downstream(workflow.steps, targets)) {
+      if (targets.includes(m)) continue;
+      const row = run.steps[m - 1];
+      const watch = a.watches.get(m);
+      if (watch) {
+        a.watches.delete(m);
+        this.stopChat(a, watch);
+      }
+      row.status = 'pending';
+      row.detail = undefined;
+      a.passed.delete(m);
+    }
+    for (const m of targets) {
+      const watch = a.watches.get(m);
+      if (watch) {
+        a.watches.delete(m);
+        this.stopChat(a, watch);
+      }
+    }
+    this.launch(a, targets);
+    // A branch after the Check that is not run again is skipped now.
+    if (this.live(a)) this.settle(a);
   }
 
   private launch(a: Active, numbers: number[]) {
@@ -250,6 +329,8 @@ export class WorkflowRunner {
       }
       row.status = step.kind === 'agent' && step.ask ? 'approval' : 'running';
       a.outputs.delete(n);
+      a.passed.delete(n);
+      a.other.delete(n);
     }
     this.record(a);
     for (const n of numbers) {
@@ -257,7 +338,7 @@ export class WorkflowRunner {
       const row = run.steps[n - 1];
       const visit = row.visits;
       void this.execute(a, n).catch((e) => {
-        if (row.visits === visit && row.status !== 'done') this.pause(a, n, reason(e));
+        if (row.visits === visit && (row.status === 'running' || row.status === 'waiting' || row.status === 'approval')) this.pause(a, n, reason(e));
       });
     }
   }
@@ -266,6 +347,10 @@ export class WorkflowRunner {
     const { run, workflow: w } = a;
     const step = w.steps[n - 1];
     const row = run.steps[n - 1];
+    const visit = row.visits;
+    /** Still this visit of the step, in a run that was not stopped (a paused run keeps the result for Resume). */
+    const fresh = () => row.visits === visit && (row.status === 'running' || row.status === 'waiting' || row.status === 'approval') && this.owns(a);
+    const previous = previousOf(w.steps, n - 1);
 
     if (step.kind === 'check') {
       const answer = a.outputs.get(step.source);
@@ -290,8 +375,15 @@ export class WorkflowRunner {
         }
         a.jumps.set(n, jumps);
         row.detail += ` · Jump to ${action} (${jumps}/${step.maxJumps})`;
+        a.outputs.set(n, answer);
+        row.status = 'done';
+        row.output = clip(answer);
+        row.endedAt = Date.now();
+        a.passed.delete(n);
+        return this.jump(a, action);
       }
-      return this.complete(a, n, answer, action === 'next' ? n + 1 : action);
+      a.other.set(n, match ? step.no : step.yes);
+      return this.complete(a, n, answer);
     }
 
     if (step.kind === 'data') {
@@ -299,11 +391,56 @@ export class WorkflowRunner {
       this.record(a);
       const visit = row.visits;
       const data = await this.read(step, run.cwd, `${w.name.slice(0, 60)} · Step ${n}`);
-      if (row.visits !== visit || !this.live(a)) return;
+      if (!fresh()) return;
       row.detail = `${data.length.toLocaleString('en-US')} characters read`;
       return this.complete(a, n, data.length > DATA_MAX ? data.slice(0, DATA_MAX) : data);
     }
-    const message = expand(step.message, run.cwd, a.outputs, n);
+    if (step.kind === 'server') {
+      const command = expand(step.command, run.cwd, a.outputs, n, previous);
+      row.input = clip(step.server + '\n' + command);
+      this.record(a);
+      // A command with results of other steps in it always asks: an answer or a web page must not run unseen.
+      const ask = new RegExp(templateTokens.source, 'i').test(step.command.replace(/\{\{project\}\}/gi, ''));
+      for (;;) {
+        const r = await this.host.server(this.hubId(a), `${w.name.slice(0, 60)} · Step ${n}`, step.server, command, step.timeout ?? 120, ask);
+        if (!fresh()) return;
+        if (r.status === 202) {
+          if (row.status !== 'waiting') {
+            row.status = 'waiting';
+            row.detail = `Approve ${step.server} in iAgentHub (Server access).`;
+            this.record(a);
+          }
+          continue;
+        }
+        if (r.status !== 200) throw new Error(r.text.trim().slice(0, 600) || `${step.server} did not answer.`);
+        row.status = 'running';
+        const exit = Number(/\[exit (-?\d+)\]\s*$/.exec(r.text)?.[1] ?? 0);
+        row.detail = `exit ${exit}`;
+        if (exit !== 0 && !step.continueOnError) {
+          row.output = clip(r.text);
+          throw new Error(`The command on ${step.server} ended with exit ${exit}. Its output is in the run log.`);
+        }
+        return this.complete(a, n, r.text.length > DATA_MAX ? r.text.slice(-DATA_MAX) : r.text);
+      }
+    }
+    if (step.kind === 'http') {
+      // In a JSON body a result goes in as text between the quotes around it: {"text": "{{previous}}"}.
+      const json = /^\s*[[{]/.test(step.body ?? '');
+      const body = step.body === undefined ? undefined : expand(step.body, run.cwd, a.outputs, n, previous, json ? (v) => JSON.stringify(v).slice(1, -1) : undefined);
+      // The headers may hold a key: the run log shows only their names.
+      const headers = headerLines(step.headers ?? '');
+      row.input = clip(`${step.method} ${step.url}${headers.length ? '\nHeaders: ' + headers.map(([k]) => k).join(', ') : ''}${body ? '\n\n' + body : ''}`);
+      this.record(a);
+      const r = await this.host.http({ method: step.method, url: step.url, headers, body });
+      if (!fresh()) return;
+      row.detail = `HTTP ${r.status}`;
+      if (r.status >= 400 && !step.continueOnError) {
+        row.output = clip(r.body);
+        throw new Error(`${new URL(step.url).host} answered ${r.status}: ${r.body.slice(0, 300)}`);
+      }
+      return this.complete(a, n, r.body.length > DATA_MAX ? r.body.slice(0, DATA_MAX) : r.body);
+    }
+    const message = expand(step.message, run.cwd, a.outputs, n, previous);
     row.input = clip(message);
     if (step.kind === 'notify') {
       row.detail = message;
@@ -342,7 +479,6 @@ export class WorkflowRunner {
     let route: RoutePreview | undefined;
     if (agent === 'auto') {
       const earlier = step.sameAs ? run.steps[step.sameAs - 1] : undefined;
-      const visit = row.visits;
       route = earlier
         ? { agent: earlier.routedAgent ?? null, reason: earlier.autoReason ?? 'The earlier chat has no Auto choice yet.' }
         : await this.host.route(message, run.cwd);
@@ -358,6 +494,7 @@ export class WorkflowRunner {
     }
     if (step.ask) {
       const yes = await this.host.ask(w, n, run.cwd, prompt, () => this.live(a), route);
+      if (row.visits !== visit || row.status === 'pending') return;
       if (!this.live(a)) return this.pause(a, n, 'Confirm this step again when resuming.');
       if (!yes) return this.finish(a, `Step ${n} was declined.`);
       row.status = 'running';
@@ -382,6 +519,7 @@ export class WorkflowRunner {
     this.record(a);
     // Give the terminal time to return to the prompt, as the normal queue does.
     await new Promise((resolve) => setTimeout(resolve, 1800));
+    if (row.visits !== visit || row.status === 'pending') return;
     if (!this.live(a)) return this.pause(a, n, 'Resume to send this step.');
     const s = sessions.list().find((x) => x.id === id);
     if (!s?.alive || s.status !== 'idle' || s.limit || Date.now() - s.statusSince < 1800 ||

@@ -217,3 +217,35 @@ button.wf-node:not([aria-pressed]) { cursor: default; }
 .wf-log > summary { cursor: pointer; color: var(--text-2); }
 .wf-log-label { margin: 8px 0 4px; color: var(--text-3); font-size: 11px; }
 .wf-log pre { margin: 0; max-height: 220px; overflow: auto; padding: 8px 10px; border-radius: 6px; background: rgba(0, 0, 0, 0.25); color: var(--text-2); white-space: pre-wrap; word-break: break-word; font-size: 11.5px; line-height: 1.45; }
+
+/* Free links: steps in rows by how deep they are in the flow, lines drawn between them. */
+.wf-canvas { position: relative; overflow-x: auto; align-items: safe center; }
+.wf-lines { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; z-index: 0; }
+.wf-lines path { fill: none; stroke: var(--text-3); stroke-opacity: 0.55; stroke-width: 1.6; }
+.wf-lines marker path { fill: var(--text-3); fill-opacity: 0.8; stroke: none; }
+.wf-lines path.off { stroke-dasharray: 2 5; stroke-opacity: 0.35; }
+.wf-lines path.jump { stroke: var(--waiting); stroke-opacity: 0.6; stroke-dasharray: 5 4; }
+.wf-level { position: relative; z-index: 1; display: flex; gap: 18px; justify-content: safe center; width: max-content; min-width: 100%; margin-top: 52px; }
+.wf-level .wf-node { width: 250px; }
+.wf-slot { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; }
+.wf-slot:focus-within, .wf-slot:hover { z-index: 5; }
+.wf-slot > .wf-link-add { top: 100%; }
+.wf-plus-menu { z-index: 10; }
+.wf-canvas > .wf-terminal.end { position: relative; z-index: 1; margin-top: 52px; }
+.wf-branch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.wf-branch .wf-link-add { position: relative; left: auto; top: auto; transform: none; }
+.wf-branch .wf-plus { opacity: 1; }
+.wf-branch .wf-plus-menu { left: auto; right: 30px; top: auto; bottom: 0; transform: none; }
+.wf-after { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.wf-after-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.wf-after-list .chip.on { border-color: var(--focus); color: var(--text); background: rgba(143, 162, 255, 0.1); }
+.wf-code { font-family: var(--mono, ui-monospace, 'Cascadia Mono', Consolas, monospace); font-size: 12px; }
+.wf-chip.k-server { color: #8fe3c8; border-color: rgba(143, 227, 200, 0.3); }
+.wf-chip.k-http { color: #f2b98a; border-color: rgba(242, 185, 138, 0.3); }
+.k-server > .wf-node-head .wf-node-icon, .wf-node-icon.k-server { color: #8fe3c8; background: rgba(143, 227, 200, 0.12); font-family: var(--mono, ui-monospace, monospace); }
+.k-http > .wf-node-head .wf-node-icon, .wf-node-icon.k-http { color: #f2b98a; background: rgba(242, 185, 138, 0.12); }
+.wf-lines path.yes { stroke: var(--idle); stroke-opacity: 0.7; }
+.wf-lines path.no { stroke: var(--waiting); stroke-opacity: 0.75; }
+.wf-slot .wf-plus-menu { top: 0; transform: none; }
+.wf-slot:has(.wf-plus[aria-expanded='true']), .wf-level:has(.wf-plus[aria-expanded='true']) { z-index: 20; }
+.wf-after-first { font-size: 12px; }

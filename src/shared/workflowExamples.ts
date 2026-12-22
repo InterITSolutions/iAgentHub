@@ -42,4 +42,17 @@ export const WORKFLOW_EXAMPLES: { name: string; desc: string; steps: WorkflowSte
       { kind: 'notify', message: 'Tests in {{project}}:\n{{previous}}' },
     ],
   },
+  {
+    name: 'Server updates with a decision',
+    desc: 'Reads the alarms and the waiting updates of a server at the same time, Claude decides, then the server is updated or a webhook says why not. Fill in your server and address.',
+    steps: [
+      { kind: 'data', source: 'imon', target: '/v1/alarms?status=active', after: [] },
+      { kind: 'server', server: '', command: 'apt list --upgradable 2>/dev/null | tail -n +2', after: [] },
+      { kind: 'agent', agent: 'claude', model: '', ask: false, json: true, after: [1, 2], message: 'Active alarms:\n{{step 1}}\n\nUpdates waiting on the server:\n{{step 2}}\n\nShould the server be updated now? Change nothing. In the JSON, put "update" (yes or no) and "summary" (two lines: what and why).' },
+      { kind: 'check', source: 3, field: 'update', compare: 'equals', text: 'yes', negate: false, yes: 'next', no: 6, maxJumps: 3, after: [3] },
+      { kind: 'server', server: '', command: 'sudo apt-get -y upgrade', after: [4] },
+      { kind: 'http', method: 'POST', url: '', body: '{"text": "Not updated: {{step 3.summary}}"}', after: [4] },
+      { kind: 'notify', message: 'Server updates: {{step 3.summary}}', after: [5, 6] },
+    ],
+  },
 ];

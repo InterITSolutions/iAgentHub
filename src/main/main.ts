@@ -38,7 +38,7 @@ import { codexCommand, codexLogin, codexState, github, githubLogin, githubLogout
 import { CODEX_HOME, codexRolloutFiles, findCodexRollout, latestCodexLimits } from './codex';
 import { geminiBrainDir, geminiCommand, geminiConversationDir, geminiHooksState, geminiLogin, geminiState, geminiTokensToday, geminiUsage, installGeminiHooks, runGemini, uninstallGeminiHooks } from './gemini';
 import { HOOK_PORT } from './hooks';
-import { workflowFetch } from './workflowFetch';
+import { workflowFetch, workflowRequest } from './workflowFetch';
 import { ConvList } from './convlist';
 import { browserState, installChrome, installNode, openExtensionPage, playwrightBrowser, playwrightCommand, removePlaywright, setupPlaywright } from './browser';
 import { buildDaily, dailyText } from './daily';
@@ -1220,6 +1220,13 @@ async function init() {
     note: (cwd, text, label) => {
       notes.add(cwd, text.slice(0, 4000), { device: label });
     },
+    server: async (hubId, label, server, command, timeout, ask) => {
+      const target = await access.serverFor(server);
+      if ('error' in target) return { status: 403, text: target.error };
+      return access.run(hubId, label, target.kind, server, { command, timeout, ask }, target.agent);
+    },
+    http: (req) => workflowRequest(req, HOOK_PORT),
+    ended: (hubId) => access.revokeInstance(hubId),
   });
   setInterval(() => runner.tick(), 5000).unref();
   const localTriggers = path.join(userData, 'workflow-schedules.json');
@@ -1899,7 +1906,7 @@ function controlChatOf(s: HubSession): ControlChat {
 
 /** Approvals end when their chat closes: chats here, and chats of other computers whose server requests run here. */
 function keepApprovals() {
-  access.keepOnly(new Set([...manager.list().filter((x) => x.managed && x.alive).map((x) => x.id), ...(devices?.servedChats() ?? [])]));
+  access.keepOnly(new Set([...manager.list().filter((x) => x.managed && x.alive).map((x) => x.id), ...(devices?.servedChats() ?? []), ...(runner?.hubIds() ?? [])]));
 }
 
 function wireMainComputer() {
