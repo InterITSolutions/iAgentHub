@@ -1,6 +1,16 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.82',
+    date: '22 Dec 2026',
+    items: [
+      "Take over all shows what did not come over in a window that scrolls, grouped by why: each reason once, the chats it holds back, what to do, and a button to do it (Get from Git, Start these again, Open Settings → Devices). The same window asks before chats start when work on the other computer is not pushed",
+      "A team worker whose project folder here is empty or not a Git copy now says exactly that, instead of saying its branch is not on the Git server; an empty folder can get the project from Git right from the message",
+      "Create all here gets projects with Git from Git instead of making empty folders, and Create here asks first for a project with Git",
+      "README: the folder a team worker needs on the other computer",
+    ],
+  },
+  {
     version: '1.6.81',
     date: '22 Dec 2026',
     items: [

@@ -3204,7 +3204,8 @@ function registerIpc() {
     devices.createHere(String(peerId), String(remote));
     return devices.getState();
   });
-  ipcMain.handle('hub:devicesCreateAll', (_e, files?: boolean) => devices.createAllHere(undefined, files === true));
+  ipcMain.handle('hub:devicesCreateAll', (_e, files?: boolean) => devices.createAllHere(undefined, files === true, (l) => send('hub:setupLog', l)));
+  ipcMain.handle('hub:devicesGetFromGitInto', (_e, dir: string) => devices.getFromGitInto(String(dir ?? ''), (l) => send('hub:setupLog', l)));
   ipcMain.handle('hub:devicesSyncFiles', (_e, peerId: string, remote: string, local: string | null) =>
     devices.setFileSync(String(peerId), String(remote), typeof local === 'string' && local ? path.resolve(local) : null),
   );

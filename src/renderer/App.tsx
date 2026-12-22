@@ -30,6 +30,7 @@ import { Palette, type Command } from './Palette';
 import { CodexUpdateBanner, MissedTasksBar, PromptMenu, UpdateBanner } from './Extras';
 import { clock, QueueMenu } from './Queue';
 import { ReviewModal } from './Review';
+import { TakeOverReport, type TakeOverFailure, type TakeOverReportData } from './TakeOverReport';
 import { focusTerminalSoon, TerminalPane } from './TerminalPane';
 import { ConfirmButton, MenuButton } from './ui';
 import { AgentBadge } from './Agents';
@@ -1088,6 +1089,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
     return [...m.entries()];
   }, [sessions]);
   const [moving, setMoving] = useState<{ where: string; text: string } | null>(null);
+  const [takeOverReport, setTakeOverReport] = useState<TakeOverReportData | null>(null);
   useEffect(() => hub.onTakeOverProgress((p) => setMoving((m) => (m && m.where === p.where ? { ...m, text: p.text } : m))), []);
   const takeAll = async (where: string, n: number) => {
     if (moving) return;
@@ -1095,33 +1097,29 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
     setMoving({ where, text: `Closing them on ${where}…` });
     try {
       const r = await hub.takeOverAll(where);
-      if (r.problems && !window.confirm(`${r.problems}\n\nStart them here anyway?`)) return;
+      if (r.problems) {
+        const problems = r.problems;
+        const go = await new Promise<boolean>((answer) => setTakeOverReport({ kind: 'ask', where, problems, answer }));
+        if (!go) return;
+      }
       let i = 0;
       // What did not start, each with why and what to do: shown together at the end, not one toast over the other.
-      const failed: string[] = [];
+      const failed: TakeOverFailure[] = [];
       for (const id of r.ids) {
         const name = sessions.find((x) => x.id === id);
         setMoving({ where, text: `Starting ${++i} of ${r.ids.length}${name ? ': ' + displayName(name) : ''}` });
         try {
           await hub.restart(id, sizeRef.current.cols, sizeRef.current.rows);
         } catch (e) {
-          failed.push(`• ${name ? displayName(name) : 'A chat'}: ${errorText(e)}`);
+          failed.push({ id, name: name ? displayName(name) : 'A chat', error: errorText(e) });
         }
       }
       if (r.ids[0]) select(r.ids[0]);
       const started = r.ids.length - failed.length;
       const head = `${started} chat${started === 1 ? '' : 's'} taken over from ${where}.`;
-      const missing = r.missing
-        ? r.waiting?.length
-          ? `${r.missing} more open there wait for their project on this computer (${r.waiting.join(', ')}). To fix it: Settings → Devices → Projects not found on this computer, choose a folder, Create here or Get from Git, then Take over all again.`
-          : `${r.missing} more open there ${r.missing === 1 ? 'is' : 'are'} not in the list here yet (their conversation has not come here). To fix it: Sync now in Settings → Devices, then Take over all again.`
-        : '';
-      if (failed.length || missing) {
-        const parts = [head];
-        if (failed.length) parts.push(`${failed.length} did not start here:\n${failed.join('\n')}`);
-        if (missing) parts.push(missing);
-        window.alert(parts.join('\n\n'));
-      } else setToast(head);
+      // Everything that did not come over in one window that scrolls, grouped by why, with what fixes it.
+      if (failed.length || r.missing) setTakeOverReport({ kind: 'done', where, started, failed, waiting: r.waiting, notListed: r.missing });
+      else setToast(head);
     } catch (e) {
       setToast(errorText(e));
     } finally {
@@ -2006,6 +2004,19 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
           </div>
         </main>
       </div>
+
+      {takeOverReport && (
+        <TakeOverReport
+          data={takeOverReport}
+          onClose={() => setTakeOverReport(null)}
+          restart={(id) => hub.restart(id, sizeRef.current.cols, sizeRef.current.rows)}
+          openDevices={() => {
+            setTakeOverReport(null);
+            setSettingsSection('devices');
+            setModal('settings');
+          }}
+        />
+      )}
 
       {toast && (
         <div className="toast" role="status">

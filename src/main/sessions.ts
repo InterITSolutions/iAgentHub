@@ -401,6 +401,36 @@ export function restoreWorktree(cwd: string, name: string, dir: string, from?: s
     }
   };
   const branch = `worktree-${name}`;
+  // The project folder here must be the project's Git copy: an empty folder (made with Create here) or one without
+  // Git can not have the branch, whatever the Git server has.
+  let empty = false;
+  try {
+    empty = fs.readdirSync(cwd).length === 0;
+  } catch {
+    /* no folder: Git says so below */
+  }
+  if (empty)
+    throw new Error(
+      `The project folder here (${cwd}) is empty: it was made as a new folder, not got from Git, so the branch ${branch} can not be checked out in it. To fix it: Get from Git into that folder, then continue it again.`,
+    );
+  let top = '';
+  try {
+    top = run(['rev-parse', '--show-toplevel']).trim();
+  } catch {
+    /* not Git */
+  }
+  // A folder inside some other Git folder (a home folder someone ran git init in) is not the project's copy either:
+  // without the branch here and without a Git server there is nothing to get it from.
+  let origin = false;
+  try {
+    origin = !!run(['remote', 'get-url', 'origin']).trim();
+  } catch {
+    /* no Git server */
+  }
+  if (!top || (!origin && !has(`refs/heads/${branch}`)))
+    throw new Error(
+      `The project folder here (${cwd}) is not a Git project, so the branch ${branch} can not be checked out in it. To fix it: in Settings → Devices, link the folder that has the project's Git copy instead, then continue it again.`,
+    );
   // The newest state of the branch from the Git server first: what this computer knew of it may be old. Without a
   // network (or a Git server) it goes on with what is here.
   try {

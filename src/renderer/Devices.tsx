@@ -221,7 +221,7 @@ export function DevicesPanel({ prefs, onPrefs }: { prefs?: Prefs; onPrefs?: (p: 
             <div className="dev-actions">
               <ConfirmButton
                 label={`Create all ${st.pending.length} here`}
-                confirmLabel={`Create ${st.pending.length} folders?`}
+                confirmLabel={st.pending.some((f) => f.git) ? `Create ${st.pending.length} here? Projects with Git come from Git` : `Create ${st.pending.length} folders?`}
                 className="small"
                 onConfirm={() => void act('createAll', () => hub.devicesCreateAll())}
                 disabled={!!busy}
@@ -275,9 +275,20 @@ export function DevicesPanel({ prefs, onPrefs }: { prefs?: Prefs; onPrefs?: (p: 
                 >
                   Use existing folder…
                 </button>
-                <button className="btn small" disabled={!!busy} title={`Creates ${f.target}: the conversations come in, the project's files do not`} onClick={() => void act('create', () => hub.devicesCreateFolder(f.peerId, f.cwd))}>
-                  Create here
-                </button>
+                {f.git ? (
+                  // A project with Git in an empty folder has none of its files or branches: its team workers can not continue there.
+                  <ConfirmButton
+                    label="Create here"
+                    confirmLabel="Empty folder, without its Git? Get from Git is better"
+                    className="small"
+                    disabled={!!busy}
+                    onConfirm={() => void act('create', () => hub.devicesCreateFolder(f.peerId, f.cwd))}
+                  />
+                ) : (
+                  <button className="btn small" disabled={!!busy} title={`Creates ${f.target}: the conversations come in, the project's files do not`} onClick={() => void act('create', () => hub.devicesCreateFolder(f.peerId, f.cwd))}>
+                    Create here
+                  </button>
+                )}
                 {f.filesOk && (
                   <button
                     className={`btn small ${f.git ? '' : 'primary'}`}

@@ -169,6 +169,7 @@ const api: HubApi = {
   devicesCreateAll: (files) => ipcRenderer.invoke('hub:devicesCreateAll', files),
   devicesSyncFiles: (peerId, remote, local) => ipcRenderer.invoke('hub:devicesSyncFiles', peerId, remote, local),
   devicesCloneFolder: (peerId, remote) => ipcRenderer.invoke('hub:devicesCloneFolder', peerId, remote),
+  devicesGetFromGitInto: (dir) => ipcRenderer.invoke('hub:devicesGetFromGitInto', dir),
   takeOver: (agent, id) => ipcRenderer.invoke('hub:takeOver', agent, id),
   takeOverAll: (where) => ipcRenderer.invoke('hub:takeOverAll', where),
   onTakeOverProgress: (cb) => listen('hub:takeOverProgress', cb),

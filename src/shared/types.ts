@@ -1597,6 +1597,8 @@ export interface HubApi {
   devicesSyncFiles(peerId: string, remote: string, local: string | null): Promise<DevicesState>;
   /** Gets the project with Git into a new folder here. */
   devicesCloneFolder(peerId: string, remote: string): Promise<DevicesState>;
+  /** An empty project folder here, linked to the other computer's project: the project is got from Git into it. */
+  devicesGetFromGitInto(dir: string): Promise<DevicesState>;
   projectNotes(): Promise<ProjectNotesGroup[]>;
   addProjectNote(project: string, name: string, text: string): Promise<ProjectNotesGroup[]>;
   /** A note for the project of this folder. */

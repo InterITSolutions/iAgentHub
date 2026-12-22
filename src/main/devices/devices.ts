@@ -198,6 +198,8 @@ interface Live {
   /** What was last told to that computer, so the same is not sent again. */
   sentServices?: string;
   sentPending?: string;
+  /** That computer's projects: its folder → the address to get it from with Git (from its last manifest). */
+  urls?: Record<string, string>;
   sentControl?: string;
 }
 
@@ -1914,6 +1916,7 @@ export class DeviceManager extends EventEmitter {
     try {
       await this.scanCollections();
       const m = await this.request<Manifest>(l, 'manifest', { mem: MEM_VERSION });
+      l.urls = m.urls && typeof m.urls === 'object' ? m.urls : {};
       for (const [k, f] of this.pendingFolders) {
         if (f.peerId !== peerId) continue;
         if (f.chat) this.pendingFolders.set(k, { peerId, cwd: f.cwd, count: 1, claude: 0, codex: 0, chat: true });
@@ -2054,10 +2057,20 @@ export class DeviceManager extends EventEmitter {
   }
 
   /** Every project folder of `peerId` (or of all paired computers) that is not here yet; `files`: with the files of those without Git. */
-  async createAllHere(peerId?: string, files = false): Promise<DevicesState> {
+  async createAllHere(peerId?: string, files = false, log?: (l: string) => void): Promise<DevicesState> {
     const notSynced: string[] = [];
+    const notCloned: string[] = [];
     for (const f of [...this.pendingFolders.values()]) {
       if (peerId && f.peerId !== peerId) continue;
+      // A project with Git comes from Git: an empty folder would have none of its files, branches or team worktrees.
+      if (f.git && isCloneUrl(f.git)) {
+        try {
+          await this.cloneHere(f.peerId, f.cwd, log);
+        } catch (e) {
+          notCloned.push(`${this.localName(f.cwd)} (${(e as Error).message})`);
+        }
+        continue;
+      }
       const dir = this.createHere(f.peerId, f.cwd);
       if (!files || (f.git && isCloneUrl(f.git))) continue;
       try {
@@ -2067,6 +2080,32 @@ export class DeviceManager extends EventEmitter {
       }
     }
     if (notSynced.length) this.emit('notice', `Files are not synced for ${notSynced.join(', ')}`);
+    if (notCloned.length) this.emit('notice', `Not got from Git, still in Projects not found: ${notCloned.join('; ')}`);
+    return this.getState();
+  }
+
+  /**
+   * A project folder here that is linked to the other computer's project but empty (made with Create here before
+   * that got projects with Git from Git): the project is got from Git into it, from the address the other computer gave.
+   */
+  async getFromGitInto(dir: string, log?: (l: string) => void): Promise<DevicesState> {
+    const same = (a: string, b: string) => under(a, b) && under(b, a);
+    let url: string | undefined;
+    for (const [peerId, m] of Object.entries(this.data.mappings)) {
+      for (const [remote, local] of Object.entries(m)) {
+        if (!same(local, dir)) continue;
+        const urls = this.live.get(peerId)?.urls ?? {};
+        // The project's own folder, or a folder in it (a team worker's worktree has the same Git server).
+        url = urls[remote] ?? Object.entries(urls).find(([c]) => under(c, remote))?.[1];
+        if (url) break;
+      }
+      if (url) break;
+    }
+    if (!url || !isCloneUrl(url))
+      throw new Error('The other computer has not given a Git address for this project. Connect to it and Sync now in Settings → Devices, then try again.');
+    if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new Error(`${dir} is not empty: Git can only get the project into an empty folder.`);
+    await this.gitClone(url, dir, log);
+    this.changed();
     return this.getState();
   }
 
@@ -2076,7 +2115,13 @@ export class DeviceManager extends EventEmitter {
     if (!url || !isCloneUrl(url)) throw new Error('This project has no Git address to get it from.');
     const dir = path.join(this.host.projectsRoot(), this.localName(remote));
     if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new Error(`A folder with this name is already here: ${dir}. Choose it with Use existing folder.`);
-    await new Promise<void>((resolve, reject) => {
+    await this.gitClone(url, dir, log);
+    this.mapFolder(peerId, remote, dir);
+    return this.getState();
+  }
+
+  private gitClone(url: string, dir: string, log?: (l: string) => void): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
       // "--" so an address can never be read as an option; no terminal prompts (they would wait forever).
       const p = spawn('git', ['clone', '--', url, dir], { windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
       let out = '';
@@ -2098,8 +2143,6 @@ export class DeviceManager extends EventEmitter {
         else reject(new Error(`Getting it from Git did not work: ${out.trim().split('\n').slice(-2).join(' ') || 'code ' + code}`));
       });
     });
-    this.mapFolder(peerId, remote, dir);
-    return this.getState();
   }
 
   private async pullConversations(l: Live, p: PeerRec, m: Manifest, ctx: ApplyCtx, stats: { convs: number; lines: number; copies: number }) {
