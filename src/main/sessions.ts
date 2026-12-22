@@ -279,6 +279,8 @@ function buildGeminiLaunch(
     if (geminiArgs.length) cmd += ' ' + geminiArgs.join(' ');
     let promptEnv: string | undefined;
     if (first) {
+      // agy as a .cmd shim goes through cmd.exe, which would take signs in the text as commands: such a text goes in a file.
+      if (!direct && /[&|<>^%"!()\r\n]/.test(first)) first = `Read the file ${promptFile(first)} and do what it says.`;
       cmd += ' -i $env:IAGENTHUB_PROMPT';
       promptEnv = pwsh ? first : escapeForLegacyPowerShell(first);
     }

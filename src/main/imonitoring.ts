@@ -436,6 +436,28 @@ export class IMonitoringManager extends EventEmitter {
     return out;
   }
 
+  /** A separate read for workflow triggers. A failed look must never clear the active ids. */
+  async workflowAlarms(id: string) {
+    const c = this.list.find((x) => x.id === id);
+    const key = c?.key && this.keyOf(c);
+    if (!c || !key || !c.agents.length) throw new Error('Check the tenant key and agent access in Settings.');
+    const q = '/api/v1/alarms?status=active&limit=200';
+    const r = await this.fetchWith(c.url, key, q);
+    this.addLog({ instance: 'Workflow triggers', tenant: c.name, path: q, status: r.status });
+    if (r.status !== 200 || !this.list.includes(c) || !c.agents.length) throw new Error('Cannot read active alarms.');
+    const data = JSON.parse(r.body);
+    const list = Array.isArray(data) ? data : [data?.alarms, data?.data, data?.items, data?.results].find(Array.isArray);
+    if (!Array.isArray(list)) throw new Error('Expected a list of active alarms.');
+    const alarms = list.map((a) => ({
+      id: pick(a, 'id', 'alarm_id'),
+      severity: pick(a, 'severity', 'level', 'priority'),
+      device: pick(a, 'device_name', 'device.name', 'device', 'host'),
+      text: pick(a, 'title', 'message', 'name', 'sensor_name', 'sensor.name', 'text'),
+      since: pick(a, 'since', 'started_at', 'triggered_at', 'created_at', 'opened_at'),
+    }));
+    return { tenant: c.name, alarms };
+  }
+
   /** Whether this agent may read at least one tenant; only then is it told about iMonitoring at all. */
   usable(agent: AgentKind): boolean {
     // A tenant from the other computer without its key here does not count: chats then use the main computer's

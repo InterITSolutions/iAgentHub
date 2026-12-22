@@ -357,12 +357,21 @@ function Invoke-Ssh($req) {
       $ar = $c.BeginExecute()
       $in = $c.CreateInputStream()
       $bytes = [Text.Encoding]::UTF8.GetBytes([string]$pass + "`n")
+      # Kept only to take it out of what the command printed, should it print it.
+      $hide = [string]$pass
       $pass = $null
       try { $in.Write($bytes, 0, $bytes.Length); $in.Flush() } finally { [Array]::Clear($bytes, 0, $bytes.Length); $in.Dispose() }
       $out = $c.EndExecute($ar)
       $code = 0
       if ($null -ne $c.ExitStatus) { $code = [int]$c.ExitStatus }
-      return @{ ok = $true; host = $t.host; port = $port; fingerprint = $fp; keyName = $kn; exitStatus = $code; output = ([string]$out).TrimEnd("`n"); error = [string]$c.Error }
+      $o = ([string]$out).TrimEnd("`n")
+      $er = [string]$c.Error
+      if ($hide.Length -ge 4) {
+        $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($hide))
+        foreach ($x in @($hide, $b64)) { $o = $o.Replace($x, '********'); $er = $er.Replace($x, '********') }
+      }
+      $hide = $null
+      return @{ ok = $true; host = $t.host; port = $port; fingerprint = $fp; keyName = $kn; exitStatus = $code; output = $o; error = $er }
     }
     $r = Invoke-SSHCommand -SSHSession $session -Command ([string]$req.command) -TimeOut $timeout
     return @{ ok = $true; host = $t.host; port = $port; fingerprint = $fp; keyName = $kn; exitStatus = [int]$r.ExitStatus; output = ($r.Output -join "`n"); error = [string]$r.Error }
@@ -564,18 +573,20 @@ function Test-HubReadOnly([string]$Text) {
     'route' = @{ first = '^print$' }
     'sc.exe' = @{ first = '^(query|queryex|qc|qdescription|qfailure|qfailureflags|qsidtype|qprivs|qtriggerinfo|qpreferrednode|qmanagedaccount|qprotection|quserservice|getdisplayname|getkeyname|enumdepend|sdshow|showsid)$'; server = $true }
     'reg' = @{ first = '^query$' }
-    'wevtutil' = @{ first = '^(el|enum-logs|gl|get-log|gp|get-publisher|ep|enum-publishers|qe|query-events|gli|get-log-info)$' }
+    # qe can save a bookmark file (/sbm): not reading only.
+    'wevtutil' = @{ first = '^(el|enum-logs|gl|get-log|gp|get-publisher|ep|enum-publishers|qe|query-events|gli|get-log-info)$'; deny = '^[-/](sbm|savebookmark)(:|$)' }
     'auditpol' = @{ first = '^/(get|list)$' }
-    'gpresult' = @{ deny = '^/[hxf]$' }
+    # Only the switches that print; /h, /x and /f write report files. Values: user or computer, a user name.
+    'gpresult' = @{ each = '^(?:[-/](?:r|v|z|scope|user)|(?![-/])[\w.@\\$-]+)$' }
     'w32tm' = @{ first = '^/(query|stripchart|monitor|tz|ntte|ntpte)$' }
     'tzutil' = @{ first = '^/[gl]$' }
     'manage-bde' = @{ first = '^-status$' }
     'vssadmin' = @{ first = '^list$' }
     'bcdedit' = @{ first = '^/enum$'; empty = $true }
     'repadmin' = @{ first = '^/(showrepl|replsummary|showbackup|queue|showconn|showobjmeta|showutdvec|bridgeheads|istg|failcache|showsig|showtrust|latency|showattr)$' }
-    'dcdiag' = @{ deny = '^/(fix|f:.*|ferr:.*|x:.*|xsl:.*)$' }
+    'dcdiag' = @{ deny = '^[-/](fix|f:.*|ferr:.*|x:.*|xsl:.*)$' }
     'klist' = @{ first = '^(tickets|tgt|sessions|kcd_cache|query_bind)$'; empty = $true }
-    'icacls' = @{ deny = '^/(?!(t|c|l|q)$)' }
+    'icacls' = @{ deny = '^[-/](?!(t|c|l|q)$)' }
   }
   # Methods that only read or make a new value. ForEach and Where take only a script block, which is checked too.
   $methods = @{}

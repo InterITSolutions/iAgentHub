@@ -1,3 +1,5 @@
+import type { TriggerApi } from './workflowTriggers';
+
 export type SessionStatus = 'starting' | 'working' | 'waiting' | 'idle' | 'ended' | 'error';
 
 export type AgentKind = 'claude' | 'codex' | 'gemini';
@@ -1188,6 +1190,8 @@ export interface WorkflowStepLinks {
 export type WorkflowStep = WorkflowStepLinks & (
   | {
       kind: 'agent'; agent: AgentChoice; model: string; sameAs?: number; peerId?: string; together?: boolean; message: string; ask: boolean;
+      /** A saved agent role (Settings → Agent roles): its instructions, read-only and model, for a new chat on this computer. */
+      role?: string;
       /** Files the agent is given with the task (their paths, it reads them itself). */
       files?: string[];
       /** Asks the agent to end its answer with JSON, whose fields later steps use: {{step 2.status}}. */
@@ -1224,6 +1228,31 @@ export type WorkflowStep = WorkflowStepLinks & (
       /** Go on when the answer is an error (400 and up). */
       continueOnError?: boolean;
     }
+  | {
+      /**
+       * A Proxmox snapshot of a server's VM, found by iAgentHub on the Proxmox hosts of Server access. create makes one;
+       * rollback and remove act on the one step `of` made.
+       */
+      kind: 'snapshot'; server: string; action: 'create' | 'rollback' | 'remove'; of?: number;
+      continueOnError?: boolean;
+    }
+  | {
+      /**
+       * Runs the steps after it, up to step `until`, once for each item of a list, one item after another: {{item}}.
+       * The list: lines, or a JSON list, written here or filled in from a result ({{step 2.servers}}).
+       */
+      kind: 'foreach'; list: string; until: number;
+      /** Go on with the next item when a step of the loop fails. */
+      continueOnError?: boolean;
+    }
+  | {
+      /** Sends an email through the Gmail or Outlook connector of Claude. Recipients are fixed; the text can use results. */
+      kind: 'email'; via: 'gmail' | 'outlook'; to: string; cc?: string; subject: string; message: string;
+    }
+  | {
+      /** Waits for your OK, in iAgentHub and on Telegram. No: stop the run, or go to a step. */
+      kind: 'approval'; message: string; timeout: number; no: WorkflowAction;
+    }
 );
 
 export interface Workflow {
@@ -1251,6 +1280,8 @@ export interface WorkflowStepRun {
   peerName?: string;
   chatId?: string;
   detail?: string;
+  /** The whole question of an Approval step while it waits for an answer. */
+  question?: string;
   /** What the step got and gave, shortened, with when it ran: the run log. */
   input?: string;
   output?: string;
@@ -1268,10 +1299,14 @@ export interface WorkflowRun {
   current: number;
   count: number;
   reason?: string;
+  /** What started the run when it was not started by hand (an alarm, a webhook). */
+  trigger?: string;
+  triggerInput?: string;
   steps: WorkflowStepRun[];
 }
 
 export interface WorkflowState {
+  waiting?: Record<string, string>;
   workflows: SavedWorkflow[];
   runs: WorkflowRun[];
 }
@@ -1431,7 +1466,7 @@ export interface WorkerState {
   error?: string;
 }
 
-export interface HubApi {
+export interface HubApi extends TriggerApi {
   platform: string;
   info(): Promise<AppInfo>;
   workerState(): Promise<WorkerState>;
@@ -1586,6 +1621,8 @@ export interface HubApi {
   runWorkflow(id: string, revision: string, folder?: string): Promise<WorkflowState>;
   stopWorkflow(runId: string): Promise<WorkflowState>;
   resumeWorkflow(runId: string): Promise<WorkflowState>;
+  /** Answers an Approval step of a run. */
+  answerWorkflowOk(runId: string, step: number, yes: boolean): Promise<WorkflowState>;
   onWorkflows(cb: (state: WorkflowState) => void): () => void;
   onWorkflowNotice(cb: (text: string) => void): () => void;
   schedules(): Promise<Schedule[]>;

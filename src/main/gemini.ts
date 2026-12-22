@@ -205,6 +205,22 @@ const EDIT_TOOLS = /^(edit_file|replace_file_content|multi_replace_file_content|
 const READ_TOOLS = /^(read_file|view_file|view_file_outline|view_code_item|read_many_files)$/i;
 const FIND_TOOLS = /^(grep_search|search|find_by_name|list_dir|glob)$/i;
 
+const PATH_KEYS = /^(TargetFile|AbsolutePath|FilePath|File|file_path|filePath|path|Path|SearchPath|DirectoryPath|paths|Paths|files|Files|file_paths|filePaths|AbsolutePaths|TargetFiles)$/;
+
+/** Every path in a tool's arguments, also in lists and in the objects of a list (one edit per file). */
+function allPaths(o: Record<string, unknown>, depth = 0): string[] {
+  const out: string[] = [];
+  for (const [k, v] of Object.entries(o)) {
+    if (PATH_KEYS.test(k)) {
+      if (typeof v === 'string' && v) out.push(v);
+      else if (Array.isArray(v)) for (const x of v) if (typeof x === 'string' && x) out.push(x);
+    }
+    if (depth < 2 && v && typeof v === 'object')
+      for (const x of Array.isArray(v) ? v : [v]) if (x && typeof x === 'object' && !Array.isArray(x)) out.push(...allPaths(x as Record<string, unknown>, depth + 1));
+  }
+  return [...new Set(out)];
+}
+
 function firstString(o: Record<string, unknown>, keys: RegExp): string | undefined {
   for (const [k, v] of Object.entries(o)) if (keys.test(k) && typeof v === 'string' && v) return v;
   return undefined;
@@ -231,7 +247,10 @@ export function fromGeminiHook(raw: Record<string, unknown>): HookPayload {
   const call = (raw.toolCall ?? {}) as { name?: unknown; args?: unknown };
   const name = String(call.name ?? '');
   const args = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>;
-  const file = firstString(args, /^(TargetFile|AbsolutePath|FilePath|File|file_path|filePath|path|Path|SearchPath|DirectoryPath)$/);
+  // All of them, so the guard sees each file the tool would use; more is in "paths".
+  const files = allPaths(args);
+  const file = files[0];
+  const more = files.length > 1 ? { paths: files } : {};
   switch (event) {
     case 'SessionStart':
       p.hook_event_name = 'SessionStart';
@@ -250,21 +269,23 @@ export function fromGeminiHook(raw: Record<string, unknown>): HookPayload {
         p.tool_input = { command: firstString(args, /^(CommandLine|command|Command|cmd)$/) ?? '', cwd: firstString(args, /^(Cwd|cwd|directory)$/) };
       } else if (WRITE_TOOLS.test(name)) {
         p.tool_name = 'Write';
-        p.tool_input = { file_path: file };
+        p.tool_input = { file_path: file, ...more };
       } else if (EDIT_TOOLS.test(name)) {
         p.tool_name = 'Edit';
-        p.tool_input = { file_path: file };
+        p.tool_input = { file_path: file, ...more };
       } else if (READ_TOOLS.test(name)) {
         p.tool_name = 'Read';
-        p.tool_input = { file_path: file };
+        p.tool_input = { file_path: file, ...more };
       } else if (FIND_TOOLS.test(name)) {
         p.tool_name = 'Grep';
-        p.tool_input = { path: file, pattern: firstString(args, /^(Query|query|Pattern|pattern)$/) };
+        p.tool_input = { path: file, ...more, pattern: firstString(args, /^(Query|query|Pattern|pattern)$/) };
       } else {
         // MCP tools come as mcp_<server>_<tool>; Claude Code's form is mcp__<server>__<tool>.
         p.tool_name = name;
         p.tool_input = args;
       }
+      // A file tool whose file iAgentHub can not see: the guard asks the user.
+      if (!file && (WRITE_TOOLS.test(name) || EDIT_TOOLS.test(name) || READ_TOOLS.test(name))) p.gemini_nopath = true;
       if (event === 'PostToolUse' && raw.error) p.tool_error = String(raw.error).slice(0, 500);
       break;
     }

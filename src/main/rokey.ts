@@ -102,6 +102,33 @@ export const AGENT_SUDO =
   'if [ "$(id -u)" != 0 ] && command -v sudo >/dev/null 2>&1 && ! command sudo -n true 2>/dev/null; then ' +
   "sudo() { { printf '%s\\n' \"$HUBPW\"; cat; } | command sudo -k -S -p '' \"$@\"; }; fi\n";
 
+/**
+ * Put before an agent's command that uses sudo. The password (first input line) is given to sudo once, by "sudo -v",
+ * so sudo remembers the sign-in, and is removed from the shell before the agent's command runs, so the command can not
+ * read it; when the shell ends, sudo forgets the sign-in again. Where sudo remembers no sign-in (timestamp_timeout=0)
+ * the password is removed too, and sudo in the command fails with a note: the password never stays in the shell.
+ */
+export function agentSudo(): string {
+  const v = 'H' + crypto.randomBytes(12).toString('hex');
+  return `IFS= read -r ${v} || true; exec </dev/null\n` +
+    `if [ "$(id -u)" != 0 ] && command -v sudo >/dev/null 2>&1 && ! command sudo -n true 2>/dev/null; then ` +
+    `printf '%s\\n' "$${v}" | command sudo -S -p '' -v 2>/dev/null; ${v}=; unset ${v}; ` +
+    `if command sudo -n true 2>/dev/null; then trap 'command sudo -k 2>/dev/null' EXIT; ` +
+    `else echo 'iAgentHub: sudo on this server does not remember a sign-in (or the password was refused), so sudo in this command can not get the password.' >&2; fi; ` +
+    `else ${v}=; unset ${v}; fi\n`;
+}
+
+/**
+ * Why a command must not run together with the sudo password: it reads or lists the shell's own variables, where the
+ * password is kept while the command runs. Null: it may.
+ */
+export function sudoLeak(command: string): string | null {
+  if (/HUBPW|\bH[0-9a-f]{24}\b/i.test(command)) return 'it names the variable that holds the sudo password';
+  if (/\$\{!|\bcompgen\b|\b(?:declare|typeset|local|readonly|export)\s+-p\b|\bset\s*(?:$|[;&|)\n]|-o\s+posix)|\b(?:declare|typeset)\s*(?:$|[;&|)\n])|\/proc\/(?:self|\$\$|\$PPID|\d+)\/(?:mem|environ|fd)/.test(command))
+    return 'it lists or reads the shell\'s variables or memory';
+  return null;
+}
+
 const SUDO = [
   'IFS= read -r HUBPW || true',
   'exec </dev/null',

@@ -428,19 +428,20 @@
 .hud-who b { color: var(--overview-text); font-weight: 600; }
 .hud-who span { margin-left: auto; color: var(--overview-dim); font-size: 11.5px; }
 .hud-cmd {
-  display: -webkit-box;
+  display: block;
+  max-height: 7.6em;
   margin: 6px 0;
   padding: 6px 8px;
-  overflow: hidden;
+  overflow: auto;
   border-radius: 3px;
   background: rgba(0, 0, 0, 0.45);
   color: #f6e2b5;
   font: 11.5px/1.45 'JetBrains Mono', Consolas, monospace;
   white-space: pre-wrap;
   word-break: break-all;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
 }
+.hud-cmd:focus-visible { outline: 1px solid var(--focus); }
+.hud-who em { color: var(--overview-dim); font-style: normal; font-size: 11.5px; }
 .hud-note { margin: 4px 0; color: #f6d796; font-size: 12px; }
 .hud-note.bad, .hud-line .bad { color: var(--error); }
 .hud-actions { display: flex; gap: 6px; margin-top: 8px; }

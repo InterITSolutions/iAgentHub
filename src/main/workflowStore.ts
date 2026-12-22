@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { SavedWorkflow, Workflow, WorkflowAction, WorkflowRun, WorkflowState, WorkflowStep } from '../shared/types';
-import { depsOf, FIELD_RE, fieldOf, groupProblem, hasResult, linked, linkProblem, templateTokens } from '../shared/workflowSteps';
+import { depsOf, FIELD_RE, fieldOf, groupProblem, hasResult, linked, linkProblem, loopProblem, templateTokens } from '../shared/workflowSteps';
 import { AGENT_KINDS } from '../shared/agents';
 import { isNetworkPath } from './media';
 import { UUID_RE } from './devices/syncdata';
@@ -33,15 +33,22 @@ export function toolPath(rel: string): boolean {
   return parts.some((p) => TOOL_DIR.test(p)) || TOOL_FILE.test(parts[parts.length - 1] ?? '');
 }
 
+/** What a run has besides the answers of its steps: what started it, and the item a For each step is at. */
+export type RunValues = { trigger?: string; item?: string };
+
 /** One pass only. Text inside an answer is never interpreted as a template. {{previous}} is step `previous` (the one above by default). */
-export function expand(message: string, cwd: string, outputs: Map<number, string>, step: number, previous = step - 1, escape?: (v: string) => string) {
+export function expand(message: string, cwd: string, outputs: Map<number, string>, step: number, previous = step - 1, escape?: (v: string) => string, values: RunValues = {}) {
   let length = 0;
   const result = message.replace(templateTokens, (_, key: string, n?: string, field?: string) => {
+    const k = key.toLowerCase();
     const source = n ? Number(n) : previous;
-    const whole = key.toLowerCase() === 'project' ? cwd : outputs.get(source);
-    if (whole === undefined) throw new Error(`Step ${step} needs an answer from step ${source}, which has not run.`);
-    let value = field && key.toLowerCase() !== 'project' ? fieldOf(whole, field.slice(1)) : whole;
-    if (value === undefined) throw new Error(`Step ${step}: the result of step ${source} has no JSON field ${field!.slice(1)}.`);
+    const whole = k === 'project' ? cwd : k === 'trigger' ? values.trigger : k === 'item' ? values.item : outputs.get(source);
+    if (whole === undefined)
+      throw new Error(k === 'trigger' ? `Step ${step} uses {{trigger}}, but this run was not started by a trigger.`
+        : k === 'item' ? `Step ${step} uses {{item}}, but it is not inside a For each step.`
+        : `Step ${step} needs an answer from step ${source}, which has not run.`);
+    let value = field && k !== 'project' ? fieldOf(whole, field.slice(1)) : whole;
+    if (value === undefined) throw new Error(`Step ${step}: ${k === 'trigger' ? 'what started the run' : k === 'item' ? 'the item' : 'the result of step ' + source} has no JSON field ${field!.slice(1)}.`);
     if (escape) value = escape(value);
     // Bound replacements before allocating the final text. Check the whole message below.
     length += value.length;
@@ -83,7 +90,7 @@ export function cleanWorkflow(w: Workflow, id: string): Workflow {
       return prev;
     };
     if (step?.kind === 'check') {
-      if (!Number.isInteger(step.source) || !hasResult(steps[step.source - 1])) throw fail('Choose an earlier agent or data step.');
+      if (!Number.isInteger(step.source) || !hasResult(steps[step.source - 1])) throw fail('Choose an earlier agent or other step with a result.');
       const action = (a: WorkflowAction) => a === 'next' || a === 'stop' ? a : numberIn(a, w.steps.length, `Step ${n}: Choose a jump target.`);
       const field = typeof step.field === 'string' ? step.field.trim() : '';
       if (field && (field.length > 200 || !FIELD_RE.test(field))) throw fail('A field is a name like status or items.0.name.');
@@ -110,6 +117,7 @@ export function cleanWorkflow(w: Workflow, id: string): Workflow {
     }
     if (step?.kind === 'server') {
       const server = text(step.server, 200, `Step ${n} server`);
+      tokens(server);
       const command = text(step.command, 20_000, `Step ${n} command`);
       tokens(command);
       const timeout = step.timeout === undefined ? undefined : numberIn(step.timeout, 600, `Step ${n}: Use 1 to 600 seconds.`);
@@ -127,6 +135,56 @@ export function cleanWorkflow(w: Workflow, id: string): Workflow {
       if (body && method === 'GET') throw fail('A GET sends no body. Choose POST or PUT.');
       if (body) tokens(body);
       steps.push({ ...links, kind: 'http', method, url, ...(headers ? { headers } : {}), ...(body ? { body } : {}), ...(step.continueOnError === true ? { continueOnError: true } : {}) });
+      continue;
+    }
+    if (step?.kind === 'snapshot') {
+      const server = text(step.server, 200, `Step ${n} server`);
+      tokens(server);
+      const action = step.action === 'create' || step.action === 'rollback' || step.action === 'remove' ? step.action : null;
+      if (!action) throw fail('Choose make, roll back or remove.');
+      let of: number | undefined;
+      if (action !== 'create') {
+        of = step.of;
+        const made = of === undefined ? undefined : steps[of - 1];
+        if (!Number.isInteger(of) || made?.kind !== 'snapshot' || made.action !== 'create') throw fail('Choose the step that made the snapshot.');
+      }
+      steps.push({ ...links, kind: 'snapshot', server, action, ...(of ? { of } : {}), ...(step.continueOnError === true ? { continueOnError: true } : {}) });
+      continue;
+    }
+    if (step?.kind === 'foreach') {
+      const list = text(step.list, 20_000, `Step ${n} list`);
+      tokens(list);
+      const until = numberIn(step.until, w.steps.length, `Step ${n}: Choose the last step to repeat.`);
+      if (until <= n) throw fail('Choose the last step to repeat, after this one.');
+      steps.push({ ...links, kind: 'foreach', list, until, ...(step.continueOnError === true ? { continueOnError: true } : {}) });
+      continue;
+    }
+    if (step?.kind === 'email') {
+      const via = step.via === 'gmail' || step.via === 'outlook' ? step.via : null;
+      if (!via) throw fail('Choose Gmail or Outlook.');
+      // Recipients are written here, never filled in from a result: an answer must not choose who gets the mail.
+      const people = (t: unknown, need: boolean, label: string) => {
+        const list = String(t ?? '').split(/[,;\s]+/).filter(Boolean);
+        if ((need && !list.length) || list.length > 10 || list.some((a) => a.length > 254 || !/^[^\s@{}<>"',;]+@[^\s@{}<>"',;]+\.[^\s@{}<>"',;]+$/.test(a)))
+          throw fail(`Write 1 to 10 email addresses under ${label}, separated by commas.`);
+        return list.join(', ');
+      };
+      const to = people(step.to, true, 'To');
+      const cc = people(step.cc, false, 'Cc');
+      const subject = text(step.subject, 300, `Step ${n} subject`);
+      if (/[\r\n]/.test(subject)) throw fail('The subject is one line.');
+      tokens(subject);
+      const message = text(step.message, 20_000, `Step ${n} message`);
+      tokens(message);
+      steps.push({ ...links, kind: 'email', via, to, ...(cc ? { cc } : {}), subject, message });
+      continue;
+    }
+    if (step?.kind === 'approval') {
+      const message = text(step.message, 4000, `Step ${n} question`);
+      tokens(message);
+      const timeout = numberIn(step.timeout ?? 60, 1440, `Step ${n}: Wait 1 to 1440 minutes.`);
+      const no = step.no === 'next' || step.no === 'stop' ? step.no : numberIn(step.no as number, w.steps.length, `Step ${n}: Choose what happens on no.`);
+      steps.push({ ...links, kind: 'approval', message, timeout, no });
       continue;
     }
     if (step?.kind !== 'agent' && step?.kind !== 'notify' && step?.kind !== 'save') throw fail('Unknown step.');
@@ -152,14 +210,17 @@ export function cleanWorkflow(w: Workflow, id: string): Workflow {
       if (peerId !== undefined && (typeof peerId !== 'string' || !UUID_RE.test(peerId))) throw fail('Choose a paired computer.');
       if (together !== undefined && typeof together !== 'boolean') throw fail('Invalid parallel step.');
       const files = Array.isArray(step.files) ? step.files.slice(0, 20).map((f) => text(f, 4096, `Step ${n} file`)) : [];
+      // A role is looked up on the computer that runs the step: only for a new chat there.
+      const role = typeof step.role === 'string' && step.role ? step.role : undefined;
+      if (role && (!/^[\w-]{1,80}$/.test(role) || sameAs !== undefined || peerId || agent === 'auto')) throw fail('A role is for a new chat on this computer with a chosen agent.');
       if (files.some((f) => !/^(?:[a-z]:[\\/]|\/)/i.test(f) || isNetworkPath(f))) throw fail('Attach local files by their full path.');
       steps.push({
         ...links, kind: 'agent', agent, model, sameAs, message, ask: step.ask === true, peerId, together: (!free && together) || undefined,
-        ...(files.length ? { files } : {}), ...(step.json === true ? { json: true } : {}),
+        ...(files.length ? { files } : {}), ...(step.json === true ? { json: true } : {}), ...(role ? { role } : {}),
       });
     }
   }
-  const problem = groupProblem(steps) ?? linkProblem(steps);
+  const problem = groupProblem(steps) ?? linkProblem(steps) ?? loopProblem(steps);
   if (problem) throw new Error(problem);
   return { id, name, cwd, steps };
 }
@@ -229,8 +290,16 @@ export class WorkflowStore extends EventEmitter {
     return { ...w, revision: rev, cwd: meta.cwd, from: meta.from };
   }
 
+  private waiting = new Map<string, string>();
+
+  setWaiting(id: string, label?: string) {
+    if (label) this.waiting.set(id, label);
+    else this.waiting.delete(id);
+    this.emit('changed', this.state());
+  }
+
   state(): WorkflowState {
-    return { workflows: [...this.definitions.values()].map((w) => this.view(w)), runs: this.local.runs };
+    return { waiting: Object.fromEntries(this.waiting), workflows: [...this.definitions.values()].map((w) => this.view(w)), runs: this.local.runs };
   }
 
   get(id: string, expected?: string) {

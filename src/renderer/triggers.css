@@ -1,0 +1,10 @@
+.trigger-box { min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+details.trigger-box { border: 1px solid var(--line); padding: 10px 12px; border-radius: var(--radius-s); }
+.trigger-box > summary { cursor: pointer; font-weight: 600; }
+.trigger-box fieldset { display: flex; flex-direction: column; gap: 12px; min-width: 0; border: 0; margin: 12px 0; padding: 0; }
+.trigger-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); gap: 10px; }
+.trigger-fields .field, .trigger-fields select, .trigger-fields input { min-width: 0; max-width: 100%; }
+.trigger-secret { background: var(--ink-0); border-radius: var(--radius-s); padding: 10px; }
+.trigger-secret code { display: block; margin: 8px 0; user-select: all; }
+.trigger-box table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
+.trigger-box th, .trigger-box td { padding: 6px; border-bottom: 1px solid var(--line); }

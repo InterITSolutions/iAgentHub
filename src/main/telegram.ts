@@ -46,6 +46,8 @@ export interface TelegramHandlers {
   decide(requestId: string, choice: AccessChoice): boolean;
   /** Whether a server request still waits. */
   waits(requestId: string): boolean;
+  /** Answers a workflow Approval step; the reason when it does not wait any more. */
+  answerOk?(runId: string, step: number, yes: boolean): string | undefined;
   /** The agent is not in its terminal any more, so text would run as a command. */
   atShell(id: string): boolean;
   /** What was done today, as text. */
@@ -433,6 +435,52 @@ export class TelegramManager extends EventEmitter {
   private asked = new Map<string, { messageId: number; text: string; entities: unknown[]; change?: boolean }>();
   /** Voice messages turned into text that wait for Send: key → the message as if it had been typed. */
   private heard = new Map<string, { m: TgMessage; at: number; messageId?: number }>();
+  /** Workflow Approval steps shown in the chat: key → which run and step, and the message. */
+  private oks = new Map<string, { runId: string; step: number; messageId?: number; text: string }>();
+
+  /** A workflow Approval step, with Approve and Not approved, under the same setting as server requests. */
+  async askOk(r: { runId: string; step: number; workflow: string; message: string; until: number }, appFocused: boolean) {
+    const st = this.state();
+    const token = this.token();
+    if (!st.enabled || !st.approvals || !token || !this.data.chatId || (st.onlyAway && appFocused)) return;
+    const line = (s: string, max: number) => visible(String(s)).replace(/\s+/g, ' ').trim().slice(0, max);
+    const t = new Date(r.until);
+    const head = `Workflow ${line(r.workflow, 80)} · Step ${r.step} waits for your OK (until ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}).`;
+    const body = visible(r.message);
+    if (head.length + body.length > MAX_APPROVAL) return this.send(`${head}\n\nThe question is too long to show here whole (${body.length} characters). Answer it in iAgentHub.`);
+    const text = `${head}\n\n${body}`;
+    const key = randomBytes(6).toString('hex');
+    const entry: { runId: string; step: number; messageId?: number; text: string } = { runId: r.runId, step: r.step, text };
+    this.oks.set(key, entry);
+    try {
+      const m = (await this.call(token, 'sendMessage', {
+        chat_id: this.data.chatId,
+        text,
+        disable_web_page_preview: true,
+        reply_markup: { inline_keyboard: [[{ text: 'Approve', callback_data: `w:${key}:yes` }, { text: 'Not approved', callback_data: `w:${key}:no` }]] },
+      })) as { message_id?: number };
+      entry.messageId = m.message_id;
+      // Answered or ended while the message was on its way.
+      if (!this.oks.has(key) && m.message_id)
+        void this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: m.message_id, text: `${text}\n\nIt no longer waits.` }).catch(() => {});
+      this.lastSent = Date.now();
+    } catch (e) {
+      this.oks.delete(key);
+      this.lastError = (e as Error).message;
+      this.emit('changed', this.state());
+    }
+  }
+
+  /** An Approval step was answered (here or in iAgentHub) or does not wait any more: the buttons go. */
+  closeOk(runId: string, step: number, result: string) {
+    const token = this.token();
+    for (const [key, o] of this.oks) {
+      if (o.runId !== runId || o.step !== step) continue;
+      this.oks.delete(key);
+      if (token && this.data.chatId && o.messageId)
+        void this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: o.messageId, text: `${o.text}\n\n${result}` }).catch(() => {});
+    }
+  }
 
   /** A server request, with buttons, when the user allowed that. */
   async askApproval(r: AccessRequest, appFocused: boolean) {
@@ -528,6 +576,19 @@ export class TelegramManager extends EventEmitter {
       await answer(done);
       if (v[2] === 'send') await this.onMessage(token, h.m);
       return;
+    }
+    const w = /^w:([0-9a-f]{12}):(yes|no)$/.exec(q.data ?? '');
+    if (w) {
+      const o = this.oks.get(w[1]);
+      if (!o || o.messageId !== q.message?.message_id) return answer('This no longer waits.');
+      const st = this.state();
+      if (!st.enabled || !st.approvals) return answer('Turned off in iAgentHub → Settings → Telegram.');
+      const why = this.h.answerOk ? this.h.answerOk(o.runId, o.step, w[2] === 'yes') : 'This no longer waits.';
+      if (why) {
+        this.closeOk(o.runId, o.step, why);
+        return answer(why);
+      }
+      return answer(w[2] === 'yes' ? 'Approved.' : 'Not approved.');
     }
     const m = /^a:([0-9a-f-]{36}):(once|30m|deny)$/.exec(q.data ?? '');
     const shown = m ? this.asked.get(m[1]) : undefined;

@@ -6,6 +6,7 @@ import { Modal } from './Modals';
 import { useCrossChecks } from './CrossCheck';
 import { TerminalPane } from './TerminalPane';
 import { displayName, firstLine } from './util';
+import { visible } from '../shared/visible';
 import './overview.css';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 
@@ -1480,7 +1481,8 @@ function Hud({ now, sessions, onSelect }: { now: number; sessions: HubSession[];
     setBusy(id);
     setError('');
     void hub
-      .accessDecide(id, choice)
+      // Here a server that is not on the agent's list is never added to it: only what is allowed now.
+      .accessDecide(id, choice, false)
       .then(setAccess)
       .catch((e) => setError(errorText(e)))
       .finally(() => setBusy(null));
@@ -1506,19 +1508,23 @@ function Hud({ now, sessions, onSelect }: { now: number; sessions: HubSession[];
           {pending.map((r) => (
             <div className="hud-req" key={r.id}>
               <div className="hud-who">
-                <b>{r.instance}</b> on <b>{r.entryName}</b>
+                <b>{r.instance}</b> on <b>{r.entryName}</b> <em>{r.host}</em>
                 <span>{r.kind === 'ps' ? 'PowerShell' : r.kind === 'api' ? 'web API' : 'SSH'}</span>
               </div>
-              <code className="hud-cmd">{r.detail}</code>
+              <pre className="hud-cmd" tabIndex={0}>{visible(r.detail)}</pre>
+              {r.detail.split('\n').length > 4 && <div className="hud-note">{r.detail.split('\n').length} lines: scroll to read all of it.</div>}
+              {r.exact && <div className="hud-note">Results of other workflow steps are in it: only this exact command can be allowed.</div>}
               {r.notReadOnly && <div className="hud-note">Not only reading: {r.notReadOnly}</div>}
-              {r.unlisted && <div className="hud-note">This server is not on the agent's list.</div>}
+              {r.unlisted && <div className="hud-note">This server is not on the agent's list. Allowing it here does not add it.</div>}
               <div className="hud-actions">
                 <button type="button" disabled={busy === r.id} onClick={() => decide(r.id, 'once')}>
                   Allow once
                 </button>
-                <button type="button" disabled={busy === r.id} onClick={() => decide(r.id, '30m')}>
-                  Allow 30 min
-                </button>
+                {!r.exact && (
+                  <button type="button" disabled={busy === r.id} onClick={() => decide(r.id, '30m')}>
+                    Allow 30 min
+                  </button>
+                )}
                 <button type="button" className="deny" disabled={busy === r.id} onClick={() => decide(r.id, 'deny')}>
                   Deny
                 </button>

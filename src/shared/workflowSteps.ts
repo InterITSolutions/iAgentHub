@@ -12,14 +12,78 @@ export function groupEnd(steps: WorkflowStep[], i: number) {
   return i;
 }
 
-/** {{project}}, {{previous}}, {{step 2}}, and a JSON field of an answer: {{previous.status}}, {{step 2.items.0.name}}. */
-export const templateTokens = /\{\{(project|previous|step\s+(\d+))((?:\.[\w-]+)*)\}\}/gi;
+/**
+ * {{project}}, {{previous}}, {{step 2}}, and a JSON field of an answer: {{previous.status}}, {{step 2.items.0.name}}.
+ * {{trigger}}: what started the run (an alarm, a webhook), {{item}}: the item a For each step is at; both also with fields.
+ */
+export const templateTokens = /\{\{(project|previous|trigger|item|step\s+(\d+))((?:\.[\w-]+)*)\}\}/gi;
+/** A token that is not the answer of a step: {{project}}, {{trigger}}, {{item}}. */
+export const runToken = (key: string) => /^(project|trigger|item)$/i.test(key);
 
-/** Steps whose result later steps can use: an agent's answer, data that was read, a command's output, a web answer. */
-export const hasResult = (s?: WorkflowStep) => s?.kind === 'agent' || s?.kind === 'data' || s?.kind === 'server' || s?.kind === 'http';
+/**
+ * Steps whose result later steps can use: an agent's answer, data that was read, a command's output, a web answer, the
+ * snapshot that was made, the results of a For each, a sent email, an answer to an approval.
+ */
+export const hasResult = (s?: WorkflowStep) => !!s && s.kind !== 'check' && s.kind !== 'notify' && s.kind !== 'save';
 
-/** The text of a step that later results are filled into. */
-export const templateOf = (s: WorkflowStep) => s.kind === 'server' ? s.command : s.kind === 'http' ? s.body ?? '' : 'message' in s ? s.message : '';
+/** The texts of a step that results are filled into. */
+export function templatesOf(s: WorkflowStep): string[] {
+  if (s.kind === 'server') return [s.server, s.command];
+  if (s.kind === 'http') return [s.body ?? ''];
+  if (s.kind === 'snapshot') return [s.server];
+  if (s.kind === 'foreach') return [s.list];
+  if (s.kind === 'email') return [s.subject, s.message];
+  return 'message' in s ? [s.message] : [];
+}
+export const templateOf = (s: WorkflowStep) => templatesOf(s).join('\n');
+
+/** The For each step (number) whose loop a step (index) is in; 0: none. */
+export function loopOf(steps: WorkflowStep[], i: number): number {
+  for (let f = i; f >= 1; f--) {
+    const s = steps[f - 1];
+    if (s.kind === 'foreach' && i + 1 > f && i + 1 <= s.until) return f;
+  }
+  return 0;
+}
+
+/** The steps (numbers) a For each step repeats. */
+export const loopSteps = (steps: WorkflowStep[], f: number): number[] => {
+  const s = steps[f - 1];
+  return s?.kind === 'foreach' ? Array.from({ length: Math.max(0, Math.min(s.until, steps.length) - f) }, (_, k) => f + k + 1) : [];
+};
+
+/**
+ * For each: the steps it repeats come right after it and run after it or each other (or steps before it); nothing
+ * jumps into or out of them; {{item}} is used only in them; no For each inside another.
+ */
+export function loopProblem(steps: WorkflowStep[]): string | undefined {
+  for (const [i, s] of steps.entries()) {
+    const n = i + 1;
+    const loop = loopOf(steps, i);
+    if (/\{\{item(?:\.[\w-]+)*\}\}/i.test(templateOf(s)) && !loop)
+      return 'Step ' + n + ' uses {{item}}, so it must be one of the steps a For each step repeats.';
+    if (s.kind === 'check') {
+      for (const t of [s.yes, s.no]) if (typeof t === 'number' && loopOf(steps, t - 1) !== loop)
+        return 'Step ' + n + ' cannot jump ' + (loop ? 'out of' : 'into') + ' the steps a For each step repeats. Jump to the For each step itself instead.';
+    }
+    if (s.kind === 'approval' && typeof s.no === 'number' && loopOf(steps, s.no - 1) !== loop)
+      return 'Step ' + n + ' cannot go ' + (loop ? 'out of' : 'into') + ' the steps a For each step repeats.';
+    if (s.kind === 'foreach') {
+      if (!Number.isInteger(s.until) || s.until <= n || s.until > steps.length) return 'Step ' + n + ' (For each) needs at least one step after it to repeat.';
+      if (loop) return 'Step ' + n + ': a For each step cannot be inside another one.';
+    }
+    if (!loop) {
+      continue;
+    }
+    // Inside a loop: it runs after the For each step, steps of the loop, or steps the For each step runs after.
+    const outside = ancestorsOf(steps, loop - 1);
+    const deps = depsOf(steps, i);
+    if (!deps.length || deps.some((d) => d !== loop && loopOf(steps, d - 1) !== loop && !outside.has(d)))
+      return 'Step ' + n + ' is repeated by step ' + loop + ' (For each), so it can only run after step ' + loop + ' or other steps it repeats.';
+    if (!deps.some((d) => d === loop || loopOf(steps, d - 1) === loop))
+      return 'Step ' + n + ' is repeated by step ' + loop + ' (For each), so it must run after step ' + loop + ' or a step it repeats.';
+  }
+}
 
 /** Free links: some step chooses what it runs after. Then every step has its own list and none starts "together". */
 export const linked = (steps: WorkflowStep[]) => steps.some((s) => Array.isArray(s.after));
@@ -93,10 +157,11 @@ export function linkProblem(steps: WorkflowStep[]): string | undefined {
       return 'Step ' + n + ' can only run after steps above it. Move it down, or change what it runs after.';
     const before = ancestorsOf(steps, i);
     const need = (k: number, what: string) => before.has(k) ? undefined : 'Step ' + n + ' uses ' + what + ' of step ' + k + ', so it must run after it. Add step ' + k + ' to its Runs after, or to a step it runs after.';
-    let p = s.kind === 'check' ? need(s.source, 'the answer') : s.kind === 'agent' && s.sameAs ? need(s.sameAs, 'the chat') : undefined;
+    let p = s.kind === 'check' ? need(s.source, 'the answer') : s.kind === 'agent' && s.sameAs ? need(s.sameAs, 'the chat')
+      : s.kind === 'snapshot' && s.action !== 'create' && s.of ? need(s.of, 'the snapshot') : undefined;
     if (p) return p;
     for (const [, key, k] of templateOf(s).matchAll(templateTokens)) {
-      if (key.toLowerCase() === 'project') continue;
+      if (runToken(key)) continue;
       const from = k ? Number(k) : previousOf(steps, i);
       if (!from) return 'Step ' + n + ' starts with the workflow, so it has no previous result. Choose what it runs after.';
       p = need(from, 'the result');
@@ -187,13 +252,37 @@ export function previewStep(step: WorkflowStep, number: number, cwd: string, pre
   // Repeated paths in a received template must not expand without a bound in the renderer.
   let paths = 0;
   const msg = templateOf(step).trim().replace(templateTokens, (_, key, n, field) => {
-    if (key.toLowerCase() !== 'project') return '(' + (field ? 'the field ' + field.slice(1) + ' of ' : '') + 'the answer of step ' + (n ? Number(n) : previous ?? number - 1) + ' goes here)';
+    const of = field ? 'the field ' + field.slice(1) + ' of ' : '';
+    if (/^trigger$/i.test(key)) return '(' + of + 'what started the run goes here)';
+    if (/^item$/i.test(key)) return '(' + of + 'the item For each is at goes here)';
+    if (key.toLowerCase() !== 'project') return '(' + of + 'the answer of step ' + (n ? Number(n) : previous ?? number - 1) + ' goes here)';
     paths += cwd.length;
     return paths > 20_000 ? '' : cwd || '(project chosen before running)';
   });
   if (paths > 20_000) return 'The project paths alone exceed 20,000 characters. Shorten this message.';
+  const fill = (t: string) => t.trim().replace(templateTokens, (_, key, n, field) => {
+    const of = field ? 'the field ' + field.slice(1) + ' of ' : '';
+    if (/^trigger$/i.test(key)) return '(' + of + 'what started the run)';
+    if (/^item$/i.test(key)) return '(' + of + 'the item)';
+    if (key.toLowerCase() === 'project') return cwd || '(project)';
+    return '(' + of + 'the answer of step ' + (n ? Number(n) : previous ?? number - 1) + ')';
+  });
+  if (step.kind === 'snapshot') {
+    const vm = 'the VM of ' + (fill(step.server) || '…');
+    if (step.action === 'create') return 'Makes a Proxmox snapshot of ' + vm + ' (iAgentHub finds the VM on the Proxmox hosts of Server access).' + (step.continueOnError ? ' Goes on if it fails.' : '');
+    const of = step.of ? 'the snapshot step ' + step.of + ' made' : '…';
+    return (step.action === 'rollback' ? 'Rolls ' + vm + ' back to ' + of + '. What changed on it since then is lost.' : 'Removes ' + of + ' from ' + vm + '.') + (step.continueOnError ? ' Goes on if it fails.' : '');
+  }
+  if (step.kind === 'foreach')
+    return 'For each item of: ' + (fill(step.list) || '…') + '\nRuns step' + (step.until > number + 1 ? 's ' + (number + 1) + ' to ' + step.until : ' ' + (number + 1)) + ' once for each item, one item after another; they use it as {{item}}.' + (step.continueOnError ? ' Goes on with the next item if a step fails.' : ' Stops at the first item that fails.');
+  if (step.kind === 'email')
+    return 'Sends an email through ' + (step.via === 'gmail' ? 'Gmail' : 'Outlook') + ' to ' + (step.to.trim() || '…') + (step.cc?.trim() ? ', cc ' + step.cc.trim() : '') + '\nSubject: ' + (fill(step.subject) || '…') + '\n\n' + fill(step.message);
+  if (step.kind === 'approval') {
+    const no = step.no === 'stop' ? 'the run stops' : step.no === 'next' ? 'it goes on anyway' : 'it goes to step ' + step.no;
+    return 'Waits for your OK in iAgentHub and on Telegram, at most ' + step.timeout + ' minutes: ' + (fill(step.message) || '…') + '\nIf you say no, or nobody answers in time, ' + no + '.';
+  }
   if (step.kind === 'save') return (step.to === 'notes' ? 'Adds a project note: ' : (step.append ? 'Adds to ' : 'Writes ') + (step.path.trim() || '…') + ': ') + msg;
-  if (step.kind === 'server') return 'Runs on ' + (step.server.trim() || '…') + ': ' + (msg || '…') + (step.continueOnError ? ' Goes on if it fails.' : '');
+  if (step.kind === 'server') return 'Runs on ' + (fill(step.server) || '…') + ': ' + (fill(step.command) || '…') + (step.continueOnError ? ' Goes on if it fails.' : '');
   if (step.kind === 'http') {
     // Every header it sends, with how long its value is: a value may be a key, so it is not shown here.
     const headers = (step.headers ?? '').split('\n').map((l) => l.trim()).filter(Boolean)
@@ -235,7 +324,7 @@ export function groupProblem(steps: WorkflowStep[]) {
     if ((s.sameAs && s.sameAs > first) || steps.slice(first, i).some((_, k) => chatRoot(steps, first + k + 1) === chatRoot(steps, i + 1)))
       return 'Step ' + (i + 1) + ' needs a separate chat to run in parallel.';
     for (const [, token, n] of s.message.matchAll(templateTokens)) {
-      if (token.toLowerCase() !== 'project' && (n ? Number(n) : i) > first)
+      if (!runToken(token) && (n ? Number(n) : i) > first)
         return 'Step ' + (i + 1) + ' cannot use an answer from its own parallel group.';
     }
   }
@@ -259,8 +348,13 @@ export function reorderSteps(steps: WorkflowStep[], index: number, to?: number):
     const s = Array.isArray(old.after) ? { ...old, after: links(old.after) } : old;
     if (s.kind === 'check') return { ...s, source: ref(s.source), yes: action(s.yes), no: action(s.no) };
     if (s.kind === 'data') return s;
-    if (s.kind === 'server') return { ...s, command: retarget(s.command) };
+    if (s.kind === 'server') return { ...s, server: retarget(s.server), command: retarget(s.command) };
     if (s.kind === 'http') return s.body === undefined ? s : { ...s, body: retarget(s.body) };
+    if (s.kind === 'snapshot') return { ...s, server: retarget(s.server), ...(s.of ? { of: ref(s.of) } : {}) };
+    // A removed last step of a loop: the loop ends at the step before it.
+    if (s.kind === 'foreach') return { ...s, list: retarget(s.list), until: ref(s.until) || ref(s.until - 1) };
+    if (s.kind === 'email') return { ...s, subject: retarget(s.subject), message: retarget(s.message) };
+    if (s.kind === 'approval') return { ...s, message: retarget(s.message), no: action(s.no) };
     const message = retarget(s.message);
     // A card only stays linked to a neighbour from its original group.
     const linked = !Array.isArray(s.after) && i > 0 && !/\{\{previous\}\}/i.test(message) &&

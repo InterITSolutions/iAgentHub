@@ -207,6 +207,8 @@ export class OpenChats {
       return { status: 400, text: `Model "${model}" is not on the list for ${agent}. Leave it empty for the default, or see /chats/models.` };
     const task = String(raw.task ?? '').trim();
     if (!task) return { status: 400, text: '"task" is empty.' };
+    // The user approves the whole task, so it must fit in the question.
+    if (task.length > 3000) return { status: 400, text: '"task" is longer than 3000 characters. Put the long part in a file in the folder and name the file in the task.' };
     const separate = raw.separate === true;
     if (target && separate) return { status: 400, text: 'Separate working copies are only available here.' };
     const remoteNames = this.remoteNames(c.hubId);

@@ -7,6 +7,7 @@ import { AccessPanel } from './Access';
 import { GooglePanel } from './Google';
 import { MicrosoftPanel } from './Microsoft';
 import { IMonitoringPanel } from './IMonitoring';
+import { WebhooksPanel } from './Webhooks';
 import { AgentsPanel } from './Agents';
 import { PromptsPanel, TelegramPanel, UpdatesPanel } from './Extras';
 import { SetupPanel } from './Setup';
@@ -21,7 +22,7 @@ import { DictationPanel } from './Dictation';
 import { ProjectNotesPanel } from './ProjectNotes';
 import { dateLabel, formatBytes } from './util';
 
-type Section = 'llm' | 'notes' | 'dictation' | 'browser' | 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'roles' | 'updates' | 'programs' | 'github' | 'access' | 'imonitoring' | 'google' | 'microsoft' | 'projects' | 'status' | 'terminal' | 'about';
+type Section = 'llm' | 'notes' | 'dictation' | 'browser' | 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'roles' | 'updates' | 'programs' | 'github' | 'access' | 'imonitoring' | 'webhooks' | 'google' | 'microsoft' | 'projects' | 'status' | 'terminal' | 'about';
 
 /** Settings in groups: what the app does, the agents, the accounts it connects to, where data is kept, and the app itself.
  *  Workflows, scheduled tasks and statistics are not settings: they have pages of their own (Automation.tsx, Daily.tsx). */
@@ -42,6 +43,7 @@ export const SECTIONS: { id: Section; label: string; group: string }[] = [
   { id: 'telegram', label: 'Telegram', group: 'Connections' },
   { id: 'access', label: 'Server access', group: 'Connections' },
   { id: 'imonitoring', label: 'iMonitoring', group: 'Connections' },
+  { id: 'webhooks', label: 'Webhooks', group: 'Connections' },
   { id: 'storage', label: 'Where data is stored', group: 'Data' },
   { id: 'devices', label: 'Devices', group: 'Data' },
   { id: 'programs', label: 'Programs', group: 'iAgentHub' },
@@ -603,6 +605,7 @@ export function SettingsModal({
           {section === 'google' && <GooglePanel />}
           {section === 'microsoft' && <MicrosoftPanel />}
           {section === 'imonitoring' && <IMonitoringPanel prefs={prefs} />}
+          {section === 'webhooks' && <WebhooksPanel />}
           {section === 'projects' && <ProjectsSection prefs={prefs} onPrefs={onPrefs} />}
           {section === 'status' && <StatusSection hooks={hooks} onHooks={onHooks} />}
           {section === 'terminal' && <TerminalSection prefs={prefs} onPrefs={onPrefs} />}

@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.6.87 (23 Dec 2026)
+
+- Everything of 1.6.86, which was not released on its own: Telegram voice messages show only the text that was heard
+- Workflows: new step For each runs the steps after it once for each item of a list (servers, alarms, files), with {{item}}
+- Workflows: new step Snapshot makes a Proxmox snapshot of a server before a change, and a later step rolls back to exactly that one or removes it; iAgentHub finds the VM itself
+- Workflows: new step Approval waits for your OK in the run or on Telegram with buttons; on no or no answer in time it stops, goes on or goes to a step
+- Workflows: new step Email sends an email with the Gmail or Outlook connector of Claude to the people written in the step, from a chat that only reads
+- Workflows: an agent step can use one of your roles, such as Exchange admin, with its instructions, model and reads only
+- Workflows can start by themselves on new iMonitoring alarms or an incoming webhook, set on each computer; {{trigger}} holds what started them and Started by in the run shows it
+- Settings → Webhooks: turn the listener on, choose where it listens and see the last 100 calls
+- New example: Patch servers one by one (approval, snapshot, update, roll back or remove, email)
+- sudo in an agent command: the password is given to sudo once and removed before the command runs, sudo forgets the sign-in when it ends, and a password in the output shows as ********
+- Approvals show the whole task of a new chat or a maintenance time; longer than 3000 characters is refused
+- The approval card on the Overview page shows the server address and the whole command, and does not add a server to the agent list
+- Read-only checks on Windows servers: gpresult only with switches that print, wevtutil without saving bookmarks, - and / switches checked alike
+- Gemini: the file guard checks every file a tool names and asks when it can not see the file; a task with special signs goes to Gemini in a file
+- Sync keeps a role reads only when the other computer runs a version without that setting
+- README: For each, Snapshot, Approval, Email, roles in steps, starting by itself, webhooks, sudo and approvals
+
 ## 1.6.86 (22 Dec 2026)
 
 - Telegram voice messages: the message with Send and Cancel shows only the text that was heard, without Heard: in front of it

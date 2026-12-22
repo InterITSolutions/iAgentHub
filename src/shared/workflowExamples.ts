@@ -55,4 +55,18 @@ export const WORKFLOW_EXAMPLES: { name: string; desc: string; steps: WorkflowSte
       { kind: 'notify', message: 'Server updates: {{step 3.summary}}', after: [5, 6] },
     ],
   },
+  {
+    name: 'Patch servers one by one',
+    desc: 'After your OK, each server of the list gets a Proxmox snapshot, then its updates. When an update fails it rolls back to the snapshot, else the snapshot is removed. At the end you get an email with the result.',
+    steps: [
+      { kind: 'approval', message: 'Patch these servers now? Each one gets a snapshot first.', timeout: 120, no: 'stop', after: [] },
+      { kind: 'foreach', list: 'web-01\nweb-02', until: 7, continueOnError: true, after: [1] },
+      { kind: 'snapshot', server: '{{item}}', action: 'create', after: [2] },
+      { kind: 'server', server: '{{item}}', command: 'sudo apt-get update && sudo apt-get -y upgrade', timeout: 600, continueOnError: true, after: [3] },
+      { kind: 'check', source: 4, text: '[exit 0]', negate: false, yes: 'next', no: 7, maxJumps: 1, after: [4] },
+      { kind: 'snapshot', server: '{{item}}', action: 'remove', of: 3, after: [5] },
+      { kind: 'snapshot', server: '{{item}}', action: 'rollback', of: 3, after: [5] },
+      { kind: 'email', via: 'outlook', to: '', subject: 'Server updates', message: 'What each server gave:\n{{step 2}}', after: [2] },
+    ],
+  },
 ];

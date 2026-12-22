@@ -1,23 +1,30 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { agentChoiceLabel, AGENT_KINDS, AGENT_LABEL } from '../shared/agents';
-import type { DevicePeer, AgentChoice, AgentKind, SavedWorkflow, TeamModel, Workflow, WorkflowAction, WorkflowHttpMethod, WorkflowRun, WorkflowState, WorkflowStep, WorkflowStepRun } from '../shared/types';
+import type { AgentRole, DevicePeer, AgentChoice, AgentKind, SavedWorkflow, TeamModel, Workflow, WorkflowAction, WorkflowHttpMethod, WorkflowRun, WorkflowState, WorkflowStep, WorkflowStepRun } from '../shared/types';
 import { WORKFLOW_EXAMPLES as EXAMPLES } from '../shared/workflowExamples';
 import {
-  ancestorsOf, dataText, depsOf, groupStart, groupEnd, groupProblem, hasResult, levelsOf, linked, linkProblem, previewStep, previousOf, reorderSteps,
+  ancestorsOf, dataText, depsOf, groupStart, groupEnd, groupProblem, hasResult, levelsOf, linked, linkProblem, loopOf, loopProblem, previewStep, previousOf, reorderSteps,
   ruleText, together, withLinks,
 } from '../shared/workflowSteps';
 import { errorText, hub } from './api';
 import { ConfirmButton } from './ui';
 import { dateLabel } from './util';
+import { visible } from '../shared/visible';
+import { TriggerEditor } from './WorkflowTriggers';
 import './workflows.css';
 
 const Peers = createContext<DevicePeer[]>([]);
 const computer = (peers: DevicePeer[], id?: string) => id ? peers.find((p) => p.id === id)?.name || 'Unavailable computer' : 'This computer';
 const agentStep = (agent: AgentKind): WorkflowStep => ({ kind: 'agent', agent, model: '', ask: false, message: '' });
-const labels = { agent: 'Agent', check: 'Check', notify: 'Notify', data: 'Get data', save: 'Save', server: 'Run on server', http: 'HTTP request' };
-const ICON = { agent: 'a', check: '◇', notify: '✉', data: '⇣', save: '⇓', server: '>', http: '⇄' };
-/** The text of a step that has one (agent, notify, save), the command of a server step, the body of a web request. */
-const textOf = (s: WorkflowStep) => s.kind === 'server' ? s.command : s.kind === 'http' ? s.body ?? '' : 'message' in s ? s.message : '';
+const labels = {
+  agent: 'Agent', check: 'Check', notify: 'Notify', data: 'Get data', save: 'Save', server: 'Run on server', http: 'HTTP request',
+  snapshot: 'Snapshot', foreach: 'For each', email: 'Email', approval: 'Approval',
+};
+const ICON = { agent: 'a', check: '◇', notify: '✉', data: '⇣', save: '⇓', server: '>', http: '⇄', snapshot: '◷', foreach: '↻', email: '@', approval: '✓' };
+/** The main text of a step: a message, the command of a server step, the body of a web request, the list of a For each. */
+const textOf = (s: WorkflowStep) => s.kind === 'server' ? s.command : s.kind === 'http' ? s.body ?? '' : s.kind === 'snapshot' ? s.server
+  : s.kind === 'foreach' ? s.list : s.kind === 'email' ? s.subject : 'message' in s ? s.message : '';
+const SNAP_ACTION = { create: 'Make a snapshot', rollback: 'Roll back to it', remove: 'Remove it' };
 const METHODS: WorkflowHttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 /** What the + menus offer. */
 const KINDS: { kind: WorkflowStep['kind']; text: string }[] = [
@@ -26,6 +33,10 @@ const KINDS: { kind: WorkflowStep['kind']; text: string }[] = [
   { kind: 'data', text: 'iMonitoring, a web address or a file' },
   { kind: 'server', text: 'A command over SSH or PowerShell' },
   { kind: 'http', text: 'A webhook or an API call' },
+  { kind: 'foreach', text: 'Repeat the next steps for each item of a list' },
+  { kind: 'snapshot', text: 'Proxmox snapshot of a server, or roll back' },
+  { kind: 'approval', text: 'Wait for my OK, also on Telegram' },
+  { kind: 'email', text: 'Send an email with Gmail or Outlook' },
   { kind: 'save', text: 'To a file or the project notes' },
   { kind: 'notify', text: 'Tell me' },
 ];
@@ -41,6 +52,10 @@ const HINT = {
   save: 'Keeps a result: writes it to a file in the project or adds it to the project notes.',
   server: 'Runs a command on a server from Settings → Server access, with its approvals, and passes on the output.',
   http: 'Calls a web address: a webhook or an API, with GET, POST, PUT, PATCH or DELETE. The answer is its result.',
+  snapshot: 'Makes a Proxmox snapshot of a server\'s VM before a change, and can roll back to it or remove it afterwards.',
+  foreach: 'Runs the steps after it once for each item of a list, one item after another: servers, alarms, files.',
+  email: 'Sends an email to the people you write here, with the Gmail or Outlook connector of Claude.',
+  approval: 'Waits for your OK, in iAgentHub and on Telegram, before the next steps run.',
 };
 
 const RUN_LABEL: Record<WorkflowRun['status'], string> = { running: 'Running', paused: 'Paused', stopped: 'Stopped', done: 'Done' };
@@ -228,7 +243,9 @@ function StepFields({ step, steps, index, models, change }: {
       </>
     );
   }
-  if (step.kind === 'server' || step.kind === 'http') return <CallFields step={step} index={index} before={before} previous={previousOf(steps, index)} change={change} />;
+  if (step.kind === 'server' || step.kind === 'http') return <CallFields step={step} steps={steps} index={index} before={before} previous={previousOf(steps, index)} change={change} />;
+  if (step.kind === 'snapshot' || step.kind === 'foreach' || step.kind === 'email' || step.kind === 'approval')
+    return <MoreFields step={step} steps={steps} index={index} before={before} change={change} />;
   const insert = (token: string) => {
     const el = input.current;
     if (!el) return;
@@ -320,7 +337,8 @@ function StepFields({ step, steps, index, models, change }: {
         <span>{step.kind === 'agent' ? 'Message' : step.kind === 'save' ? 'What to save' : 'Notification · also sent to linked, enabled Telegram'}</span>
         <textarea rows={3} ref={input} value={step.message} maxLength={20000} placeholder={step.kind === 'agent' ? 'What should the agent do in this step?' : step.kind === 'save' ? 'e.g. {{previous}}' : 'What should the notification say?'} onChange={(e) => change({ ...step, message: e.target.value })} />
       </label>
-      <Insert index={index} before={before} previous={together(step) ? 0 : previousOf(steps, index)} insert={insert} />
+      <Insert index={index} before={before} previous={together(step) ? 0 : previousOf(steps, index)} insert={insert} item={loopOf(steps, index) > 0} />
+      {step.kind === 'agent' && step.sameAs === undefined && !step.peerId && step.agent !== 'auto' && <RoleField step={step} change={change} />}
       {step.kind === 'agent' && (
         <div className="wf-files">
           <div className="wf-line">
@@ -355,12 +373,43 @@ function StepFields({ step, steps, index, models, change }: {
   );
 }
 
+let roleList: AgentRole[] | null = null;
+
+/** An agent role for the new chat of this step: its instructions, read-only and model. */
+function RoleField({ step, change }: { step: Extract<WorkflowStep, { kind: 'agent' }>; change: (s: WorkflowStep) => void }) {
+  const [roles, setRoles] = useState(roleList ?? []);
+  useEffect(() => {
+    void hub.roles().then((l) => { roleList = l; setRoles(l); }).catch(() => {});
+    return hub.onRoles((l) => { roleList = l; setRoles(l); });
+  }, []);
+  const role = roles.find((r) => r.id === step.role);
+  return (
+    <div className="wf-fields">
+      <label className="field wf-grow">
+        <span>Role · optional</span>
+        <select value={step.role ?? ''} onChange={(e) => {
+          const r = roles.find((x) => x.id === e.target.value);
+          // A role brings its agent; its model is used when this step has none.
+          change({ ...step, role: r?.id, ...(r ? { agent: r.agent, model: '' } : {}) });
+        }}>
+          <option value="">No role</option>
+          {step.role && !role && <option value={step.role} disabled>A role not saved here</option>}
+          {roles.map((r) => <option key={r.id} value={r.id}>{r.name}{r.readOnly ? ' · reads only' : ''} · {AGENT_LABEL[r.agent]}</option>)}
+        </select>
+      </label>
+      {role && <p className="wf-sentence wf-grow">{role.instructions.slice(0, 220)}{role.instructions.length > 220 ? '…' : ''}{role.model && role.agent === step.agent && !step.model ? ` Model: ${role.model}.` : ''}</p>}
+    </div>
+  );
+}
+
 /** Buttons that put the project folder or a result of an earlier step into a text. */
-function Insert({ index, before, previous, insert }: { index: number; before: Set<number>; previous: number; insert: (t: string) => void }) {
+function Insert({ index, before, previous, insert, item }: { index: number; before: Set<number>; previous: number; insert: (t: string) => void; item?: boolean }) {
   return (
     <div className="wf-line wf-insert">
       <span className="muted">Insert</span>
       <button className="chip" title="The project folder of the run" onClick={() => insert('{{project}}')}>Project</button>
+      {item && <button className="chip" title="The item of the list that For each is at" onClick={() => insert('{{item}}')}>Item</button>}
+      <button className="chip" title="What started the run: the alarms or the webhook's body (empty when started by hand). A JSON field as {{trigger.name}}." onClick={() => insert('{{trigger}}')}>Trigger</button>
       {index > 0 && <>
         <button className="chip" disabled={!previous || !before.has(previous)} title={previous ? `The last answer of step ${previous}` : 'This step starts with the workflow'} onClick={() => insert('{{previous}}')}>Previous result</button>
         <select aria-label="Insert a step result" title="The last answer of a step" value="" onChange={(e) => insert(`{{step ${e.target.value}}}`)}>
@@ -376,8 +425,9 @@ function Insert({ index, before, previous, insert }: { index: number; before: Se
 let serverNames: string[] | null = null;
 
 /** Run on server and HTTP request: what they reach, and the text that may use results. */
-function CallFields({ step, index, before, previous, change }: {
+function CallFields({ step, steps, index, before, previous, change }: {
   step: Extract<WorkflowStep, { kind: 'server' | 'http' }>;
+  steps: WorkflowStep[];
   index: number;
   before: Set<number>;
   previous: number;
@@ -452,9 +502,10 @@ function CallFields({ step, index, before, previous, change }: {
             <textarea rows={step.kind === 'server' ? 3 : 4} ref={input} value={text} maxLength={20000} spellCheck={false} className="wf-code"
               placeholder={step.kind === 'server' ? 'e.g. systemctl status nginx --no-pager' : 'e.g. {"text": "{{previous}}"}'} onChange={(e) => put(e.target.value)} />
           </label>
-          <Insert index={index} before={before} previous={previous} insert={insert} />
+          <Insert index={index} before={before} previous={previous} insert={insert} item={loopOf(steps, index) > 0} />
         </>
       )}
+      {step.kind === 'server' && loopOf(steps, index) > 0 && <p className="wf-sentence">Write <code>{'{{item}}'}</code> as the server to run it on each server of the list.</p>}
       <label className="check">
         <input type="checkbox" checked={!!step.continueOnError} onChange={(e) => change({ ...step, continueOnError: e.target.checked || undefined })} />
         <span>{step.kind === 'server' ? 'Go on when the command fails' : 'Go on when the answer is an error'}
@@ -465,6 +516,188 @@ function CallFields({ step, index, before, previous, change }: {
         {step.kind === 'server'
           ? <>SSH, or PowerShell on a Windows server. It runs with the approvals of Settings → Server access, as for an agent; a command that uses results of other steps always asks you first. Later steps use the output as <code>{`{{step ${index + 1}}}`}</code>.</>
           : <>The address is fixed; the body can use results. In a JSON body a result goes between quotes and is escaped for you: <code>{'{"text": "{{previous}}"}'}</code>. Headers are saved with the workflow, so they go to your paired computers too. The answer, at most 1 MB, is <code>{`{{step ${index + 1}}}`}</code>; a JSON field of it <code>{`{{step ${index + 1}.id}}`}</code>.</>}
+      </p>
+    </>
+  );
+}
+
+/** A text that results can be filled into, with the Insert buttons. */
+function Templated({ label, value, set, rows = 3, max = 20000, placeholder, index, steps, before, code }: {
+  label: string; value: string; set: (t: string) => void; rows?: number; max?: number; placeholder?: string;
+  index: number; steps: WorkflowStep[]; before: Set<number>; code?: boolean;
+}) {
+  const input = useRef<HTMLTextAreaElement>(null);
+  const insert = (token: string) => {
+    const el = input.current;
+    if (!el) return;
+    const pos = el.selectionStart;
+    const next = value.slice(0, pos) + token + value.slice(el.selectionEnd);
+    if (next.length > max) return;
+    set(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(pos + token.length, pos + token.length);
+    });
+  };
+  return (
+    <>
+      <label className="field">
+        <span>{label}</span>
+        <textarea rows={rows} ref={input} value={value} maxLength={max} placeholder={placeholder} spellCheck={!code} className={code ? 'wf-code' : undefined} onChange={(e) => set(e.target.value)} />
+      </label>
+      <Insert index={index} before={before} previous={previousOf(steps, index)} insert={insert} item={loopOf(steps, index) > 0} />
+    </>
+  );
+}
+
+/** Snapshot, For each, Email and Approval. */
+function MoreFields({ step, steps, index, before, change }: {
+  step: Extract<WorkflowStep, { kind: 'snapshot' | 'foreach' | 'email' | 'approval' }>;
+  steps: WorkflowStep[];
+  index: number;
+  before: Set<number>;
+  change: (s: WorkflowStep) => void;
+}) {
+  const [names, setNames] = useState(serverNames ?? []);
+  useEffect(() => {
+    if (step.kind !== 'snapshot' || serverNames) return;
+    void hub.access().then((st) => {
+      serverNames = (st.entries ?? []).filter((e) => st.allowed.includes(e.id) && e.type !== 'WebBrowser').map((e) => e.name).sort((a, b) => a.localeCompare(b));
+      setNames(serverNames);
+    }).catch(() => {});
+  }, [step.kind]);
+  const n = index + 1;
+  const inLoop = loopOf(steps, index) > 0;
+  if (step.kind === 'snapshot') {
+    const makers = steps.slice(0, index).flatMap((s, k) => s.kind === 'snapshot' && s.action === 'create' && before.has(k + 1) ? [k + 1] : []);
+    return (
+      <>
+        <div className="wf-fields">
+          <label className="field">
+            <span>What</span>
+            <select value={step.action} onChange={(e) => {
+              const action = e.target.value as 'create' | 'rollback' | 'remove';
+              const of = action === 'create' ? undefined : step.of ?? makers[makers.length - 1];
+              const made = of ? steps[of - 1] : undefined;
+              change({ ...step, action, of, ...(made?.kind === 'snapshot' ? { server: made.server } : {}) });
+            }}>
+              <option value="create">{SNAP_ACTION.create}</option>
+              <option value="rollback" disabled={!makers.length}>Roll back to a snapshot</option>
+              <option value="remove" disabled={!makers.length}>Remove a snapshot</option>
+            </select>
+          </label>
+          {step.action === 'create' ? (
+            <label className="field wf-grow">
+              <span>Server</span>
+              <input list={'wf-snap-' + index} maxLength={200} value={step.server} placeholder={inLoop ? '{{item}}' : names[0] ?? 'Name of the server'} onChange={(e) => change({ ...step, server: e.target.value })} />
+              <datalist id={'wf-snap-' + index}>{names.map((x) => <option key={x} value={x} />)}</datalist>
+            </label>
+          ) : (
+            <label className="field wf-grow">
+              <span>The snapshot of</span>
+              <select value={step.of ?? ''} onChange={(e) => {
+                const of = Number(e.target.value);
+                const made = steps[of - 1];
+                change({ ...step, of, ...(made?.kind === 'snapshot' ? { server: made.server } : {}) });
+              }}>
+                {!step.of && <option value="" disabled>Choose the step that made it</option>}
+                {makers.map((k) => { const m = steps[k - 1]; return <option key={k} value={k}>Step {k} · {m.kind === 'snapshot' ? m.server || '…' : ''}</option>; })}
+              </select>
+            </label>
+          )}
+        </div>
+        <label className="check">
+          <input type="checkbox" checked={!!step.continueOnError} onChange={(e) => change({ ...step, continueOnError: e.target.checked || undefined })} />
+          <span>Go on when it fails<small>Otherwise the run pauses there.</small></span>
+        </label>
+        <p className="wf-sentence">
+          {step.action === 'create'
+            ? <>iAgentHub finds the server's VM itself on the Proxmox hosts ticked in Settings → Server access (the entry with port 8006), by its address or its name, and makes a snapshot named iagenthub-wf-…, with the approvals of that host. Later steps can roll back to it or remove it.{inLoop ? <> Write <code>{'{{item}}'}</code> to make one for each server of the list.</> : null}</>
+            : step.action === 'rollback'
+              ? <>Puts the VM back exactly as it was when the snapshot was made: everything changed since then is lost. It always asks you first, for exactly this.</>
+              : <>Removes the snapshot when it is no longer needed, for example after a Check found that all works.</>}
+        </p>
+      </>
+    );
+  }
+  if (step.kind === 'foreach') {
+    const last = steps.length;
+    return (
+      <>
+        <Templated label="List · one item per line, or a JSON list" value={step.list} set={(list) => change({ ...step, list })} rows={4}
+          placeholder={'web-01\nweb-02\nweb-03\n\nor {{step 1.servers}}'} index={index} steps={steps} before={before} code />
+        <div className="wf-fields">
+          <label className="field">
+            <span>Repeats steps {n + 1} to</span>
+            <select value={step.until} onChange={(e) => change({ ...step, until: Number(e.target.value) })}>
+              {step.until <= n || step.until > last ? <option value={step.until} disabled>Add a step after it first</option> : null}
+              {steps.map((_, k) => k + 1).filter((k) => k > n).map((k) => <option key={k} value={k}>Step {k}</option>)}
+            </select>
+          </label>
+        </div>
+        <label className="check">
+          <input type="checkbox" checked={!!step.continueOnError} onChange={(e) => change({ ...step, continueOnError: e.target.checked || undefined })} />
+          <span>Go on with the next item when a step fails<small>Otherwise the run pauses at the item that failed.</small></span>
+        </label>
+        <p className="wf-sentence">
+          For each item, steps {n + 1} to {Math.max(step.until, n + 1)} run again from the start, one item after another, and use it as <code>{'{{item}}'}</code> (a JSON item also as <code>{'{{item.name}}'}</code>). At most 100 items.
+          Steps that run after step {n} and come after step {Math.max(step.until, n + 1)} start when all items are done; they get what each item gave as <code>{`{{step ${n}}}`}</code>.
+          A list written here may name servers, so their commands run with the usual approvals; when the list comes from a result, each command with <code>{'{{item}}'}</code> asks you first.
+        </p>
+      </>
+    );
+  }
+  if (step.kind === 'email') {
+    return (
+      <>
+        <div className="wf-fields">
+          <label className="field">
+            <span>Send with</span>
+            <select value={step.via} onChange={(e) => change({ ...step, via: e.target.value === 'gmail' ? 'gmail' : 'outlook' })}>
+              <option value="outlook">Outlook (Microsoft 365)</option>
+              <option value="gmail">Gmail</option>
+            </select>
+          </label>
+          <label className="field wf-grow">
+            <span>To · up to 10, separated by commas</span>
+            <input maxLength={2000} value={step.to} placeholder="name@example.com" onChange={(e) => change({ ...step, to: e.target.value })} />
+          </label>
+          <label className="field wf-grow">
+            <span>Cc · optional</span>
+            <input maxLength={2000} value={step.cc ?? ''} onChange={(e) => change({ ...step, cc: e.target.value || undefined })} />
+          </label>
+        </div>
+        <label className="field">
+          <span>Subject</span>
+          <input maxLength={300} value={step.subject} placeholder="e.g. Night updates: {{previous}}" onChange={(e) => change({ ...step, subject: e.target.value.replace(/[\r\n]+/g, ' ') })} />
+        </label>
+        <Templated label="Text" value={step.message} set={(message) => change({ ...step, message })} rows={5} placeholder="e.g. {{previous}}" index={index} steps={steps} before={before} />
+        <p className="wf-sentence">
+          A Claude chat sends exactly this email with the {step.via === 'gmail' ? 'Gmail' : 'Outlook'} connector, which must be connected in Claude. The recipients are written here, never taken from a result. Sending asks you first, as for any chat; your signature is added as usual.
+        </p>
+      </>
+    );
+  }
+  const branch = (v: string): WorkflowAction => v === 'next' || v === 'stop' ? v : Number(v);
+  return (
+    <>
+      <Templated label="Question" value={step.message} set={(message) => change({ ...step, message })} rows={3} max={4000} placeholder="e.g. Install these updates? {{previous}}" index={index} steps={steps} before={before} />
+      <div className="wf-fields">
+        <label className="field">
+          <span>Wait at most · minutes</span>
+          <input type="number" min={1} max={1440} value={step.timeout || ''} onChange={(e) => change({ ...step, timeout: Number(e.target.value) })} />
+        </label>
+        <label className="field">
+          <span>On no, or no answer in time</span>
+          <select value={step.no} onChange={(e) => change({ ...step, no: branch(e.target.value) })}>
+            <option value="stop">Stop the run</option>
+            <option value="next">Go on anyway</option>
+            {steps.map((_, k) => <option key={k} value={k + 1}>Go to step {k + 1}</option>)}
+          </select>
+        </label>
+      </div>
+      <p className="wf-sentence">
+        Shows the question in iAgentHub (the run has Approve and Not approved) and on Telegram with buttons, when Telegram approvals are on. The result is approved, not approved or no answer, so a Check after it can read it.
       </p>
     </>
   );
@@ -540,16 +773,23 @@ function Node({ steps, i, selected, select, status }: {
     : s.kind === 'data' ? (s.source === 'imon' ? 'iMonitoring' : s.source === 'url' ? 'web address' : 'project file')
     : s.kind === 'save' ? (s.to === 'notes' ? 'project notes' : s.path || 'file')
     : s.kind === 'server' ? (s.server.trim() || 'No server yet') + (s.continueOnError ? ' · goes on if it fails' : '')
-    : s.kind === 'http' ? s.method + (s.continueOnError ? ' · goes on on errors' : '') : 'in iAgentHub and Telegram';
+    : s.kind === 'http' ? s.method + (s.continueOnError ? ' · goes on on errors' : '')
+    : s.kind === 'snapshot' ? SNAP_ACTION[s.action] + (s.of ? ` of step ${s.of}` : '')
+    : s.kind === 'foreach' ? `repeats steps ${i + 2} to ${s.until}`
+    : s.kind === 'email' ? (s.via === 'gmail' ? 'Gmail' : 'Outlook') + ' · ' + (s.to.trim() || 'no one yet')
+    : s.kind === 'approval' ? `waits up to ${s.timeout} min · on no: ${target(s.no)}` : 'in iAgentHub and Telegram';
+  const loop = loopOf(steps, i);
+  const metaText = (loop ? `↻ for each of step ${loop}` : '') + (loop && meta ? ' · ' : '') + meta;
   const body = s.kind === 'check'
     ? `${ruleText(s)[0].toUpperCase() + ruleText(s).slice(1)} "${s.text.trim() || '…'}"`
     : s.kind === 'data' ? s.target.trim() || 'Nothing to read yet'
     : s.kind === 'http' ? s.url.trim() || 'No address yet'
-    : textOf(s).trim() || (s.kind === 'agent' ? 'No task yet' : s.kind === 'server' ? 'No command yet' : 'No message yet');
+    : s.kind === 'snapshot' ? 'VM of ' + (s.server.trim() || '…')
+    : textOf(s).trim() || (s.kind === 'agent' ? 'No task yet' : s.kind === 'server' ? 'No command yet' : s.kind === 'foreach' ? 'No list yet' : s.kind === 'email' ? 'No subject yet' : 'No message yet');
   return (
     <button
       type="button"
-      className={`wf-node k-${s.kind} ${ag ? 'ag-' + ag : ''} ${selected ? 'on' : ''} ${status ? 'st-' + status : ''}`}
+      className={`wf-node k-${s.kind} ${ag ? 'ag-' + ag : ''} ${selected ? 'on' : ''} ${status ? 'st-' + status : ''} ${loop ? 'in-loop' : ''}`}
       onClick={select}
       aria-pressed={select ? !!selected : undefined}
       aria-label={`Step ${i + 1}: ${title}`}
@@ -560,7 +800,7 @@ function Node({ steps, i, selected, select, status }: {
         <span className="wf-node-title">{title}</span>
         <span className="wf-node-n">{i + 1}</span>
       </span>
-      <span className="wf-node-meta">{meta}</span>
+      <span className="wf-node-meta">{metaText}</span>
       <span className={`wf-node-body ${s.kind !== 'check' && !(s.kind === 'data' ? s.target : s.kind === 'http' ? s.url : textOf(s)).trim() ? 'wf-empty' : ''}`}>{body}</span>
       {s.kind === 'check' && (
         <span className="wf-node-branches">
@@ -592,7 +832,7 @@ function Canvas({ steps, selected, select, add, runs }: {
   const levels = levelsOf(steps);
   const rows: number[][] = [];
   levels.forEach((l, i) => (rows[l] ??= []).push(i));
-  const shape = JSON.stringify([steps.map((_, i) => depsOf(steps, i)), steps.map((s) => s.kind === 'check' ? [s.yes, s.no] : 0), runs?.map((r) => r.status)]);
+  const shape = JSON.stringify([steps.map((_, i) => depsOf(steps, i)), steps.map((s) => s.kind === 'check' ? [s.yes, s.no] : s.kind === 'foreach' ? s.until : 0), runs?.map((r) => r.status)]);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -625,6 +865,16 @@ function Canvas({ steps, selected, select, add, runs }: {
       });
       steps.forEach((s, i) => {
         if (!users.has(i + 1)) down(i + 1, 'end');
+        if (s.kind === 'foreach') {
+          // For each: a dashed line from the last step it repeats back to it.
+          const a = rect(s.until), b = rect(i + 1);
+          if (a && b && s.until > i + 1) {
+            const x1 = a.l, y1 = (a.t + a.b) / 2, x2 = b.l - 5, y2 = (b.t + b.b) / 2;
+            const out = 46 + Math.abs(y2 - y1) / 8;
+            list.push({ key: `${s.until}@${i + 1}`, cls: 'jump loop', d: `M${x1},${y1} C${Math.min(x1, x2) - out},${y1} ${Math.min(x1, x2) - out},${y2} ${x2},${y2}` });
+          }
+          return;
+        }
         if (s.kind !== 'check') return;
         for (const t of new Set([s.yes, s.no])) {
           const a = rect(i + 1), b = typeof t === 'number' ? rect(t) : undefined;
@@ -655,7 +905,7 @@ function Canvas({ steps, selected, select, add, runs }: {
         {lines.list.map((l) => <path key={l.key} className={l.cls} d={l.d} markerEnd="url(#wf-arrow)" />)}
       </svg>
       <div className="wf-slot">
-        <div className="wf-terminal start" data-node="start">Start <span>by hand, or at a set time</span></div>
+        <div className="wf-terminal start" data-node="start">Start <span>by hand, at a set time, or by itself</span></div>
         {add && !full && <KindMenu label="Add a step at the start" can={can(0)} add={(k) => add(0, k)} />}
       </div>
       {rows.map((row, l) => (
@@ -694,6 +944,10 @@ function Editor({ value, change, save, cancel, agent, busy, error }: {
     if (kind === 'save') return { kind: 'save', to: 'file', path: 'reports/result.md', message: at ? '{{previous}}' : '' };
     if (kind === 'server') return { kind: 'server', server: '', command: '' };
     if (kind === 'http') return { kind: 'http', method: 'POST', url: '', ...(at ? { body: '{"text": "{{previous}}"}' } : {}) };
+    if (kind === 'snapshot') return { kind: 'snapshot', server: '', action: 'create' };
+    if (kind === 'foreach') return { kind: 'foreach', list: '', until: at + 2 };
+    if (kind === 'email') return { kind: 'email', via: 'outlook', to: '', subject: 'Workflow result', message: at ? '{{previous}}' : '' };
+    if (kind === 'approval') return { kind: 'approval', message: 'Go on with the next steps?', timeout: 60, no: 'stop' };
     const source = steps.slice(0, at).reduce((n, s, i) => hasResult(s) ? i + 1 : n, 0);
     return { kind: 'check', source, text: '', negate: false, yes: 'next', no: 'stop', maxJumps: 3 };
   };
@@ -708,6 +962,8 @@ function Editor({ value, change, save, cancel, agent, busy, error }: {
     const all = reorderSteps([...steps, { ...fresh(kind, x), after: x ? [x] : [] }], steps.length, x);
     const n = x + 1;
     set(all.map((s, j) => {
+      // A step added under a For each or under the last step it repeats is repeated too.
+      if (s.kind === 'foreach' && (x === j + 1 || (x > j + 1 && x === s.until)) && s.until < n) return { ...s, until: n };
       if (j === x) return s;
       const after = depsOf(all, j);
       if (x ? !after.includes(x) : after.length) return s;
@@ -739,7 +995,7 @@ function Editor({ value, change, save, cancel, agent, busy, error }: {
     setSelected(at);
   };
   const [preview, setPreview] = useState(false);
-  const problem = groupProblem(steps) ?? linkProblem(steps);
+  const problem = groupProblem(steps) ?? linkProblem(steps) ?? loopProblem(steps);
   const i = Math.min(selected, steps.length - 1);
   const step = steps[i];
   const ag = step ? agentOf(steps, i) : undefined;
@@ -762,6 +1018,7 @@ function Editor({ value, change, save, cancel, agent, busy, error }: {
           </div>
         </div>
       </div>
+      <TriggerEditor workflow={value} />
       <div className="wf-studio">
         <Canvas steps={steps} selected={i} select={setSelected} add={addAfter} />
         <aside className="wf-inspector" aria-label="Selected step">
@@ -830,6 +1087,7 @@ function RunPanel({ run, steps, action, open, busy }: {
     <details className="wf-run" open={active(run)}>
       <summary>
         <span className={`wf-status wf-${run.status}`}>{RUN_LABEL[run.status]}</span>
+        {run.trigger && <span>{run.trigger}</span>}
         <span className="wf-progress" aria-hidden>
           {run.steps.map((s, i) => <i key={i} className={`st-${s.status}`} />)}
         </span>
@@ -844,6 +1102,10 @@ function RunPanel({ run, steps, action, open, busy }: {
         {active(run) && <button className="btn small" disabled={busy} onClick={() => action(() => hub.stopWorkflow(run.id))}>Stop</button>}
       </div>
       {run.reason && <p className="wf-reason">{run.reason}</p>}
+      {run.trigger && <details className="wf-log">
+        <summary>Started by · {run.trigger}</summary>
+        <div className="wf-log-label">Input</div><pre>{run.triggerInput}</pre>
+      </details>}
       <ol className="wf-steps">
         {run.steps.map((s, i) => {
           const ag = s.routedAgent ?? agentOf(steps, i);
@@ -861,13 +1123,23 @@ function RunPanel({ run, steps, action, open, busy }: {
                 {s.chatId && <button className="link-btn" onClick={() => open(s.chatId!, s.peerId)}>Open chat</button>}
               </div>
               {s.detail && <div className="wf-detail">{s.detail}</div>}
+              {steps[i]?.kind === 'approval' && s.status === 'waiting' && active(run) && s.question !== undefined && (
+                <div className="wf-ask">
+                  {/* The whole question, then the answer to it. */}
+                  <pre className="wf-question" tabIndex={0} aria-label="The question to approve">{visible(s.question)}</pre>
+                  <div className="wf-line">
+                    <button className="btn small primary" disabled={busy} onClick={() => action(() => hub.answerWorkflowOk(run.id, i + 1, true))}>Approve</button>
+                    <button className="btn small ghost" disabled={busy} onClick={() => action(() => hub.answerWorkflowOk(run.id, i + 1, false))}>Not approved</button>
+                  </div>
+                </div>
+              )}
               {(s.input || s.output) && (
                 <details className="wf-log">
                   <summary>
                     What it got and gave
                     {s.startedAt && <span className="muted"> · {new Date(s.startedAt).toLocaleTimeString('en-GB')}{s.endedAt ? ` · ${duration(s.endedAt - s.startedAt)}` : ''}</span>}
                   </summary>
-                  {s.input && <><div className="wf-log-label">{steps[i]?.kind === 'check' ? 'Checked value' : steps[i]?.kind === 'data' ? 'Read from' : steps[i]?.kind === 'server' ? 'Server and command' : steps[i]?.kind === 'http' ? 'Request' : 'Input'}</div><pre>{s.input}</pre></>}
+                  {s.input && <><div className="wf-log-label">{steps[i]?.kind === 'check' ? 'Checked value' : steps[i]?.kind === 'data' ? 'Read from' : steps[i]?.kind === 'server' ? 'Server and command' : steps[i]?.kind === 'http' ? 'Request' : steps[i]?.kind === 'snapshot' ? 'Snapshot' : steps[i]?.kind === 'foreach' ? 'Items' : steps[i]?.kind === 'email' ? 'Email' : steps[i]?.kind === 'approval' ? 'Question' : 'Input'}</div><pre>{s.input}</pre></>}
                   {s.output && steps[i]?.kind !== 'notify' && steps[i]?.kind !== 'save' && <><div className="wf-log-label">Result</div><pre>{s.output}</pre></>}
                 </details>
               )}
@@ -909,6 +1181,11 @@ function Guide({ open }: { open: boolean }) {
         <dt><span className="wf-chip k-data">Get data</span></dt><dd>{HINT.data} Read-only: iMonitoring with its key from Settings, a web address with a plain GET, a file only from the project.</dd>
         <dt><span className="wf-chip k-server">Run on server</span></dt><dd>{HINT.server} A command that uses results of other steps always asks you first.</dd>
         <dt><span className="wf-chip k-http">HTTP request</span></dt><dd>{HINT.http} The address is fixed; the body can use results.</dd>
+        <dt><span className="wf-chip k-foreach">For each</span></dt><dd>{HINT.foreach} The steps it repeats use the item as <code>{'{{item}}'}</code>, for example as the server of Run on server.</dd>
+        <dt><span className="wf-chip k-snapshot">Snapshot</span></dt><dd>{HINT.snapshot} iAgentHub finds the VM itself on the Proxmox hosts of Server access.</dd>
+        <dt><span className="wf-chip k-approval">Approval</span></dt><dd>{HINT.approval} On no, it stops the run, goes on or goes to a step.</dd>
+        <dt><span className="wf-chip k-email">Email</span></dt><dd>{HINT.email}</dd>
+        <dt>Starts by itself</dt><dd>In Edit, a saved workflow can start on new iMonitoring alarms or when a webhook is called (turn the listener on in Settings → Webhooks). What started it is <code>{'{{trigger}}'}</code>; treat it as written by someone else. Set on each computer, never synced.</dd>
         <dt><span className="wf-chip k-save">Save</span></dt><dd>{HINT.save}</dd>
         <dt><span className="wf-chip k-notify">Notify</span></dt><dd>{HINT.notify}</dd>
       </dl>
@@ -1028,6 +1305,7 @@ function WorkflowList({ agent, onClose, onRemote }: PanelProps) {
             </div>
             <StepChain steps={w.steps} runs={runs.find(active)?.steps} />
             {w.from && <div className="wf-reason">From {w.from}, not run here yet. Edit to review the steps before running.</div>}
+            {state.waiting?.[w.id] && <div className="wf-reason">Waiting for this run to finish · {state.waiting[w.id]}. Only the latest start waits.</div>}
             {runs.map((r) => <RunPanel key={r.id} run={r} steps={w.steps} action={action} open={open} busy={busy} />)}
           </section>
         );

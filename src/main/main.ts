@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { sessionChats } from './devices/remoteChats';
 import { WorkflowStore } from './workflowStore';
 import { WorkflowRunner } from './workflowRunner';
+import { WorkflowTriggerManager } from './workflowTriggers';
+import type { WebhookSettings, WorkflowTriggers } from '../shared/workflowTriggers';
 import type { Workflow, RemoteChatAction, RemoteChatStart, AccessState, CreateOptions, DataChunk, HooksState, HubSession, NewChatOptions, Prefs, ResumeOptions, SoundKind } from '../shared/types';
 import { git, gitCommit, gitDiff, gitInit, gitPush, gitState } from './git';
 import { localDay } from '../shared/activityDate';
@@ -125,6 +127,7 @@ let codexUpdates: CodexUpdater;
 let schedules: ScheduleManager;
 let workflows: WorkflowStore;
 let runner: WorkflowRunner;
+let workflowTriggers: WorkflowTriggerManager;
 let notes: ProjectNotes;
 /** Instances started by a scheduled task: instance id → the task. */
 const scheduleRuns = new Map<string, { id: string; name: string }>();
@@ -788,6 +791,10 @@ function syncCollections(hubDir: string): Record<string, Collection> {
           const at = keepOnce(list, r, (x) => x.name === r.name && x.instructions === r.instructions);
           if (at === 'later') continue;
           done.push(id);
+          // A role that only reads here stays so when the other computer's version does not know the setting (it
+          // sends no readOnly at all). Turned off on purpose on another computer of the user's, it is off here too.
+          const before = at >= 0 ? list[at] : list.find((x) => x.id === id);
+          if (before?.readOnly && typeof (v as Partial<AgentRole>)?.readOnly !== 'boolean') r.readOnly = true;
           if (at >= 0) list[at] = r;
           else list.push(r);
         }
@@ -1140,6 +1147,14 @@ async function init() {
       return true;
     },
     waits: (id) => imonAsks.has(id) || access.isPending(id),
+    answerOk: (runId, step, yes) => {
+      try {
+        runner.answerOk(runId, step, yes);
+        return undefined;
+      } catch (e) {
+        return (e as Error).message;
+      }
+    },
     atShell: (id) => (controlId(id) ? !!devices.controlledChats().find((x) => `rc:${x.peerId}:${x.chat.id}` === id)?.chat.atShell : manager.atShell(id)),
     today: async () => dailyText(await dailyOf(localDay(new Date()))),
   });
@@ -1228,6 +1243,17 @@ async function init() {
     withdraw: (hubId, command) => access.withdraw(hubId, command),
     http: (req) => workflowRequest(req, HOOK_PORT),
     ended: (hubId) => access.revokeInstance(hubId),
+    role: (id) => {
+      const r = roles.get(id);
+      return r ? { name: r.name, text: r.instructions, readOnly: r.readOnly, agent: r.agent, model: r.model || undefined } : undefined;
+    },
+    snapshotTarget: (server) => access.snapshotTarget(server),
+    snapshot: (hubId, label, target, action, name, current, ask) => access.snapshotCall(hubId, label, target, action, name, current, ask),
+    askOk: (r) => {
+      workflowNotice(`${r.workflow} · Step ${r.step} waits for your OK`, r.message, false);
+      void telegram.askOk(r, anyFocused());
+    },
+    closeOk: (runId, step, result) => telegram.closeOk(runId, step, result),
   });
   setInterval(() => runner.tick(), 5000).unref();
   const localTriggers = path.join(userData, 'workflow-schedules.json');
@@ -1288,6 +1314,8 @@ async function init() {
   imon = new IMonitoringManager(path.join(hubDir, 'imonitoring.json'));
   imon.on('changed', (st) => send('hub:imonitoring', st));
   imon.asker = askMonitoringChange;
+  const triggerFile = path.join(userData, 'workflow-triggers.json');
+  workflowTriggers = new WorkflowTriggerManager(triggerFile, workflows, runner, imon, HOOK_PORT);
   // Looking into problems by itself: iAgentHub reads iMonitoring when it is time, and a new problem opens a chat that only reads.
   setInterval(() => void watchMonitoring(), 60_000).unref();
   setTimeout(() => void watchMonitoring(), 20_000).unref();
@@ -1507,7 +1535,7 @@ async function init() {
           reason: /create_draft$/i.test(tool) ? 'iAgentHub: this saves a Gmail draft with your signature.' : 'iAgentHub: this sends an email with your signature. Check the recipients, subject and text first.',
           updatedInput: mail,
         };
-      const g = guardToolUse(p, [...service.protectedWorkerFiles(), ...access.protectedFiles(), ...(imon?.protectedFiles() ?? [])], [
+      const g = guardToolUse(p, [...service.protectedWorkerFiles(), ...access.protectedFiles(), ...(imon?.protectedFiles() ?? []), triggerFile, triggerFile + '.tmp'], [
         ...['prefs.json', 'telegram.json', 'teams.json', 'chats.json', 'conversations.json', 'workflows.json', 'schedules.json', 'roles.json'].map((f) => path.join(storage.hubDataDir, f)),
         localRuns, localTriggers,
       ]);
@@ -1657,6 +1685,8 @@ async function init() {
   setTimeout(warmCodexHistory, 20_000).unref();
 
   registerIpc();
+  app.once('will-quit', () => workflowTriggers.stop());
+  void workflowTriggers.start();
   if (key) {
     engine!.set('desktop:windows', (extraWindows) => prefs.set({ extraWindows }));
     engine!.set('desktop:notice', () => prefs.set({ backgroundNoticeSeen: true }));
@@ -2113,6 +2143,8 @@ async function askMaintenance(s: HubSession, body: string, token: string): Promi
   const keep = raw.keepSnapshots === true;
   const task = String(raw.task ?? '').trim();
   if (!task) return { status: 400, text: '"task" is empty: write what is to be done, as you would to a colleague.' };
+  // The user approves the whole task, so it must fit in the question.
+  if (task.length > 3000) return { status: 400, text: '"task" is longer than 3000 characters. Put the long part in a file and name the file in the task.' };
   const time = String(raw.time ?? '').trim();
   if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(time)) return { status: 400, text: '"time" is the start, HH:MM (24 hours, local time of this computer).' };
   const minutes = Math.round(Number(raw.minutes ?? 60));
@@ -2150,7 +2182,7 @@ async function askMaintenance(s: HubSession, body: string, token: string): Promi
       title: 'Approve a time for changes?',
       message: `"${displayName(s)}" asks for a time to change servers`,
       detail:
-        `Servers: ${t.names.join(', ')}\nWhen: ${day}, ${hm(start)} to ${hm(endAt)}\n\nWhat it will do:\n${task.length > 900 ? `${task.slice(0, 900)}…` : task}\n\n` +
+        `Servers: ${t.names.join(', ')}\nWhen: ${day}, ${hm(start)} to ${hm(endAt)}\n\nWhat it will do:\n${task}\n\n` +
         (t.names.length > 1 ? `In waves: first one server, then up to ${wave} at the same time. It stops at the first problem.\n\n` : '') +
         (snaps.length
           ? `Before the first change on each VM, iAgentHub makes its snapshot itself:\n${snaps
@@ -2569,7 +2601,7 @@ function askOpenChat(a: Ask, openerId: string): Promise<'yes' | 'always' | 'no'>
   const run = async (): Promise<'yes' | 'always' | 'no'> => {
     focusWindow();
     selectChat(openerId);
-    const task = !a.device && a.task.length > 900 ? `${a.task.slice(0, 900)}…` : a.task;
+    const task = a.task;
     const r = await askForChat(openerId, {
       type: 'question',
       title: 'Open a new chat?',
@@ -2919,6 +2951,12 @@ function registerIpc() {
     if (!fs.existsSync(cwd)) throw new Error(`The folder ${cwd} is not on this computer any more.`);
     return manager.create({ cwd, agent: asAgent(agent), name: `Tidy up notes: ${group.name}`, prompt: TIDY_NOTES, cols: 140, rows: 38 });
   });
+  ipcMain.handle('hub:workflowTriggers', (_e, id: string) => workflowTriggers.view(id));
+  ipcMain.handle('hub:saveWorkflowTriggers', (_e, id: string, revision: string, config: WorkflowTriggers, rotate?: boolean) =>
+    workflowTriggers.save(id, revision, config, rotate));
+  ipcMain.handle('hub:webhooks', () => workflowTriggers.webhooks.state());
+  ipcMain.handle('hub:saveWebhooks', (_e, settings: WebhookSettings) => workflowTriggers.saveWebhooks(settings));
+
   ipcMain.handle('hub:workflows', () => workflows.state());
   ipcMain.handle('hub:saveWorkflow', (_e, w: Workflow) => {
     workflows.save(w);
@@ -2939,6 +2977,10 @@ function registerIpc() {
   });
   ipcMain.handle('hub:resumeWorkflow', (_e, runId: string) => {
     runner.resume(runId);
+    return workflows.state();
+  });
+  ipcMain.handle('hub:answerWorkflowOk', (_e, runId: string, step: number, yes: boolean) => {
+    runner.answerOk(String(runId), Number(step), yes === true);
     return workflows.state();
   });
   ipcMain.handle('hub:schedules', () => schedules.all());

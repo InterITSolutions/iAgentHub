@@ -13,7 +13,8 @@ import { isMailSend } from './google';
 import { isNetworkPath } from './media';
 import { apiReadOnlyReason, readOnlyReason } from './readonly';
 import {
-  AGENT_SUDO,
+  agentSudo,
+  sudoLeak,
   RO_DEFAULT_USER,
   RO_ERROR,
   RO_OK,
@@ -50,6 +51,8 @@ const WAIT_MS = 100_000;
 const DURATIONS: Record<Exclude<AccessChoice, 'deny' | 'once'>, number> = { '30m': 30 * 60_000, '2h': 2 * 3600_000, '8h': 8 * 3600_000 };
 
 export type AccessReply = { status: number; text: string };
+/** The VM of a server that a workflow Snapshot step works on; kept as the result of the step that made the snapshot. */
+export type WorkflowSnapTarget = { server: string; pve: string; pveId: string; node: string; type: 'qemu' | 'lxc'; vmid: number; vm: string; agent: AgentKind };
 
 type Waiter = (r: 'allow' | 'deny' | 'timeout') => void;
 type Pending = AccessRequest & { waiters: Waiter[]; match: string };
@@ -140,7 +143,13 @@ function fakeAnswer(input: Record<string, unknown>): HelperResult {
   if (input.action === 'api' && process.env.IAGENTHUB_TEST_PVE) {
     const pve = JSON.parse(process.env.IAGENTHUB_TEST_PVE) as Record<string, unknown>;
     const p = String(input.path ?? '');
-    if (String(input.method ?? 'GET') === 'GET') return pve[p] === undefined ? { ok: true, output: '{"data":null}', status: 500 } : { ok: true, output: JSON.stringify({ data: pve[p] }), status: 200 };
+    if (String(input.method ?? 'GET') === 'GET') {
+      // A task iAgentHub started ends at once with OK.
+      if (/^\/nodes\/[^/]+\/tasks\/UPID:[^/]+\/status$/.test(p)) return { ok: true, output: '{"data":{"status":"stopped","exitstatus":"OK"}}', status: 200 };
+      return pve[p] === undefined ? { ok: true, output: '{"data":null}', status: 500 } : { ok: true, output: JSON.stringify({ data: pve[p] }), status: 200 };
+    }
+    // A change starts a task.
+    return { ok: true, output: '{"data":"UPID:n1:test"}', status: 200 };
   }
   return { ok: true, output, exitStatus: 0, status: 200 };
 }
@@ -628,6 +637,16 @@ export class AccessManager extends EventEmitter {
     }
     if (status >= 400) return fail(`HTTP ${status}${res.output ? ': ' + String(res.output).slice(0, 200) : ''}`);
     if (!/^UPID:[^\s/?#%\\]+$/.test(upid)) return fail('Proxmox did not answer with a task');
+    return this.pveWait(pve, node, upid, instance, what);
+  }
+
+  /** Waits for a Proxmox task to end: ok only when Proxmox says it ended with OK. */
+  private async pveWait(pve: AccessEntry, node: string, upid: string, instance: string, what: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    const fail = (error: string) => {
+      this.addLog({ instance, entryName: pve.name, kind: 'api', detail: what, result: 'error', note: error });
+      this.changed();
+      return { ok: false as const, error };
+    };
     const ro = this.roFor(pve.id, 'api');
     const until = Date.now() + 10 * 60_000;
     while (Date.now() < until) {
@@ -1065,6 +1084,56 @@ export class AccessManager extends EventEmitter {
     return { error: `No server called "${ref}" is ticked in Settings → Server access. Tick it there, and use its exact name.` };
   }
 
+  /**
+   * The VM of a server for a workflow Snapshot step: found on the Proxmox hosts of the list for the same agent, as for an
+   * approved time (by its address, or by its name when no address can be read).
+   */
+  async snapshotTarget(ref: string): Promise<WorkflowSnapTarget | { error: string }> {
+    const s = await this.serverFor(ref);
+    if ('error' in s) return s;
+    const server = this.listFor(s.agent).find((x) => x.name.toLowerCase() === ref.trim().toLowerCase());
+    if (!server) return { error: `No server called "${ref}" is ticked in Settings → Server access.` };
+    const r = await this.grantSnapshots([], [server.id], s.agent);
+    if ('error' in r) return r;
+    const x = r.list[0];
+    if (!x)
+      return { error: `iAgentHub found no VM of ${server.name} on the Proxmox hosts in Settings → Server access (by its address or its name). Tick its Proxmox host (the entry with port 8006) for the same agent.` };
+    return { server: server.name, pve: x.pveName, pveId: x.pveId, node: x.node, type: x.type, vmid: x.vmid, vm: x.vmName, agent: s.agent };
+  }
+
+  /**
+   * A workflow Snapshot step: makes, rolls back to or removes the snapshot `name` (iagenthub-…) of that VM, with the
+   * approvals of its Proxmox host (a roll back always asks for exactly this), then waits for Proxmox to finish it.
+   * 202: still waiting for the user.
+   */
+  async snapshotCall(hubId: string, label: string, t: WorkflowSnapTarget, action: 'create' | 'rollback' | 'remove', name: string, current: () => boolean, ask = false): Promise<AccessReply> {
+    if (!this.entries) await this.load();
+    const pve = this.entries?.find((e) => e.id === t.pveId);
+    if (!pve) return { status: 404, text: 'Its Proxmox host is not in Server access any more.' };
+    if (!/^iagenthub-[A-Za-z0-9_-]{1,30}$/.test(name) || !/^[A-Za-z0-9.-]+$/.test(t.node) || (t.type !== 'qemu' && t.type !== 'lxc') || !Number.isInteger(t.vmid))
+      return { status: 400, text: 'That is not a snapshot iAgentHub made.' };
+    const base = `/nodes/${t.node}/${t.type}/${t.vmid}/snapshot`;
+    const req =
+      action === 'create' ? { method: 'POST', path: base, body: JSON.stringify({ snapname: name, description: 'Made by an iAgentHub workflow' }) }
+        : action === 'rollback' ? { method: 'POST', path: `${base}/${name}/rollback` }
+          : { method: 'DELETE', path: `${base}/${name}` };
+    const r = await this.run(hubId, label, 'api', pve.name, { ...req, ask: ask || action === 'rollback', current }, t.agent);
+    if (r.status !== 200) return r;
+    const http = Number(/\[HTTP (\d+)\]/.exec(r.text)?.[1] ?? 0);
+    const out = r.text.replace(/^[\s\S]*?\[HTTP \d+\]\n/, '').trim();
+    if (http >= 400 || !http) return { status: 502, text: `${pve.name} answered ${http || 'nothing'}: ${out.slice(0, 300)}` };
+    let upid = '';
+    try {
+      upid = String((JSON.parse(out) as { data?: unknown }).data ?? '');
+    } catch {
+      /* below */
+    }
+    if (!/^UPID:[^\s/?#%\\]+$/.test(upid)) return { status: 502, text: 'Proxmox did not answer with a task.' };
+    const what = action === 'create' ? `snapshot ${name} of VM ${t.vmid}` : action === 'rollback' ? `VM ${t.vmid} rolled back to ${name}` : `snapshot ${name} of VM ${t.vmid} removed`;
+    const done = await this.pveWait(pve, t.node, upid, label, what);
+    return done.ok ? { status: 200, text: what } : { status: 502, text: `Proxmox: ${done.error}` };
+  }
+
   /** The servers this agent may ask for. */
   private listFor(agent: AgentKind): AccessEntry[] {
     const allowed = new Set((this.saved.allowed ?? []).filter((id) => this.agentsFor(id).includes(agent)));
@@ -1205,6 +1274,13 @@ export class AccessManager extends EventEmitter {
     if (kind !== 'api' && !detail.trim()) return { status: 400, text: 'Send the command as the request body.' };
     if (kind === 'ps' && !isWinEntry(e)) return { status: 400, text: `${e.name} is not a Windows server. Use /access/ssh${e.type === 'WebBrowser' ? ' or /access/api' : ''}.` };
     if (kind === 'api' && !opts.path) return { status: 400, text: 'Add the header X-Path, for example /nodes.' };
+    // With sudo, the account's password is in the shell while the command runs: nothing that reads the shell's variables.
+    const leak = kind === 'ssh' && /(^|[^\w-])sudo\b/.test(detail) ? sudoLeak(detail) : null;
+    if (leak) {
+      this.addLog({ instance, entryName: e.name, kind, detail, result: 'blocked', note: 'sudo with ' + leak });
+      this.changed();
+      return { status: 400, text: `iAgentHub does not run this with sudo: ${leak}. Run sudo in a command that does not do that.` };
+    }
     if (detail.length > MAX_DETAIL) {
       this.addLog({ instance, entryName: e.name, kind, detail, result: 'blocked', note: 'too long to show' });
       this.changed();
@@ -1313,7 +1389,7 @@ export class AccessManager extends EventEmitter {
     const res = await this.call(
       e,
       kind,
-      { ...opts, ...(withSudo ? { command: AGENT_SUDO + String(opts.command ?? ''), sudo: true } : {}), timeout, mustRead: readUnasked && mode !== 'write' },
+      { ...opts, ...(withSudo ? { command: agentSudo() + String(opts.command ?? ''), sudo: true } : {}), timeout, mustRead: readUnasked && mode !== 'write' },
       as,
     );
     if (!res.ok) {
@@ -1950,7 +2026,7 @@ function touches(tool: string, input: Record<string, unknown>, cwd: string, file
     }
     return maybe ? 'maybe' : null;
   }
-  for (const v of [input.file_path, input.path, input.notebook_path]) {
+  for (const v of [input.file_path, input.path, input.notebook_path, ...(Array.isArray(input.paths) ? input.paths : [])]) {
     if (typeof v !== 'string' || !v) continue;
     const full = plainPath(v, cwd);
     if (files.some((f) => sameFile(full, f) || (tool === 'Grep' && sameFile(full, path.dirname(f))))) return 'yes';
@@ -1964,9 +2040,11 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
   if (isMailSend(tool))
     return { decision: 'ask', reason: 'iAgentHub: this sends an email. Check the recipients, subject and text, then allow it only if it is right.' };
   const input = (p.tool_input ?? {}) as Record<string, unknown>;
+  if (p.gemini_nopath === true)
+    return { decision: 'ask', reason: 'iAgentHub: it can not see which file this Gemini tool uses. Allow it only if you know it is not a file of iAgentHub or Remote Desktop Manager.' };
   let text = '';
   if (tool === 'Bash' || tool === 'PowerShell') text = String(input.command ?? '');
-  else if (['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'].includes(tool)) text = [input.file_path, input.path, input.pattern, input.notebook_path].filter(Boolean).join(' ');
+  else if (['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'].includes(tool)) text = [input.file_path, input.path, input.pattern, input.notebook_path, ...(Array.isArray(input.paths) ? input.paths : [])].filter((x) => typeof x === 'string' && x).join(' ');
   else return null;
   if (!text) return null;
   const cwd = typeof p.cwd === 'string' ? p.cwd : '';
