@@ -1109,7 +1109,11 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
       if (r.ids[0]) select(r.ids[0]);
       setToast(
         `${r.ids.length} chat${r.ids.length === 1 ? '' : 's'} taken over from ${where}.` +
-          (r.missing ? ` ${r.missing} more open there ${r.missing === 1 ? 'is' : 'are'} not in the list here; turn on Instances in Settings → Devices on both.` : ''),
+          (r.missing
+            ? r.waiting?.length
+              ? ` ${r.missing} more open there wait for their project on this computer (${r.waiting.join(', ')}): Settings → Devices → Projects not found on this computer, choose a folder, Create here or Get from Git, then Take over all again.`
+              : ` ${r.missing} more open there ${r.missing === 1 ? 'is' : 'are'} not in the list here yet; Sync now in Settings → Devices, then Take over all again.`
+            : ''),
       );
     } catch (e) {
       setToast(errorText(e));

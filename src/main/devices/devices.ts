@@ -431,6 +431,13 @@ export class DeviceManager extends EventEmitter {
     this.emit('changed', this.getState());
   }
 
+  /** The projects of that computer whose chats wait here for a folder (Settings → Devices → Projects not found). */
+  waitingProjects(peerName: string): string[] {
+    const peer = this.data.peers.find((p) => p.name === peerName);
+    if (!peer) return [];
+    return [...new Set([...this.pendingFolders.values()].filter((p) => p.peerId === peer.id).map((p) => this.localName(p.cwd)))].sort();
+  }
+
   // ---------- what the window shows ----------
 
   getState(): DevicesState {

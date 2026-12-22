@@ -912,6 +912,12 @@ export class SessionManager extends EventEmitter {
     const e = this.entries.get(id);
     if (!e || e.proc) return;
     this.checkNotElsewhere(e.meta.claudeSessionId);
+    // A chat that works in a team worker's worktree (a Codex chat a worker opened there): from another computer,
+    // that worktree is made here from its branch, as for the worker itself.
+    if (e.meta.syncedFrom && !fs.existsSync(e.meta.cwd)) {
+      const m = /^(.*)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)$/.exec(e.meta.cwd);
+      if (m && WORKTREE_NAME.test(m[2]) && fs.existsSync(m[1])) restoreWorktree(m[1], m[2], e.meta.cwd);
+    }
     this.checkFolder(e.meta.cwd);
     e.buffer = '';
     this.emit('reset', id);

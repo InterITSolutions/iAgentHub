@@ -317,6 +317,13 @@ What stays on each computer: the folders, windows, server access (which agents m
 
 It syncs every few minutes (you choose how often, or only with **Sync now**), and an instance you close goes to the other computers right away. A conversation open on one computer shows **Open on …** on the others; **Take over** closes it there and continues it here. Before any conversation continues, its latest state is brought from the other computers first, with the project's files when they are synced; if that does not work, you are asked whether to continue with the version you have. If the same conversation was continued on two computers anyway, both versions are kept, one of them as a copy.
 
+**Take over all, and what can hold a chat back.** Take over all brings every chat that is open on the other computer and is in the list here. A chat is not there yet when:
+
+- **its project has no folder on this computer.** Its chats wait; Settings → Devices → **Projects not found on this computer** lists the project, and you choose its folder here, **Create here**, **Create with files** or **Get from Git** once. Take over all names those projects.
+- **it is a team worker whose branch is only on the other computer.** Push the branch there first; Take over all tells you which one. A chat a worker opened in its worktree (for example a Codex chat next to it) gets that worktree from the same branch.
+
+Claude Code and Codex ask once for each folder they have not been trusted in on this computer. To start them without that question, turn on **Trust folders without asking** (Settings → Claude, Codex and Gemini) on that computer: it is turned on at each computer itself, never by the other one.
+
 ### Start a chat on your other computer
 
 Sit at one computer and let the other one do the work, for example the one that has your servers in Remote Desktop Manager.

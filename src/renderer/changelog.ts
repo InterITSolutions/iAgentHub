@@ -1,6 +1,15 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.80',
+    date: '22 Dec 2026',
+    items: [
+      "Take over all names the projects whose chats wait for a folder on this computer (Settings → Devices → Projects not found), instead of a vague count",
+      "A chat a team worker opened in its worktree (a Codex chat next to it) gets that worktree from its Git branch on the other computer too, as the worker does",
+      "README: what can hold a chat back in Take over all, and trusting folders on each computer",
+    ],
+  },
+  {
     version: '1.6.79',
     date: '21 Dec 2026',
     items: [

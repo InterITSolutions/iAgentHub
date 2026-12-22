@@ -2002,7 +2002,7 @@ async function viaMain(what: 'access' | 'imon', s: HubSession, args: Record<stri
  * chats here to start again, in the order that keeps their structure (one that opened others first, a team's manager
  * before its workers), and what did not work, for the user to decide.
  */
-async function takeOverAll(where: string): Promise<{ ids: string[]; missing: number; problems?: string }> {
+async function takeOverAll(where: string): Promise<{ ids: string[]; missing: number; waiting?: string[]; problems?: string }> {
   const there = devices.openElsewhere().find((p) => p.name === where);
   if (!there) return { ids: [], missing: 0 };
   const keys = new Set(there.keys.map((k) => k.toLowerCase()));
@@ -2027,7 +2027,10 @@ async function takeOverAll(where: string): Promise<{ ids: string[]; missing: num
   } catch (e) {
     problems = (e as Error).message;
   }
-  return { ids: mine.map((s) => s.id), missing: keys.size - mine.length, ...(problems ? { problems } : {}) };
+  const missing = keys.size - mine.length;
+  // Chats not in the list here yet: mostly because their project has no folder on this computer.
+  const waiting = missing ? devices.waitingProjects(where) : [];
+  return { ids: mine.map((s) => s.id), missing, ...(waiting.length ? { waiting } : {}), ...(problems ? { problems } : {}) };
 }
 
 /** Claude asking to use a server. Only instances this app started may ask. */
