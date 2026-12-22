@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.86 (22 Dec 2026)
+
+- Telegram voice messages: the message with Send and Cancel shows only the text that was heard, without Heard: in front of it
+- README: Telegram voice messages
+
 ## 1.6.85 (22 Dec 2026)
 
 - Everything of 1.6.84, which was not released: workflows connected like nodes (Runs after, side by side, join, if / else after a Check), the Run on server and HTTP request steps, and the ready-made admin roles

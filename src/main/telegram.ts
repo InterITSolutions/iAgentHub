@@ -524,7 +524,7 @@ export class TelegramManager extends EventEmitter {
       this.heard.delete(v[1]);
       const text = h.m.text ?? '';
       const done = v[2] === 'send' ? 'Sent.' : 'Not sent.';
-      void this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: h.messageId, text: `Heard: ${text}\n\n${done}`.slice(0, 4000) }).catch(() => {});
+      void this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: h.messageId, text: `${text}\n\n${done}`.slice(0, 4000) }).catch(() => {});
       await answer(done);
       if (v[2] === 'send') await this.onMessage(token, h.m);
       return;
@@ -637,7 +637,8 @@ export class TelegramManager extends EventEmitter {
       try {
         const r = (await this.call(token, 'sendMessage', {
           chat_id: this.data.chatId,
-          text: `Heard: ${heard}${note}`.slice(0, 4000),
+          // Only what was heard, so it reads (and copies) as the text itself.
+          text: `${heard}${note}`.slice(0, 4000),
           reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true },
           reply_markup: { inline_keyboard: [[{ text: 'Send', callback_data: `v:${key}:send` }, { text: 'Cancel', callback_data: `v:${key}:cancel` }]] },
         })) as { message_id?: number };

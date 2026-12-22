@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.86',
+    date: '22 Dec 2026',
+    items: [
+      "Telegram voice messages: the message with Send and Cancel shows only the text that was heard, without Heard: in front of it",
+      "README: Telegram voice messages",
+    ],
+  },
+  {
     version: '1.6.85',
     date: '22 Dec 2026',
     items: [
