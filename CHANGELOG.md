@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.81 (22 Dec 2026)
+
+- Take over all ends with one message that lists every chat that did not start and every project still waiting, each with why and how to fix it, instead of short notices that replaced each other
+- A team worker taken over from your other computer gets its branch from the Git server first, so its worktree here starts from the newest pushed state, and an older copy of the branch here is brought forward
+- When work on the other computer is not pushed (commits, uncommitted changes, a branch not on the Git server), Take over all names the project or worker worktree and the command to run there
+- README: what Take over all checks before chats start here
+
 ## 1.6.80 (22 Dec 2026)
 
 - Take over all names the projects whose chats wait for a folder on this computer (Settings → Devices → Projects not found), instead of a vague count

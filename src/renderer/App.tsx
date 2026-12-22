@@ -1097,24 +1097,31 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
       const r = await hub.takeOverAll(where);
       if (r.problems && !window.confirm(`${r.problems}\n\nStart them here anyway?`)) return;
       let i = 0;
+      // What did not start, each with why and what to do: shown together at the end, not one toast over the other.
+      const failed: string[] = [];
       for (const id of r.ids) {
         const name = sessions.find((x) => x.id === id);
         setMoving({ where, text: `Starting ${++i} of ${r.ids.length}${name ? ': ' + displayName(name) : ''}` });
         try {
           await hub.restart(id, sizeRef.current.cols, sizeRef.current.rows);
         } catch (e) {
-          setToast(errorText(e));
+          failed.push(`• ${name ? displayName(name) : 'A chat'}: ${errorText(e)}`);
         }
       }
       if (r.ids[0]) select(r.ids[0]);
-      setToast(
-        `${r.ids.length} chat${r.ids.length === 1 ? '' : 's'} taken over from ${where}.` +
-          (r.missing
-            ? r.waiting?.length
-              ? ` ${r.missing} more open there wait for their project on this computer (${r.waiting.join(', ')}): Settings → Devices → Projects not found on this computer, choose a folder, Create here or Get from Git, then Take over all again.`
-              : ` ${r.missing} more open there ${r.missing === 1 ? 'is' : 'are'} not in the list here yet; Sync now in Settings → Devices, then Take over all again.`
-            : ''),
-      );
+      const started = r.ids.length - failed.length;
+      const head = `${started} chat${started === 1 ? '' : 's'} taken over from ${where}.`;
+      const missing = r.missing
+        ? r.waiting?.length
+          ? `${r.missing} more open there wait for their project on this computer (${r.waiting.join(', ')}). To fix it: Settings → Devices → Projects not found on this computer, choose a folder, Create here or Get from Git, then Take over all again.`
+          : `${r.missing} more open there ${r.missing === 1 ? 'is' : 'are'} not in the list here yet (their conversation has not come here). To fix it: Sync now in Settings → Devices, then Take over all again.`
+        : '';
+      if (failed.length || missing) {
+        const parts = [head];
+        if (failed.length) parts.push(`${failed.length} did not start here:\n${failed.join('\n')}`);
+        if (missing) parts.push(missing);
+        window.alert(parts.join('\n\n'));
+      } else setToast(head);
     } catch (e) {
       setToast(errorText(e));
     } finally {

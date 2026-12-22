@@ -386,11 +386,12 @@ const WORKTREE_NAME = /^[A-Za-z0-9._-]{1,80}$/;
 /**
  * Puts back the worktree of an instance that came from another computer: its branch worktree-<name> is checked out
  * in .claude/worktrees/<name>, from this computer's branch or from the Git server. Without that branch the work
- * done on the other computer is not here, and the instance would go on without it: that is refused.
+ * done on the other computer is not here, and the instance would go on without it: that is refused, with what to
+ * do on the computer it came from (`from`).
  */
-export function restoreWorktree(cwd: string, name: string, dir: string) {
+export function restoreWorktree(cwd: string, name: string, dir: string, from?: string) {
   if (!WORKTREE_NAME.test(name)) throw new Error('Its worktree has a name that is not safe to use.');
-  const run = (args: string[]) => execFileSync('git', args, { cwd, windowsHide: true, encoding: 'utf8', stdio: 'pipe' });
+  const run = (args: string[], timeout?: number) => execFileSync('git', args, { cwd, windowsHide: true, encoding: 'utf8', stdio: 'pipe', timeout });
   const has = (ref: string) => {
     try {
       run(['rev-parse', '--verify', '--quiet', ref]);
@@ -400,12 +401,32 @@ export function restoreWorktree(cwd: string, name: string, dir: string) {
     }
   };
   const branch = `worktree-${name}`;
-  if (has(`refs/heads/${branch}`)) run(['worktree', 'add', dir, branch]);
-  else if (has(`refs/remotes/origin/${branch}`)) run(['worktree', 'add', '--track', '-b', branch, dir, `origin/${branch}`]);
-  else
+  // The newest state of the branch from the Git server first: what this computer knew of it may be old. Without a
+  // network (or a Git server) it goes on with what is here.
+  try {
+    run(['fetch', '--quiet', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], 30_000);
+  } catch {
+    /* not on the server, or no network: decided below */
+  }
+  const local = has(`refs/heads/${branch}`);
+  const remote = has(`refs/remotes/origin/${branch}`);
+  // A branch here from earlier that is behind the server's: brought forward (only when that loses nothing here).
+  if (local && remote) {
+    try {
+      run(['merge-base', '--is-ancestor', branch, `origin/${branch}`]);
+      run(['branch', '-f', branch, `origin/${branch}`]);
+    } catch {
+      /* commits here that the server does not have: kept as they are */
+    }
+  }
+  if (local) run(['worktree', 'add', dir, branch]);
+  else if (remote) run(['worktree', 'add', '--track', '-b', branch, dir, `origin/${branch}`]);
+  else {
+    const there = from ? `on ${from}` : 'on the computer it was made on';
     throw new Error(
-      `Its work is on the Git branch ${branch}, which is neither on this computer nor on the Git server. Push that branch on the computer it was made on, then continue it here.`,
+      `Its work is on the Git branch ${branch}, which is neither on this computer nor on the Git server. To fix it: ${there}, in the folder ${path.basename(cwd)}, run "git push origin ${branch}" (or ask the chat there to push its branch), then continue it here again.`,
     );
+  }
 }
 
 /**
@@ -916,7 +937,7 @@ export class SessionManager extends EventEmitter {
     // that worktree is made here from its branch, as for the worker itself.
     if (e.meta.syncedFrom && !fs.existsSync(e.meta.cwd)) {
       const m = /^(.*)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)$/.exec(e.meta.cwd);
-      if (m && WORKTREE_NAME.test(m[2]) && fs.existsSync(m[1])) restoreWorktree(m[1], m[2], e.meta.cwd);
+      if (m && WORKTREE_NAME.test(m[2]) && fs.existsSync(m[1])) restoreWorktree(m[1], m[2], e.meta.cwd, e.meta.syncedFrom);
     }
     this.checkFolder(e.meta.cwd);
     e.buffer = '';
@@ -926,7 +947,7 @@ export class SessionManager extends EventEmitter {
     const never = agentOf(e.meta) === 'claude' && !findTranscript(e.meta.claudeSessionId);
     const missing = !!e.meta.worktree && !(e.meta.worktreePath && fs.existsSync(e.meta.worktreePath));
     // Came from another computer: its worktree is made here from its branch.
-    if (missing && e.meta.syncedFrom && e.meta.worktreePath && !never) restoreWorktree(e.meta.cwd, e.meta.worktree!, e.meta.worktreePath);
+    if (missing && e.meta.syncedFrom && e.meta.worktreePath && !never) restoreWorktree(e.meta.cwd, e.meta.worktree!, e.meta.worktreePath, e.meta.syncedFrom);
     // Made before iAgentHub made worktrees itself: Claude Code's --worktree may have ended before making it.
     else if (never && missing) {
       const w = addWorktree(e.meta.cwd, e.meta.name || e.meta.worktree!);

@@ -1,6 +1,16 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.81',
+    date: '22 Dec 2026',
+    items: [
+      "Take over all ends with one message that lists every chat that did not start and every project still waiting, each with why and how to fix it, instead of short notices that replaced each other",
+      "A team worker taken over from your other computer gets its branch from the Git server first, so its worktree here starts from the newest pushed state, and an older copy of the branch here is brought forward",
+      "When work on the other computer is not pushed (commits, uncommitted changes, a branch not on the Git server), Take over all names the project or worker worktree and the command to run there",
+      "README: what Take over all checks before chats start here",
+    ],
+  },
+  {
     version: '1.6.80',
     date: '22 Dec 2026',
     items: [

@@ -321,6 +321,9 @@ It syncs every few minutes (you choose how often, or only with **Sync now**), an
 
 - **its project has no folder on this computer.** Its chats wait; Settings → Devices → **Projects not found on this computer** lists the project, and you choose its folder here, **Create here**, **Create with files** or **Get from Git** once. Take over all names those projects.
 - **it is a team worker whose branch is only on the other computer.** Push the branch there first; Take over all tells you which one. A chat a worker opened in its worktree (for example a Codex chat next to it) gets that worktree from the same branch.
+- **work there is not pushed.** Before a chat starts here, Take over all asks the other computer about the Git state of each project and worker worktree. Commits not pushed, changes not committed or a branch not on the Git server are listed with the command to run there (for example `git push -u origin` *(branch)*), and you choose whether to start the chats anyway.
+
+A worker's worktree is made here from the newest state of its branch on the Git server: iAgentHub gets the branch first, and brings an older copy of it on this computer forward when that loses nothing. When Take over all is done and something did not come over, one message lists each chat that did not start and the projects still waiting, each with why and what to do, so nothing is left out quietly.
 
 Claude Code and Codex ask once for each folder they have not been trusted in on this computer. To start them without that question, turn on **Trust folders without asking** (Settings → Claude, Codex and Gemini) on that computer: it is turned on at each computer itself, never by the other one.
 

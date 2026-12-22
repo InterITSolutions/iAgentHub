@@ -1389,7 +1389,10 @@ export class DeviceManager extends EventEmitter {
         if (!s || !(await hasRemote(cwd))) return null;
         // A branch without its own branch on the server whose commits are there already (pushed under another branch) is not missing.
         const upstream = !!s.upstream || (await onServer(cwd));
-        return { branch: s.branch, ahead: s.ahead, changed: s.changed + s.untracked, upstream, folder: path.basename(cwd) };
+        // A team worker's worktree is named with its project, so the user knows where to push.
+        const wt = /^(.*)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)$/.exec(cwd);
+        const folder = wt ? `${path.basename(wt[1])} (worktree ${wt[2]})` : path.basename(cwd);
+        return { branch: s.branch, ahead: s.ahead, changed: s.changed + s.untracked, upstream, folder };
       }
       case 'files-on':
         return this.filesOnRequest(peerId, String(a.folder ?? ''), String(a.theirs ?? ''));
@@ -2341,6 +2344,9 @@ export class DeviceManager extends EventEmitter {
           this.noteGit(cwd, r);
           if (!r.ok) problems.push(`Git (${path.basename(cwd)}): ${r.result}.`);
         }
+        // Also for a chat in a team worker's worktree, which is not on this computer yet: its branch must be on the
+        // Git server, with all its commits, for the worktree to be made here.
+        if (!cwd) continue;
         await Promise.all(
           [...this.live.entries()]
             .filter(([, l]) => !l.ch.isClosed)
@@ -2352,7 +2358,10 @@ export class DeviceManager extends EventEmitter {
               if (!st.upstream) what.push(st.branch ? `branch ${st.branch} is not on the Git server` : 'commits that are not on the Git server');
               if (st.ahead) what.push(`${st.ahead} commit${st.ahead === 1 ? '' : 's'} not pushed`);
               if (st.changed) what.push(`${st.changed} changed file${st.changed === 1 ? '' : 's'} not committed`);
-              problems.push(`On ${name}, ${st.folder} has ${what.join(' and ')}: that is not here. Commit and push it there first.`);
+              const push = st.branch ? `git push -u origin ${st.branch}` : 'git push';
+              problems.push(
+                `On ${name}, ${st.folder} has ${what.join(' and ')}: that is not here. To fix it: on ${name}, commit and push it (${st.changed ? 'git add -A, git commit, then ' : ''}${push}, or ask the chat there to do it), then Take over all again.`,
+              );
             }),
         );
       }
