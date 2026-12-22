@@ -1,6 +1,17 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.85',
+    date: '22 Dec 2026',
+    items: [
+      "Everything of 1.6.84, which was not released: workflows connected like nodes (Runs after, side by side, join, if / else after a Check), the Run on server and HTTP request steps, and the ready-made admin roles",
+      "A workflow command that uses results of other steps can only be allowed by itself: an approval for a time does not cover it, the approval window offers only This command only, and allowing another command does not allow it",
+      "When a jump sends a workflow back while its server command waits for approval, the question is taken back, and a command approved after its step was set back or stopped does not run",
+      "Preview shows every header an HTTP request step sends, with the length of its value",
+      "README: approvals of workflow commands",
+    ],
+  },
+  {
     version: '1.6.84',
     date: '22 Dec 2026',
     items: [

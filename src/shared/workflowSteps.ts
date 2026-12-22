@@ -194,7 +194,12 @@ export function previewStep(step: WorkflowStep, number: number, cwd: string, pre
   if (paths > 20_000) return 'The project paths alone exceed 20,000 characters. Shorten this message.';
   if (step.kind === 'save') return (step.to === 'notes' ? 'Adds a project note: ' : (step.append ? 'Adds to ' : 'Writes ') + (step.path.trim() || '…') + ': ') + msg;
   if (step.kind === 'server') return 'Runs on ' + (step.server.trim() || '…') + ': ' + (msg || '…') + (step.continueOnError ? ' Goes on if it fails.' : '');
-  if (step.kind === 'http') return step.method + ' ' + (step.url.trim() || '…') + (msg ? ' with: ' + msg : '') + (step.continueOnError ? ' Goes on if it answers with an error.' : '');
+  if (step.kind === 'http') {
+    // Every header it sends, with how long its value is: a value may be a key, so it is not shown here.
+    const headers = (step.headers ?? '').split('\n').map((l) => l.trim()).filter(Boolean)
+      .map((l) => { const at = l.indexOf(':'); return at < 0 ? l : l.slice(0, at) + ' (value of ' + l.slice(at + 1).trim().length + ' characters)'; });
+    return step.method + ' ' + (step.url.trim() || '…') + (headers.length ? '\nHeaders: ' + headers.join(', ') : '') + (msg ? '\nBody: ' + msg : '') + (step.continueOnError ? '\nGoes on if it answers with an error.' : '');
+  }
   if (step.kind !== 'agent') return msg;
   const files = step.files?.length ? '\n\nFiles for this task:\n' + step.files.map((f) => '- ' + f).join('\n') : '';
   return agentPrompt(msg) + files + (step.json ? '\n\n' + JSON_ASK : '');

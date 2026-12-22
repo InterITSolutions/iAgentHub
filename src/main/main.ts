@@ -1220,11 +1220,12 @@ async function init() {
     note: (cwd, text, label) => {
       notes.add(cwd, text.slice(0, 4000), { device: label });
     },
-    server: async (hubId, label, server, command, timeout, ask) => {
+    server: async (hubId, label, server, command, timeout, ask, current) => {
       const target = await access.serverFor(server);
       if ('error' in target) return { status: 403, text: target.error };
-      return access.run(hubId, label, target.kind, server, { command, timeout, ask }, target.agent);
+      return access.run(hubId, label, target.kind, server, { command, timeout, ask, current }, target.agent);
     },
+    withdraw: (hubId, command) => access.withdraw(hubId, command),
     http: (req) => workflowRequest(req, HOOK_PORT),
     ended: (hubId) => access.revokeInstance(hubId),
   });

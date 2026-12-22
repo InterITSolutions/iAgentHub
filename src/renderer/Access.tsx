@@ -1030,6 +1030,11 @@ export function AccessPrompt({ req, more, onDone, onLater }: { req: AccessReques
             </span>
           </label>
         )}
+        {req.exact && (
+          <p className="ap-notread">
+            A workflow filled results of other steps into this command, so only this exact command can be allowed. Read it before you allow it.
+          </p>
+        )}
         {req.notReadOnly && (
           <p className="ap-notread">
             This server runs reading commands without asking, but this one is not only reading: <b>{req.notReadOnly}</b>.
@@ -1059,7 +1064,7 @@ export function AccessPrompt({ req, more, onDone, onLater }: { req: AccessReques
           </button>
         )}
         <span className="ap-allow">Allow:</span>
-        {CHOICES.map((c) => (
+        {(req.exact ? CHOICES.slice(0, 1) : CHOICES).map((c) => (
           <button key={c.id} className={`btn ${c.id === 'once' ? 'primary' : ''}`} disabled={busy} onClick={() => void decide(c.id)}>
             {c.label}
           </button>

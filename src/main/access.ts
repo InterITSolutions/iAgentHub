@@ -1005,13 +1005,14 @@ export class AccessManager extends EventEmitter {
       this.addLog({ instance: p.instance, entryName: p.entryName, kind: p.kind, detail: p.detail, result: 'denied' });
       for (const w of p.waiters) w('deny');
     } else {
-      const until = choice === 'once' ? 0 : Date.now() + DURATIONS[choice];
+      // A command that can only be allowed by itself gets a one-command approval, whatever was chosen.
+      const until = choice === 'once' || p.exact ? 0 : Date.now() + DURATIONS[choice];
       this.grants.push({ id: crypto.randomUUID(), hubId: p.hubId, instance: p.instance, entryId: p.entryId, entryName: p.entryName, until, at: Date.now(), ...(until === 0 ? { match: p.match } : {}) });
       this.addLog({
         instance: p.instance,
         entryName: p.entryName,
         kind: 'access',
-        detail: choice === 'once' ? 'Approved for one command' : `Approved for ${choice.replace('m', ' min').replace('h', ' h')}`,
+        detail: choice === 'once' || p.exact ? 'Approved for one command' : `Approved for ${choice.replace('m', ' min').replace('h', ' h')}`,
         result: 'approved',
       });
       for (const w of p.waiters) w('allow');
@@ -1019,7 +1020,8 @@ export class AccessManager extends EventEmitter {
     // Other questions already waiting from the same instance for the same server (Claude often sends several commands at once):
     // an approval for a set time covers them, and a no answers them too, so the window does not ask again for each one.
     if (choice !== 'once') {
-      const same = this.pending.filter((x) => x.hubId === p.hubId && x.entryId === p.entryId);
+      // A command that can only be allowed by itself is not allowed along with another one.
+      const same = this.pending.filter((x) => x.hubId === p.hubId && x.entryId === p.entryId && (choice === 'deny' || (!x.exact && !p.exact)));
       this.pending = this.pending.filter((x) => !same.includes(x));
       for (const q of same) {
         this.emit('answered', q.id, choice);
@@ -1138,10 +1140,22 @@ export class AccessManager extends EventEmitter {
     return { status: 200, text: `Servers you may ask for (the user approves each one):\n${lines.join('\n')}\n${ask}` };
   }
 
-  /** A timed approval covers any command; a one-command approval only the command it was given for. */
-  private activeGrant(hubId: string, entryId: string, match?: string): AccessGrant | undefined {
+  /** A timed approval covers any command; a one-command approval only the command it was given for. exact: only that. */
+  private activeGrant(hubId: string, entryId: string, match?: string, exact = false): AccessGrant | undefined {
     const now = Date.now();
-    return this.grants.find((g) => g.hubId === hubId && g.entryId === entryId && (g.until > now || (g.until === 0 && !!match && g.match === match)));
+    return this.grants.find((g) => g.hubId === hubId && g.entryId === entryId && ((!exact && g.until > now) || (g.until === 0 && !!match && g.match === match)));
+  }
+
+  /** Takes back the questions still waiting for this command of this requester (a workflow step that no longer needs it). */
+  withdraw(hubId: string, detail: string) {
+    const gone = this.pending.filter((p) => p.hubId === hubId && p.detail === detail && !this.mirrors.has(p.id));
+    if (!gone.length) return;
+    this.pending = this.pending.filter((p) => !gone.includes(p));
+    for (const p of gone) {
+      this.emit('answered', p.id, 'deny');
+      for (const w of p.waiters) w('deny');
+    }
+    this.changed();
   }
 
   private waitForUser(req: Omit<AccessRequest, 'id' | 'at'>, match: string): Promise<'allow' | 'deny' | 'timeout'> {
@@ -1175,7 +1189,7 @@ export class AccessManager extends EventEmitter {
     instance: string,
     kind: Kind,
     ref: string,
-    opts: { command?: string; method?: string; path?: string; body?: string; timeout?: number; full?: boolean; ask?: boolean },
+    opts: { command?: string; method?: string; path?: string; body?: string; timeout?: number; full?: boolean; ask?: boolean; current?: () => boolean },
     agent: AgentKind = 'claude',
   ): Promise<AccessReply> {
     if (!this.entries) await this.load();
@@ -1246,19 +1260,23 @@ export class AccessManager extends EventEmitter {
 
     const match = crypto.createHash('sha256').update(`${kind}\n${detail}`).digest('hex');
     if (!unasked) {
-      let grant = this.activeGrant(hubId, e.id, match);
+      // ask: only an approval of exactly this command, never one for a time.
+      const exact = !!opts.ask;
+      let grant = this.activeGrant(hubId, e.id, match, exact);
       if (!grant) {
         const r = await this.waitForUser(
-          { hubId, instance, entryId: e.id, entryName: e.name, host: e.host, kind, detail, agent, ...(found.unlisted ? { unlisted: true } : {}), ...(notRead ? { notReadOnly: notRead } : {}) },
+          { hubId, instance, entryId: e.id, entryName: e.name, host: e.host, kind, detail, agent, ...(found.unlisted ? { unlisted: true } : {}), ...(notRead ? { notReadOnly: notRead } : {}), ...(exact ? { exact: true } : {}) },
           match,
         );
         if (r === 'timeout') return { status: 202, text: `Waiting for the user to approve ${e.name} in iAgentHub${notRead ? ` (this is not only reading: ${notRead})` : ''}. Run the same request again to keep waiting.` };
         if (r === 'deny') return { status: 403, text: `The user said no to ${e.name}. Do not ask again unless the user asks you to.` };
-        grant = this.activeGrant(hubId, e.id, match);
+        grant = this.activeGrant(hubId, e.id, match, exact);
         if (!grant) return { status: 403, text: 'The approval ended before the command ran.' };
       }
       if (grant.until === 0) this.grants = this.grants.filter((g) => g.id !== grant!.id);
     }
+    // A workflow step that a jump or Stop has set back while it waited: nothing runs.
+    if (opts.current && !opts.current()) return { status: 409, text: 'The workflow step no longer needs this command, so it did not run.' };
 
     // In an approved time (also on a server set to Read & write): before the first change on a server that is a VM,
     // iAgentHub makes its snapshot itself, and nothing changes there when the snapshot fails.

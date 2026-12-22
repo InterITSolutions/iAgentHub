@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.85 (22 Dec 2026)
+
+- Everything of 1.6.84, which was not released: workflows connected like nodes (Runs after, side by side, join, if / else after a Check), the Run on server and HTTP request steps, and the ready-made admin roles
+- A workflow command that uses results of other steps can only be allowed by itself: an approval for a time does not cover it, the approval window offers only This command only, and allowing another command does not allow it
+- When a jump sends a workflow back while its server command waits for approval, the question is taken back, and a command approved after its step was set back or stopped does not run
+- Preview shows every header an HTTP request step sends, with the length of its value
+- README: approvals of workflow commands
+
 ## 1.6.84 (22 Dec 2026)
 
 - Workflows connect steps like nodes: each step has Runs after, so steps run side by side and join again, several steps can start with the workflow, and the editor draws the flow with lines between the steps. + under a step adds one after it, Alongside adds one that runs at the same time, and removing a step keeps the flow connected

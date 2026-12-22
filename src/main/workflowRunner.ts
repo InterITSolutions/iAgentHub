@@ -24,7 +24,9 @@ type Host = {
   /** Adds a project note for a Save step. */
   note(cwd: string, text: string, label: string): void;
   /** One command on a server of Settings → Server access, with its approvals. 202: still waiting for the user. */
-  server(hubId: string, label: string, server: string, command: string, timeout: number, ask: boolean): Promise<AccessReply>;
+  server(hubId: string, label: string, server: string, command: string, timeout: number, ask: boolean, current: () => boolean): Promise<AccessReply>;
+  /** Takes back a server question of a step that a jump set back. */
+  withdraw?(hubId: string, command: string): void;
   /** A web request step. */
   http(req: { method: string; url: string; headers: [string, string][]; body?: string }): Promise<{ status: number; body: string }>;
   /** A run ended: its server approvals end too. */
@@ -45,6 +47,8 @@ type Active = {
   passed: Set<number>;
   /** For a Check that went on: what its other branch would have done. With free links, a step after it that is that branch's target is skipped. */
   other: Map<number, WorkflowAction>;
+  /** The command a Run on server step sent, while it may still wait for approval. */
+  commands: Map<number, string>;
 };
 type Status = WorkflowRun['steps'][number]['status'];
 /** Steps still at work or waiting for something. */
@@ -107,7 +111,7 @@ export class WorkflowRunner {
         status: 'pending', visits: 0,
       })),
     };
-    const a: Active = { workflow: w, run, outputs: new Map(), jumps: new Map(), watches: new Map(), passed: new Set(), other: new Map() };
+    const a: Active = { workflow: w, run, outputs: new Map(), jumps: new Map(), watches: new Map(), passed: new Set(), other: new Map(), commands: new Map() };
     this.store.record(run, manual ? w : undefined);
     this.active.set(id, a);
     // The steps that start with the workflow: the first one, and with free links every step that runs after nothing.
@@ -279,6 +283,13 @@ export class WorkflowRunner {
     const { run, workflow } = a;
     // Without free links a jump starts the whole group that starts together there.
     const targets = linked(workflow.steps) ? [to] : Array.from({ length: groupEnd(workflow.steps, to - 1) + 2 - to }, (_, i) => to + i);
+    // A server command still waiting for approval in a step that runs again is taken back first.
+    for (const m of downstream(workflow.steps, targets)) {
+      const command = a.commands.get(m);
+      if (command === undefined) continue;
+      a.commands.delete(m);
+      this.host.withdraw?.(this.hubId(a), command);
+    }
     for (const m of downstream(workflow.steps, targets)) {
       if (targets.includes(m)) continue;
       const row = run.steps[m - 1];
@@ -401,8 +412,9 @@ export class WorkflowRunner {
       this.record(a);
       // A command with results of other steps in it always asks: an answer or a web page must not run unseen.
       const ask = new RegExp(templateTokens.source, 'i').test(step.command.replace(/\{\{project\}\}/gi, ''));
+      a.commands.set(n, command);
       for (;;) {
-        const r = await this.host.server(this.hubId(a), `${w.name.slice(0, 60)} · Step ${n}`, step.server, command, step.timeout ?? 120, ask);
+        const r = await this.host.server(this.hubId(a), `${w.name.slice(0, 60)} · Step ${n}`, step.server, command, step.timeout ?? 120, ask, fresh);
         if (!fresh()) return;
         if (r.status === 202) {
           if (row.status !== 'waiting') {
@@ -414,6 +426,7 @@ export class WorkflowRunner {
         }
         if (r.status !== 200) throw new Error(r.text.trim().slice(0, 600) || `${step.server} did not answer.`);
         row.status = 'running';
+        a.commands.delete(n);
         const exit = Number(/\[exit (-?\d+)\]\s*$/.exec(r.text)?.[1] ?? 0);
         row.detail = `exit ${exit}`;
         if (exit !== 0 && !step.continueOnError) {

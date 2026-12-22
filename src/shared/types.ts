@@ -842,6 +842,8 @@ export interface AccessRequest {
   unlisted?: boolean;
   /** The server reads without asking, and this is why the command is not read-only. */
   notReadOnly?: string;
+  /** Only this command can be allowed (a workflow command with results of other steps in it), never a time. */
+  exact?: boolean;
 }
 
 export interface AccessLogItem {
