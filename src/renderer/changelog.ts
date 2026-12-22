@@ -1,6 +1,15 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.89',
+    date: '23 Dec 2026',
+    items: [
+      "Everything of 1.6.88 and 1.6.87, which were not released on their own (see below)",
+      "An Approval answered no reaches every step after it, also through steps that were skipped and steps that join several branches",
+      "Gemini: folder arguments (cwd, dir, root) never count as the file a tool uses, and a relative file under a folder argument of the tool asks you",
+    ],
+  },
+  {
     version: '1.6.88',
     date: '23 Dec 2026',
     items: [

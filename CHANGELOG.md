@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.89 (23 Dec 2026)
+
+- Everything of 1.6.88 and 1.6.87, which were not released on their own (see below)
+- An Approval answered no reaches every step after it, also through steps that were skipped and steps that join several branches
+- Gemini: folder arguments (cwd, dir, root) never count as the file a tool uses, and a relative file under a folder argument of the tool asks you
+
 ## 1.6.88 (23 Dec 2026)
 
 - Everything of 1.6.87, which was not released on its own: the For each, Snapshot, Approval and Email steps, roles in workflow steps, workflows that start on iMonitoring alarms or a webhook, and the security fixes listed under 1.6.87

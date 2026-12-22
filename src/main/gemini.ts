@@ -205,20 +205,23 @@ const EDIT_TOOLS = /^(edit_file|replace_file_content|multi_replace_file_content|
 const READ_TOOLS = /^(read_file|view_file|view_file_outline|view_code_item|read_many_files)$/i;
 const FIND_TOOLS = /^(grep_search|search|find_by_name|list_dir|glob)$/i;
 
-const PATH_KEYS = /^(TargetFile|AbsolutePath|FilePath|File|file_path|filePath|path|Path|SearchPath|DirectoryPath|paths|Paths|files|Files|file_paths|filePaths|AbsolutePaths|TargetFiles|dir_path|dirPath|DirPath|directory|Directory|dir|Dir|folder|Folder|include|Include|Includes|root|Root|cwd|Cwd)$/;
+/** Arguments that name the file (or files) a tool uses. */
+const PATH_KEYS = /^(TargetFile|AbsolutePath|FilePath|File|file_path|filePath|path|Path|SearchPath|DirectoryPath|paths|Paths|files|Files|file_paths|filePaths|AbsolutePaths|TargetFiles)$/;
+/** Arguments that name a folder: where a search looks, or what a relative file is relative to. Never a file by itself. */
+const DIR_KEYS = /^(dir_path|dirPath|DirPath|directory|Directory|dir|Dir|folder|Folder|root|Root|cwd|Cwd)$/;
 /** Arguments of a search that are not where it looks. */
 const SEARCH_TEXT_KEYS = /^(Query|query|Pattern|pattern|Flags|flags|CaseSensitive|case_sensitive|caseSensitive|MatchPerLine|IsRegex|is_regex|MaxResults|max_results|Type|type|Extensions|extensions|Excludes|excludes|exclude)$/;
 
 /** Every path in a tool's arguments, also in lists and in the objects of a list (one edit per file). */
-function allPaths(o: Record<string, unknown>, depth = 0): string[] {
+function allPaths(o: Record<string, unknown>, keys = PATH_KEYS, depth = 0): string[] {
   const out: string[] = [];
   for (const [k, v] of Object.entries(o)) {
-    if (PATH_KEYS.test(k)) {
+    if (keys.test(k)) {
       if (typeof v === 'string' && v) out.push(v);
       else if (Array.isArray(v)) for (const x of v) if (typeof x === 'string' && x) out.push(x);
     }
     if (depth < 2 && v && typeof v === 'object')
-      for (const x of Array.isArray(v) ? v : [v]) if (x && typeof x === 'object' && !Array.isArray(x)) out.push(...allPaths(x as Record<string, unknown>, depth + 1));
+      for (const x of Array.isArray(v) ? v : [v]) if (x && typeof x === 'object' && !Array.isArray(x)) out.push(...allPaths(x as Record<string, unknown>, keys, depth + 1));
   }
   return [...new Set(out)];
 }
@@ -251,12 +254,19 @@ export function fromGeminiHook(raw: Record<string, unknown>): HookPayload {
   const args = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>;
   // All of them, so the guard sees each file the tool would use; more is in "paths". A search also counts every other
   // argument that looks like a path, under a name iAgentHub does not know.
-  const files = allPaths(args);
-  if (FIND_TOOLS.test(name))
+  const named = allPaths(args);
+  const dirs = allPaths(args, DIR_KEYS).filter((d) => !named.includes(d));
+  const find = FIND_TOOLS.test(name);
+  // A search: where it looks is checked as well (a folder argument, or any argument that looks like a path).
+  const files = find ? [...named, ...dirs] : [...named];
+  if (find)
     for (const [k, v] of Object.entries(args))
-      if (!PATH_KEYS.test(k) && !SEARCH_TEXT_KEYS.test(k) && typeof v === 'string' && /[\\/]|^~|^[A-Za-z]:/.test(v) && !files.includes(v)) files.push(v);
+      if (!PATH_KEYS.test(k) && !DIR_KEYS.test(k) && !SEARCH_TEXT_KEYS.test(k) && typeof v === 'string' && /[\\/]|^~|^[A-Za-z]:/.test(v) && !files.includes(v)) files.push(v);
   const file = files[0];
   const more = files.length > 1 ? { paths: files } : {};
+  // A file tool without a file argument, or with a relative file under a folder of its own: iAgentHub can not tell
+  // which file it is, so the guard asks.
+  const unclear = !named.length || (dirs.length > 0 && named.some((f) => !path.isAbsolute(f) && !/^~/.test(f)));
   switch (event) {
     case 'SessionStart':
       p.hook_event_name = 'SessionStart';
@@ -291,7 +301,7 @@ export function fromGeminiHook(raw: Record<string, unknown>): HookPayload {
         p.tool_input = args;
       }
       // A file tool whose file iAgentHub can not see: the guard asks the user.
-      if (!file && (WRITE_TOOLS.test(name) || EDIT_TOOLS.test(name) || READ_TOOLS.test(name))) p.gemini_nopath = true;
+      if (unclear && (WRITE_TOOLS.test(name) || EDIT_TOOLS.test(name) || READ_TOOLS.test(name))) p.gemini_nopath = true;
       if (event === 'PostToolUse' && raw.error) p.tool_error = String(raw.error).slice(0, 500);
       break;
     }

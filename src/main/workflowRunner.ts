@@ -346,8 +346,11 @@ export class WorkflowRunner {
         const own = loopOf(workflow.steps, n - 1);
         if (deps.some((d) => looping(d) && looping(d) !== own)) continue;
         if (!deps.every((d) => settled(run.steps[d - 1].status))) continue;
-        if (deps.some((d) => goesOn(d, n)) && !deps.some((d) => a.vetoed.has(d))) ready.push(n);
+        // A no of an Approval reaches every step after it, also through skipped steps and joins.
+        const veto = deps.some((d) => a.vetoed.has(d));
+        if (!veto && deps.some((d) => goesOn(d, n))) ready.push(n);
         else {
+          if (veto) a.vetoed.add(n);
           row.status = 'skipped';
           changed = true;
         }
