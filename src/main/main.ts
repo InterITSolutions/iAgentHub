@@ -1549,7 +1549,7 @@ async function init() {
       // Cross-check: the chat that checks only reads, and the one that wrote waits for it before a push or deploy.
       const c = crossChecks.guard(hubId, tool, (p.tool_input ?? {}) as Record<string, unknown>);
       if (!g) return c;
-      return Promise.resolve(c).then((r) => (r?.decision === 'deny' ? r : g));
+      return Promise.resolve(c).then((r) => (r?.decision === 'deny' ? r : g), () => g);
   };
   const handlers: HookHandlers = {
     onEvent: (p, hubId) => {

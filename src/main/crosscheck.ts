@@ -13,10 +13,15 @@ import { readOnlyReason } from './readonly';
  * told to ask first (/review/request), and when it does not, the check runs right after it pushed.
  */
 
+/** Options before a git subcommand: -c name=value, -C folder, --flag or --flag=value. */
+const GIT_OPTS = '(?: -[cC] [^\\s-]\\S*| --?[a-z0-9_][\\w-]*(?:=\\S+)?)';
+
 /** Commands that send work out. Returns what it is ('git push', 'a deploy'…), or '' for anything else. */
 export function goesOut(command: string): string {
   const c = command.replace(/\s+/g, ' ');
-  if (/\bgit(\.exe)?( -[cC] \S+| --?[\w-]+(=\S+)?)* push\b/i.test(c)) return 'git push';
+  // Each option can be read only one way (a -c value never starts with -, a name never with -), so a long command is
+  // checked in linear time.
+  if (new RegExp(`\\bgit(\\.exe)?${GIT_OPTS}* push\\b`, 'i').test(c)) return 'git push';
   if (/\bgh(\.exe)? release (create|upload|edit)\b/i.test(c)) return 'a release';
   if (/\b(npm|pnpm|yarn|bun)( run)? (deploy|release)[\w:-]*/i.test(c) || /\b(npm|pnpm|yarn) publish\b/i.test(c)) return 'a deploy';
   if (/\b(vercel|netlify|firebase|wrangler|flyctl|fly|railway|surge)(\.cmd|\.exe)? [^|;&]*\b(deploy|publish|--prod)\b/i.test(c)) return 'a deploy';
@@ -70,7 +75,7 @@ function reviewerReads(command: string): boolean {
 const HOOK_BUDGET_MS = 2200;
 
 /** Git commands that change the repository; the checking chat only reads. */
-const CHANGES_GIT = /\bgit(\.exe)?( -[cC] \S+| --?[\w-]+(=\S+)?)* (commit|add|reset|checkout|switch|stash|rebase|merge|cherry-pick|restore|clean|rm|mv|tag|revert|am|apply|push)\b/i;
+const CHANGES_GIT = new RegExp(`\\bgit(\\.exe)?${GIT_OPTS}* (commit|add|reset|checkout|switch|stash|rebase|merge|cherry-pick|restore|clean|rm|mv|tag|revert|am|apply|push)\\b`, 'i');
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 /** Checks in a row that did not pass before the writing agent is told to stop and ask the user. */
@@ -146,6 +151,9 @@ export class CrossChecks extends EventEmitter {
     const me = hubId ? this.session(hubId) : undefined;
     if (!me) return null;
     const command = SHELL_TOOLS.has(tool) ? String(input.command ?? '') : '';
+    // A command this long is not read here: a chat that only reads may not run it, the user decides.
+    if (command.length > 20000 && (me.reviewerOf || me.role?.readOnly))
+      return { decision: 'ask', reason: 'iAgentHub: this command is too long to check, and this chat only reads. Allow it only if it changes nothing.' };
     if (!me.reviewerOf && me.role?.readOnly) {
       // A role that only reads (Settings → Agent roles): the same rules as a Cross-check.
       const who = `iAgentHub: your role "${me.role.name}" only reads`;
