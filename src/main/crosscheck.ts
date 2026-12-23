@@ -213,15 +213,25 @@ function dynamicGit(command: string): boolean {
  * - any word, also inside quotes (bash -c "g?t push"), is a pattern that may match git, and a later word of that
  *   command changes something (push, commit…) or is itself dynamic.
  */
+const WRAPPERS = new Set(['env', 'command', 'exec', 'sudo', 'doas', 'nohup', 'time', 'nice', 'ionice', 'stdbuf', 'timeout', 'xargs', 'builtin', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '&']);
+
 function mayBeHiddenGit(text: string): boolean {
+  const pattern = (w: string) => /[*?[{]/.test(w) && globMayBeGit(w);
+  const changing = (w: string) => GIT_CHANGES.has(w.replace(/[\\^`]/g, '').toLowerCase()) || /[$`*?[{]/.test(w);
   for (const part of text.split(/[;&|()\r\n]+/)) {
-    const words = part.replace(/["']/g, ' ').trim().split(/\s+/).filter(Boolean);
-    const program = words.find((x) => !/^\w+=/.test(x)) ?? '';
-    const base = program.split(/[\\/]/).pop() ?? '';
-    if (/[$`]|\{[^}]*(,|\.\.)/.test(base)) return true;
-    for (let i = 0; i < words.length; i++) {
-      if (!/[*?[{]/.test(words[i]) || !globMayBeGit(words[i])) continue;
-      if (words.slice(i + 1).some((w) => GIT_CHANGES.has(w.toLowerCase()) || /[$`*?[{]/.test(w))) return true;
+    // Two readings of quotes: removed (g""?t is g?t) and as word breaks (bash -c "g?t push").
+    for (const reading of [part.replace(/["']/g, ''), part.replace(/["']/g, ' ')]) {
+      const words = reading.trim().split(/\s+/).filter(Boolean);
+      // The program: the first word after NAME=value settings, wrappers (env, sudo, exec…) and their options.
+      const program = words.find((x) => !/^\w+=/.test(x) && !/^-/.test(x) && !WRAPPERS.has(x.toLowerCase())) ?? '';
+      const base = program.split(/[\\/]/).pop() ?? '';
+      // The program itself: a variable, a substitution, a brace expansion or a pattern that may be git.
+      if (/[$`]|\{[^}]*(,|\.\.)/.test(base) || pattern(program)) return true;
+      // Any other word that may be git (env $G$H push, bash -c "g?t push"), with a changing or dynamic word after it.
+      for (let i = 0; i < words.length; i++) {
+        if (!(/[$`]/.test(words[i]) || pattern(words[i]))) continue;
+        if (words.slice(i + 1).some(changing)) return true;
+      }
     }
   }
   return false;

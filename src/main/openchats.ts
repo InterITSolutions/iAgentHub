@@ -31,6 +31,7 @@ export function openChatsPrompt(): string {
     `Send it more (a next task, a fix, an answer to its question): write the text to a file, then ${c} -X POST ${u}/send ${h} -H "X-To: <name>" --data-binary "@<file>". ` +
     `See the chats you opened and what they do: ${c} ${u}/status ${h}. ` +
     `Stop its current step: ${c} -X POST ${u}/stop ${h} -H "X-To: <name>". ` +
+    'A chat you opened that is closed (status "closed") is opened again by /chats/send, with its whole conversation, and gets your message: use it again instead of opening a new chat for the same work. ' +
     'A chat you opened can not open more chats. ' +
     'Only when the user asks for a paired computer, add "device":"its exact name" to /chats/new and leave separate false. ' +
     'This always asks here first. The user follows that chat in On other computers. Remote chats do not report back to you or accept follow-up calls.'
@@ -86,6 +87,8 @@ export type OpenChatsDeps = {
   geminiInstalled?: () => boolean;
   /** Asks the user whether to open it: 'yes', 'yes and do not ask again for a while', or 'no'. */
   ask: (a: Ask, openerId: string) => Promise<'yes' | 'always' | 'no'>;
+  /** Opens a closed instance again with its own conversation (throws when it can not be opened). */
+  reopen?: (id: string) => void;
 };
 
 const branchOf = (s?: HubSession) => (s?.worktree ? `worktree-${s.worktree}` : '');
@@ -166,12 +169,9 @@ export class OpenChats {
     if (c.route === '/chats/send') {
       const w = this.find(c.hubId, c.to);
       if (!w) return { status: 404, text: `You have no chat called "${c.to}". See /chats/status for the names.` };
-      if (!w.alive) return { status: 409, text: `${w.openedBy!.name} is closed. Tell the user; they can open it again.` };
       const text = c.body.trim();
       if (!text) return { status: 400, text: 'The message is empty.' };
-      this.d.queue(w.id, text.slice(0, 20_000), labelOf(me));
-      const n = this.d.sessions.list().find((s) => s.id === w.id)?.queue?.length ?? 1;
-      return { status: 200, text: n > 1 ? `Lined up for ${w.openedBy!.name} after ${n - 1} other message${n > 2 ? 's' : ''}.` : `Lined up for ${w.openedBy!.name}; it gets it when it is ready.` };
+      return this.deliver(me, w, text);
     }
     if (c.route === '/chats/stop') {
       const w = this.find(c.hubId, c.to);
@@ -180,6 +180,25 @@ export class OpenChats {
       return { status: 200, text: `Stopped the current step of ${w.openedBy!.name}. Ask it with /chats/send what it was doing.` };
     }
     return { status: 404, text: 'Use /chats/new, /chats/send, /chats/status, /chats/stop or /chats/models.' };
+  }
+
+  /** A message for a chat this one opened; a closed one is opened again first, with its whole conversation. */
+  private deliver(me: HubSession, w: HubSession, text: string): { status: number; text: string } {
+    let again = '';
+    if (!w.alive) {
+      if (!this.d.reopen) return { status: 409, text: `${w.openedBy!.name} is closed. Tell the user; they can open it again.` };
+      if (this.remoteNames(me.id).length + this.opened(me.id).filter((s) => s.alive).length >= MAX_OPENED)
+        return { status: 409, text: `${w.openedBy!.name} is closed, and you have ${MAX_OPENED} chats open already. Use those, or ask the user to close some.` };
+      try {
+        this.d.reopen(w.id);
+      } catch (e) {
+        return { status: 409, text: `${w.openedBy!.name} is closed and could not be opened again: ${(e as Error).message} Tell the user.` };
+      }
+      again = `${w.openedBy!.name} was closed; iAgentHub opened it again with its whole conversation. `;
+    }
+    this.d.queue(w.id, text.slice(0, 20_000), labelOf(me));
+    const n = this.d.sessions.list().find((s) => s.id === w.id)?.queue?.length ?? 1;
+    return { status: 200, text: again + (n > 1 ? `Lined up for ${w.openedBy!.name} after ${n - 1} other message${n > 2 ? 's' : ''}.` : `Lined up for ${w.openedBy!.name}; it gets it when it is ready.`) };
   }
 
   private async open(me: HubSession, c: { hubId: string; token: string; body: string; cols?: number; rows?: number }): Promise<{ status: number; text: string }> {
@@ -216,6 +235,9 @@ export class OpenChats {
     if (remoteNames.some((n) => n.toLowerCase() === name.toLowerCase())) return { status: 409, text: 'That chat name is in use on another computer.' };
     if (mine.some((s) => s.alive && s.openedBy!.name.toLowerCase() === name.toLowerCase()))
       return { status: 409, text: `You already have an open chat called "${name}". Send it the task with /chats/send, or use another name.` };
+    // A closed chat of the same name, here and of the same agent: it is opened again and gets the task, with its own conversation.
+    const closed = !target && this.d.reopen ? mine.filter((s) => !s.alive && s.openedBy!.name.toLowerCase() === name.toLowerCase() && (s.agent ?? 'claude') === agent).pop() : undefined;
+    if (closed) return this.deliver(me, closed, task);
     if (remoteNames.length + mine.filter((s) => s.alive).length >= MAX_OPENED) return { status: 409, text: `You have ${MAX_OPENED} chats open already. Use them, or ask the user to close some.` };
     const cwd = me.worktreePath || me.cwd;
     const opener = labelOf(me);

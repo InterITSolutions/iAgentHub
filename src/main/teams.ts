@@ -69,6 +69,7 @@ export function managerPrompt(): string {
     `Send the plan as JSON: write it to a file, then ${c} -X POST ${u}/plan ${h} --data-binary "@<file>". ` +
     'Format: {"summary":"what the team will do","workers":[{"name":"Dev API","role":"developer","agent":"claude","model":"claude-sonnet-5-5","area":"src/api","task":"the whole task, as you would write it to a colleague"}]}. ' +
     'The user reads the plan, may change it, and starts the team. Their answer comes to you as a message with each worker\'s name and Git branch. A later plan adds more workers. ' +
+    'Use the workers you have before you plan new ones: a worker that is closed (status "closed" in /team/status) is opened again by /team/send, with its whole conversation and branch, and gets your message. Plan a new worker only for work none of them fits. ' +
     '3) Each worker works in its own Git worktree on its own branch, commits there and reports to you. Reports come to you as messages that start with "Report from". ' +
     `Send a worker its next task, a fix or an answer: write the text to a file, then ${c} -X POST ${u}/send ${h} -H "X-To: <worker name>" --data-binary "@<file>". It gets it when it is ready; messages line up and it gets them one by one, so do not send the same thing again while one waits (/team/status shows how many wait). ` +
     `To take back the messages a worker has not got yet, for example before you send one that replaces them: ${c} -X POST ${u}/clear ${h} -H "X-To: <worker name>". ` +
@@ -123,6 +124,8 @@ export type TeamDeps = {
   interrupt: (id: string) => boolean;
   /** Something for the user to look at: a plan, or a team that is done. */
   notice: (title: string, body: string, id: string) => void;
+  /** Opens a closed instance again with its own conversation (throws when it can not be opened). */
+  reopen?: (id: string) => void;
 };
 
 const branchOf = (s?: HubSession) => (s?.worktree ? `worktree-${s.worktree}` : '');
@@ -176,7 +179,7 @@ export class TeamManager extends EventEmitter {
         if (s.alive && s.status === 'waiting' && min >= 3)
           tell(`wait:${s.statusSince}`, `${name} has been waiting for the user for ${min} minutes: ${(s.waitingReason || 'a question in its terminal').slice(0, 300)}. Only the user can answer it there; tell them if it holds up the work.`);
         if (!s.alive && s.status !== 'idle')
-          tell(`closed:${s.statusSince}`, `${name} is closed (${s.status}). Its work so far is on its branch ${branchOf(s)}.`);
+          tell(`closed:${s.statusSince}`, `${name} is closed (${s.status}). Its work so far is on its branch ${branchOf(s)}. A message with /team/send opens it again, with its whole conversation.`);
         const ctx = s.usage?.context ? s.usage.context / (s.usage.compactAt ?? s.usage.contextMax) : 0;
         if (ctx >= 0.85) tell(`ctx:${Math.floor(ctx * 10)}`, `${name}'s conversation is ${Math.round(ctx * 100)}% full and will be compacted soon. Give it short, clear next steps.`);
       }
@@ -484,18 +487,29 @@ export class TeamManager extends EventEmitter {
     if (c.route === '/team/send') {
       const w = this.members(t).find((s) => s.team!.name.toLowerCase() === c.to.trim().toLowerCase());
       if (!w) return { status: 404, text: `No worker called "${c.to}" in this team. See /team/status for the names.` };
-      if (!w.alive) return { status: 409, text: `${w.team!.name} is closed. Tell the user; they can open it again.` };
       const text = c.body.trim();
       if (!text) return { status: 400, text: 'The message is empty.' };
+      // A closed worker is opened again, with its whole conversation, and gets the message when it is ready.
+      let reopened = false;
+      if (!w.alive) {
+        if (!this.d.reopen) return { status: 409, text: `${w.team!.name} is closed. Tell the user; they can open it again.` };
+        try {
+          this.d.reopen(w.id);
+          reopened = true;
+        } catch (e) {
+          return { status: 409, text: `${w.team!.name} is closed and could not be opened again: ${(e as Error).message} Tell the user.` };
+        }
+      }
       this.d.queue(w.id, text.slice(0, 20_000), 'Manager');
+      const again = reopened ? `${w.team!.name} was closed; iAgentHub opened it again with its whole conversation. ` : '';
       const now = this.d.sessions.list().find((s) => s.id === w.id);
       const n = now?.queue?.length ?? 1;
       if (now?.queuePaused)
         return {
           status: 200,
-          text: `Lined up for ${w.team!.name}, but its messages are held: ${now.queueNote || 'the user paused them.'} It gets none until the user resumes them (Queue → Resume on that worker), so tell the user. Messages lined up for it: ${n}.`,
+          text: `${again}Lined up for ${w.team!.name}, but its messages are held: ${now.queueNote || 'the user paused them.'} It gets none until the user resumes them (Queue → Resume on that worker), so tell the user. Messages lined up for it: ${n}.`,
         };
-      return { status: 200, text: n > 1 ? `Lined up for ${w.team!.name} after ${n - 1} other message${n > 2 ? 's' : ''}; it gets them one by one when it is ready.` : `Lined up for ${w.team!.name}; it gets it when it is ready.` };
+      return { status: 200, text: again + (n > 1 ? `Lined up for ${w.team!.name} after ${n - 1} other message${n > 2 ? 's' : ''}; it gets them one by one when it is ready.` : `Lined up for ${w.team!.name}; it gets it when it is ready.`) };
     }
     if (c.route === '/team/clear') {
       const w = this.members(t).find((s) => s.team!.name.toLowerCase() === c.to.trim().toLowerCase());

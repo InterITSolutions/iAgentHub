@@ -1386,6 +1386,7 @@ async function init() {
   });
   teams = new TeamManager(path.join(hubDir, 'teams.json'), {
     sessions: manager,
+    reopen: (id) => reopenForMessage(id),
     queue: (id, text, from) => {
       try {
         autopilot.add(id, { text, from });
@@ -1428,6 +1429,7 @@ async function init() {
     codexInstalled: () => codexInstalled,
     geminiInstalled: () => geminiInstalled,
     ask: (a, openerId) => askOpenChat(a, openerId),
+    reopen: (id) => reopenForMessage(id),
   });
   crossChecks = new CrossChecks({
     enabled: () => !!prefs.data.crossCheck,
@@ -2469,6 +2471,20 @@ async function askHere(options: Electron.MessageBoxOptions, current: () => boole
   if (!win || win.isDestroyed() || !current()) return { response: 1, checkboxChecked: false };
   const answer = await dialog.showMessageBox(win, options);
   return current() ? answer : { response: 1, checkboxChecked: false };
+}
+
+/**
+ * Opens a closed chat (a team worker, or a chat another one opened) again with its own conversation, so a message
+ * lined up for it reaches it. Also starts its agent again when its terminal stands at a shell.
+ */
+function reopenForMessage(id: string) {
+  const chat = manager.list().find((x) => x.id === id && x.managed);
+  if (!chat) throw new Error('It is no longer in the list.');
+  if (!chat.alive) manager.restart(chat.id, 140, 38);
+  else if (manager.atShell(chat.id)) void manager.startAgain(chat.id, 140, 38).catch((e) => console.error('[chats] could not start it again', e));
+  // Messages held only because iAgentHub was closed go on; ones the user paused stay paused.
+  const now = manager.list().find((x) => x.id === chat.id);
+  if (now?.queuePaused && now.queueNote === 'Paused since iAgentHub was closed.') autopilot.pause(chat.id, false);
 }
 
 /**

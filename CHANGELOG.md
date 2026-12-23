@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.106 (23 Dec 2026)
+
+- Teams and chats that a chat opened: a closed worker or chat is not replaced by a new one. When the manager or that chat sends it the next task, iAgentHub opens it again with its whole conversation (and branch) and gives it the task
+- Cross-check: quotes are read both ways (joined and as word breaks), a word with a variable before a changing word counts as git anywhere, and wrappers such as sudo, env or nohup are skipped to find the program
+
 ## 1.6.105 (23 Dec 2026)
 
 - Cross-check: git written as a pattern the shell fills in (g?t, g[i]t, g{i,}t, a variable as the program) is found anywhere in a command, also inside quotes and on any line, and counts as a push and a change

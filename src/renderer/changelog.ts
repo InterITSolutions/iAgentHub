@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.106',
+    date: '23 Dec 2026',
+    items: [
+      "Teams and chats that a chat opened: a closed worker or chat is not replaced by a new one. When the manager or that chat sends it the next task, iAgentHub opens it again with its whole conversation (and branch) and gives it the task",
+      "Cross-check: quotes are read both ways (joined and as word breaks), a word with a variable before a changing word counts as git anywhere, and wrappers such as sudo, env or nohup are skipped to find the program",
+    ],
+  },
+  {
     version: '1.6.105',
     date: '23 Dec 2026',
     items: [
