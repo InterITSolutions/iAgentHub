@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.91',
+    date: '23 Dec 2026',
+    items: [
+      "Everything of 1.6.90 back to 1.6.87, which were not released on their own (see below)",
+      "Gemini: a search without a folder looks in the chat folder (never in an include filter), include entries are checked where the search looks, and relative folders count from the chat folder",
+    ],
+  },
+  {
     version: '1.6.90',
     date: '23 Dec 2026',
     items: [

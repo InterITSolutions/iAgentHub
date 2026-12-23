@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.91 (23 Dec 2026)
+
+- Everything of 1.6.90 back to 1.6.87, which were not released on their own (see below)
+- Gemini: a search without a folder looks in the chat folder (never in an include filter), include entries are checked where the search looks, and relative folders count from the chat folder
+
 ## 1.6.90 (23 Dec 2026)
 
 - Everything of 1.6.89, 1.6.88 and 1.6.87, which were not released on their own (see below)

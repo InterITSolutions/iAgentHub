@@ -263,15 +263,21 @@ export function fromGeminiHook(raw: Record<string, unknown>): HookPayload {
   const find = FIND_TOOLS.test(name);
   const relative = (f: string) => !path.isAbsolute(f) && !/^~/.test(f);
   // A relative file or include under a folder argument of the tool is checked where it is in that folder too.
-  const under = allDirs.flatMap((d) => [...named, ...includes].filter(relative).map((f) => path.resolve(d, f)));
+  // A relative folder is relative to the chat's folder.
+  const base = p.cwd || '';
+  const under = allDirs.flatMap((d) => [...named, ...includes].filter(relative).map((f) => path.resolve(base, d, f)));
+  // A search's include entries are also where they are in the folder it searches (or the chat's folder).
+  const roots = find ? [...named, ...dirs].filter((x) => !relative(x)).concat(named.length || dirs.length ? [] : [base]).filter(Boolean) : [];
+  const inRoot = roots.flatMap((r) => includes.filter(relative).map((f) => path.resolve(base, r, f)));
   // A search: where it looks is checked as well (a folder argument, or any argument that looks like a path). Every
   // include entry is checked too, after the search folder.
-  const files = [...new Set([...named, ...(find ? dirs : []), ...includes, ...under])];
+  const files = [...new Set([...named, ...(find ? dirs : []), ...includes, ...under, ...inRoot])];
   if (find)
     for (const [k, v] of Object.entries(args))
       if (!PATH_KEYS.test(k) && !DIR_KEYS.test(k) && !SEARCH_TEXT_KEYS.test(k) && typeof v === 'string' && /[\\/]|^~|^[A-Za-z]:/.test(v) && !files.includes(v)) files.push(v);
-  const file = files[0];
-  const more = files.length > 1 ? { paths: files } : {};
+  // Where a search looks is only a named path or folder, never an include filter: without one it is the chat's folder.
+  const file = find ? named[0] ?? dirs[0] : files[0];
+  const more = files.length > 1 || (files.length > 0 && files[0] !== file) ? { paths: files } : {};
   // A file tool without a file argument, or with a relative file under a folder of its own: iAgentHub can not tell
   // which file it is, so the guard asks.
   // A read that takes files by include patterns: which files they match is not known before, so it asks too.
