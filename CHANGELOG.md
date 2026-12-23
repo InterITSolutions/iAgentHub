@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.95 (23 Dec 2026)
+
+- Everything of 1.6.94 back to 1.6.87, which were not released on their own (see below)
+- File guard: a hidden share (such as C$ or ADMIN$) and a device path (\\?\ or \\.\ that is not a plain drive) always ask you first, however their separators are written, also when it is the chat's folder
+
 ## 1.6.94 (23 Dec 2026)
 
 - Everything of 1.6.93 back to 1.6.87, which were not released on their own (see below)

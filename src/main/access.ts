@@ -1974,8 +1974,13 @@ const fold = (x: string) => (process.platform === 'linux' ? x : x.toLowerCase())
 
 /** One spelling for a path: no \\?\ in front, no stream name (file.json::$DATA) and no dots or spaces at the end (Windows ignores them). */
 function plainPath(p: string, cwd: string): string {
-  // \\?\ and \\.\ before a drive, and a share of this computer's own drive (\\localhost\C$), are that drive.
-  let x = p.trim().replace(/^[\\/]{2}[?.][\\/](?=[a-z]:)/i, '').replace(/^[\\/]{2}\?[\\/]/, '');
+  let x = p.trim();
+  // A network or device path with one separator between its parts, as Windows reads it (\\\\host//C$ is \\host\C$).
+  if (isWin && /^[\\/]{2}/.test(x)) x = '\\\\' + x.replace(/^[\\/]+/, '').replace(/[\\/]+/g, '\\');
+  // \\?\ and \\.\ before a drive are that drive, \\?\UNC\host\share is \\host\share; other device paths stay as
+  // they are, so the guard asks for them.
+  x = x.replace(/^[\\/]{2}[?.][\\/](?=[a-z]:)/i, '').replace(/^[\\/]{2}\?[\\/]UNC[\\/]/i, '\\\\');
+  // A share of this computer's own drive (\\localhost\C$) is that drive.
   if (isWin) {
     const own = new RegExp(`^[\\\\/]{2}(?:localhost|127\\.0\\.0\\.1|\\[?::1\\]?|${os.hostname().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})[\\\\/]([a-z])\\$(?=$|[\\\\/])`, 'i');
     x = x.replace(own, (_m, d: string) => d + ':');
@@ -1985,7 +1990,7 @@ function plainPath(p: string, cwd: string): string {
   if (isNetworkPath(x)) return x;
   // . and .. first, then on Windows a stream name (name:stream) and dots and spaces at the end come off each name
   // (never from . or .., which are gone by then).
-  x = path.resolve(cwd || process.cwd(), x);
+  x = path.resolve(cwd ? plainPath(cwd, '') : process.cwd(), x);
   if (isWin) x = x.split(/[\\/]/).map((c, i) => (i === 0 ? c : c.split(':')[0].replace(/[. ]+$/, '') || c)).join('\\');
   return x;
 }
@@ -2048,11 +2053,16 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
   if (isMailSend(tool))
     return { decision: 'ask', reason: 'iAgentHub: this sends an email. Check the recipients, subject and text, then allow it only if it is right.' };
   const input = (p.tool_input ?? {}) as Record<string, unknown>;
-  // A drive shared by its admin name (\\host\C$, maybe this computer under another name) or a \\?\UNC path: where it
-  // ends is not known here, so a file tool or search on it asks.
-  const adminShare = /^[\\/]{2}(?:\?[\\/]UNC[\\/])?[^\\/]+[\\/][a-z]\$(?=$|[\\/])|^[\\/]{2}\?[\\/]UNC[\\/]/i;
-  const viaAdminShare = ['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'].includes(tool) &&
-    [input.file_path, input.path, input.notebook_path, ...(Array.isArray(input.paths) ? input.paths : [])].some((v) => typeof v === 'string' && adminShare.test(v.trim()) && !/^[\\/]{2}(?:localhost|127\.0\.0\.1)[\\/]/i.test(v.trim()));
+  // A hidden share (\\host\C$, ADMIN$, maybe this computer under another name) or a device path (\\?\…, \\.\…) that
+  // is not a plain drive: where it ends is not known here, so a file tool or search on it asks. Each path is read as
+  // the tool reads it, and a search with no path looks in the chat's folder.
+  const fileTool = ['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'].includes(tool);
+  const where = [input.file_path, input.path, input.notebook_path, ...(Array.isArray(input.paths) ? input.paths : [])].filter((v): v is string => typeof v === 'string' && !!v.trim());
+  if ((tool === 'Grep' || tool === 'Glob') && !(typeof input.path === 'string' && input.path.trim()) && typeof p.cwd === 'string' && p.cwd) where.push(p.cwd);
+  const viaAdminShare = fileTool && where.some((v) => {
+    const n = plainPath(v, typeof p.cwd === 'string' ? p.cwd : '');
+    return isNetworkPath(n) && (/^[\\/]{2}[?.](?:[\\/]|$)/.test(n) || /^[\\/]{2}[^\\/]+[\\/][^\\/]*\$(?=$|[\\/])/.test(n));
+  });
   // A Gemini tool whose files iAgentHub can not tell for sure: refused when it names a protected file, else it asks.
   const unclear: GuardResult = p.gemini_nopath === true
     ? { decision: 'ask', reason: 'iAgentHub: it can not see which file this Gemini tool uses. Allow it only if you know it is not a file of iAgentHub or Remote Desktop Manager.' }

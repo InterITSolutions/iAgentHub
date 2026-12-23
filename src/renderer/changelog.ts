@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.95',
+    date: '23 Dec 2026',
+    items: [
+      "Everything of 1.6.94 back to 1.6.87, which were not released on their own (see below)",
+      "File guard: a hidden share (such as C$ or ADMIN$) and a device path (\\\\?\\ or \\\\.\\ that is not a plain drive) always ask you first, however their separators are written, also when it is the chat's folder",
+    ],
+  },
+  {
     version: '1.6.94',
     date: '23 Dec 2026',
     items: [
