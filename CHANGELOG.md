@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.105 (23 Dec 2026)
+
+- Cross-check: git written as a pattern the shell fills in (g?t, g[i]t, g{i,}t, a variable as the program) is found anywhere in a command, also inside quotes and on any line, and counts as a push and a change
+
 ## 1.6.104 (23 Dec 2026)
 
 - Everything of 1.6.103 back to 1.6.87, which were not released on their own (see below)

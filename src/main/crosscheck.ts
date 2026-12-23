@@ -200,20 +200,43 @@ function dynamicGit(command: string): boolean {
   const joined = command.replace(/[\\`]\r?\n/g, '').replace(/\r?\n/g, ' ');
   const separate = command.replace(/\r?\n/g, ' ');
   const hasGit = [command, joined, separate].some((t) => /\bgit(\.exe)?\b/i.test(t) || /\bgit(\.exe)?\b/i.test(t.replace(/["'`\\^]/g, '')));
-  // A program written as a pattern the shell fills in (g?t, /usr/bin/g*t) may be git: it counts as one that changes.
-  if (!hasGit)
-    return separate.split(/[;&|(){}\n]+/).some((part) => {
-      // The program of each command: its first word after NAME=value settings.
-      const w = part.trim().split(/\s+/).find((x) => !/^\w+=/.test(x)) ?? '';
-      return /[*?[]/.test(w) && globMayBeGit(w);
-    });
+  // A program the shell fills in may be git: checked always, line by line (only line continuations joined).
+  if (mayBeHiddenGit(command.replace(/[\\`]\r?\n/g, ''))) return true;
+  if (!hasGit) return false;
   // The whole command: places in the text with and without quotes differ. In PowerShell ( … ) after git runs a command.
   return [joined, separate].some((t) => /[$`]|\{[^}]*(,|\.\.)/.test(t) || /\bgit(\.exe)?\b[^;&|\n]*\(/i.test(t));
 }
 
+/**
+ * Is git perhaps written so that only the shell makes it git?
+ * - the program of a command ends in a variable, a substitution or a brace expansion ($X, …/$(…), g{i,}t);
+ * - any word, also inside quotes (bash -c "g?t push"), is a pattern that may match git, and a later word of that
+ *   command changes something (push, commit…) or is itself dynamic.
+ */
+function mayBeHiddenGit(text: string): boolean {
+  for (const part of text.split(/[;&|()\r\n]+/)) {
+    const words = part.replace(/["']/g, ' ').trim().split(/\s+/).filter(Boolean);
+    const program = words.find((x) => !/^\w+=/.test(x)) ?? '';
+    const base = program.split(/[\\/]/).pop() ?? '';
+    if (/[$`]|\{[^}]*(,|\.\.)/.test(base)) return true;
+    for (let i = 0; i < words.length; i++) {
+      if (!/[*?[{]/.test(words[i]) || !globMayBeGit(words[i])) continue;
+      if (words.slice(i + 1).some((w) => GIT_CHANGES.has(w.toLowerCase()) || /[$`*?[{]/.test(w))) return true;
+    }
+  }
+  return false;
+}
+
 /** Could this shell pattern (a word with * ? or [ … ]) name git or git.exe? */
 function globMayBeGit(word: string): boolean {
-  const name = word.replace(/["'`\\]/g, '').split(/[\\/]/).pop() ?? '';
+  // Bracket and brace patterns are not read in detail: they may be git.
+  if (/[[{]/.test(word)) return true;
+  const clean = word.replace(/["'`]/g, '');
+  // Two readings of a backslash: an escape (removed) and a Windows separator.
+  return [clean.replace(/\\/g, '').split('/').pop() ?? '', clean.split(/[\\/]/).pop() ?? ''].some(globNameMayBeGit);
+}
+
+function globNameMayBeGit(name: string): boolean {
   let re = '';
   for (let i = 0; i < name.length; i++) {
     const ch = name[i];
