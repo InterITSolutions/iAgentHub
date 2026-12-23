@@ -148,10 +148,13 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
             const p = gemini ? fromGeminiHook(JSON.parse(body) as Record<string, unknown>) : (JSON.parse(body) as HookPayload);
             if (p.hook_event_name === 'PreToolUse' && h.guard) {
               // The guard may need a moment (Cross-check looks at the folder's Git state).
-              void Promise.resolve(h.guard(p, hubId))
+              // A check that fails (now or later) asks the user instead of letting the tool run.
+              const guard = h.guard;
+              void new Promise<Awaited<ReturnType<typeof guard>>>((resolve) => resolve(guard(p, hubId)))
                 .catch((e: Error) => {
                   console.error('[hook] guard failed', e);
-                  return null;
+                  const asked: Guarded = { decision: 'ask', reason: 'iAgentHub could not check this tool use. Allow it only if you know it is safe.' };
+                  return asked;
                 })
                 .then((g) => {
                   try {
