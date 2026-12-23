@@ -1975,6 +1975,8 @@ const fold = (x: string) => (process.platform === 'linux' ? x : x.toLowerCase())
 /** One spelling for a path: no \\?\ in front, no stream name (file.json::$DATA) and no dots or spaces at the end (Windows ignores them). */
 function plainPath(p: string, cwd: string): string {
   let x = p.trim().replace(/^(\\\\|\/\/)\?[\\/]/, '');
+  // ~ is the home folder, as a shell or an agent's tool reads it.
+  if (/^~(?=$|[\\/])/.test(x)) x = os.homedir() + x.slice(1);
   if (isWin) {
     const drive = /^[a-z]:/i.test(x) ? x.slice(0, 2) : '';
     x = drive + x.slice(drive.length).split(':')[0].replace(/[. ]+$/, '') || x;
@@ -2062,6 +2064,16 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
       decision: 'deny',
       reason: 'iAgentHub blocks reading Remote Desktop Manager passwords and changing its access settings. To run something on a server, use the iAgentHub access endpoint (/access/ssh, /access/ps or /access/api); the user approves it there.',
     };
+  // A search in a folder that holds one of those files (with any filter) would read it too: the user decides.
+  if (tool === 'Grep') {
+    const roots = [typeof input.path === 'string' && input.path ? input.path : cwd].filter(Boolean).map((r) => plainPath(r, cwd));
+    const inside = (root: string, f: string) => {
+      const rel = path.relative(fold(slashes(root)), fold(slashes(f)));
+      return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+    };
+    if (roots.some((r) => protectedFiles.some((f) => inside(r, f))))
+      return { decision: 'ask', reason: 'iAgentHub: this search looks in a folder that holds files of iAgentHub or Remote Desktop Manager. Allow it only if it can not read them.' };
+  }
   return unclear;
 }
 

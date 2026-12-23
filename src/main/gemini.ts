@@ -256,27 +256,30 @@ export function fromGeminiHook(raw: Record<string, unknown>): HookPayload {
   const args = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>;
   // All of them, so the guard sees each file the tool would use; more is in "paths". A search also counts every other
   // argument that looks like a path, under a name iAgentHub does not know.
-  const named = allPaths(args);
-  const allDirs = allPaths(args, DIR_KEYS);
+  // ~ is the home folder; ~name (another user's) iAgentHub can not resolve, so the guard asks.
+  const home = (x: string) => (/^~(?=$|[\\/])/.test(x) ? os.homedir() + x.slice(1) : x);
+  const named = allPaths(args).map(home);
+  const allDirs = allPaths(args, DIR_KEYS).map(home);
   const dirs = allDirs.filter((d) => !named.includes(d));
-  const includes = allPaths(args, INCLUDE_KEYS).filter((f) => !named.includes(f) && !dirs.includes(f));
+  const includes = allPaths(args, INCLUDE_KEYS).map(home).filter((f) => !named.includes(f) && !dirs.includes(f));
+  const otherHome = [...named, ...allDirs, ...includes].some((x) => /^~[^\\/]/.test(x));
   const find = FIND_TOOLS.test(name);
   const relative = (f: string) => !path.isAbsolute(f) && !/^~/.test(f);
   // A relative file or include under a folder argument of the tool is checked where it is in that folder too.
   // A relative folder is relative to the chat's folder.
   const base = p.cwd || '';
   const under = allDirs.flatMap((d) => [...named, ...includes].filter(relative).map((f) => path.resolve(base, d, f)));
-  // A search's include entries are also where they are in the folder it searches (or the chat's folder).
-  const roots = find ? [...named, ...dirs].filter((x) => !relative(x)).concat(named.length || dirs.length ? [] : [base]).filter(Boolean) : [];
+  // A search: any other argument that looks like a path, under a name iAgentHub does not know, may be where it looks.
+  const unknown = find
+    ? Object.entries(args).flatMap(([k, v]) => !PATH_KEYS.test(k) && !DIR_KEYS.test(k) && !INCLUDE_KEYS.test(k) && !SEARCH_TEXT_KEYS.test(k) && typeof v === 'string' && /[\\/]|^~|^[A-Za-z]:/.test(v) ? [home(v)] : [])
+    : [];
+  // A search's include entries are also where they are in every folder it searches (or the chat's folder).
+  const roots = find ? [...named, ...dirs, ...unknown].concat(named.length || dirs.length || unknown.length ? [] : [base]).filter(Boolean) : [];
   const inRoot = roots.flatMap((r) => includes.filter(relative).map((f) => path.resolve(base, r, f)));
-  // A search: where it looks is checked as well (a folder argument, or any argument that looks like a path). Every
-  // include entry is checked too, after the search folder.
-  const files = [...new Set([...named, ...(find ? dirs : []), ...includes, ...under, ...inRoot])];
-  if (find)
-    for (const [k, v] of Object.entries(args))
-      if (!PATH_KEYS.test(k) && !DIR_KEYS.test(k) && !SEARCH_TEXT_KEYS.test(k) && typeof v === 'string' && /[\\/]|^~|^[A-Za-z]:/.test(v) && !files.includes(v)) files.push(v);
+  // Where it looks is checked as well, and every include entry, after the search folder.
+  const files = [...new Set([...named, ...(find ? dirs : []), ...unknown, ...includes, ...under, ...inRoot])];
   // Where a search looks is only a named path or folder, never an include filter: without one it is the chat's folder.
-  const file = find ? named[0] ?? dirs[0] : files[0];
+  const file = find ? named[0] ?? dirs[0] ?? unknown[0] : files[0];
   const more = files.length > 1 || (files.length > 0 && files[0] !== file) ? { paths: files } : {};
   // A file tool without a file argument, or with a relative file under a folder of its own: iAgentHub can not tell
   // which file it is, so the guard asks.
@@ -316,7 +319,7 @@ export function fromGeminiHook(raw: Record<string, unknown>): HookPayload {
         p.tool_input = args;
       }
       // A file tool whose file iAgentHub can not see: the guard asks the user.
-      if (unclear && (WRITE_TOOLS.test(name) || EDIT_TOOLS.test(name) || READ_TOOLS.test(name))) p.gemini_nopath = true;
+      if (otherHome || (unclear && (WRITE_TOOLS.test(name) || EDIT_TOOLS.test(name) || READ_TOOLS.test(name)))) p.gemini_nopath = true;
       if (event === 'PostToolUse' && raw.error) p.tool_error = String(raw.error).slice(0, 500);
       break;
     }

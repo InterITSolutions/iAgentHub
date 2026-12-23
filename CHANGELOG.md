@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.92 (23 Dec 2026)
+
+- Everything of 1.6.91 back to 1.6.87, which were not released on their own (see below)
+- Gemini: every folder a search looks in counts, also a relative one or one under an unknown argument name, and ~ is the home folder (~name asks)
+- A search over a folder that holds files of iAgentHub or Remote Desktop Manager asks you first, for every agent
+
 ## 1.6.91 (23 Dec 2026)
 
 - Everything of 1.6.90 back to 1.6.87, which were not released on their own (see below)
