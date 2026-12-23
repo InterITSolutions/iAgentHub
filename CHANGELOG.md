@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.96 (23 Dec 2026)
+
+- Everything of 1.6.95 back to 1.6.87, which were not released on their own (see below)
+- File guard: \\localhost\C$, \\?\C: and \\.\C: are the root of the drive, so a search there asks you first
+- File guard: every file tool or search on a network or device path (\\server\share, \\?\…, \\.\…) asks you first, also a Glob pattern that starts with one; README says what the file guard covers
+
 ## 1.6.95 (23 Dec 2026)
 
 - Everything of 1.6.94 back to 1.6.87, which were not released on their own (see below)

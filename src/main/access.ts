@@ -1975,6 +1975,7 @@ const fold = (x: string) => (process.platform === 'linux' ? x : x.toLowerCase())
 /** One spelling for a path: no \\?\ in front, no stream name (file.json::$DATA) and no dots or spaces at the end (Windows ignores them). */
 function plainPath(p: string, cwd: string): string {
   let x = p.trim();
+  const fromNetwork = isWin && /^[\\/]{2}/.test(x);
   // A network or device path with one separator between its parts, as Windows reads it (\\\\host//C$ is \\host\C$).
   if (isWin && /^[\\/]{2}/.test(x)) x = '\\\\' + x.replace(/^[\\/]+/, '').replace(/[\\/]+/g, '\\');
   // \\?\ and \\.\ before a drive are that drive, \\?\UNC\host\share is \\host\share; other device paths stay as
@@ -1985,6 +1986,8 @@ function plainPath(p: string, cwd: string): string {
     const own = new RegExp(`^[\\\\/]{2}(?:localhost|127\\.0\\.0\\.1|\\[?::1\\]?|${os.hostname().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})[\\\\/]([a-z])\\$(?=$|[\\\\/])`, 'i');
     x = x.replace(own, (_m, d: string) => d + ':');
   }
+  // \\localhost\C$, \\?\C: and \\.\C: are the root of the drive, not its current folder.
+  if (fromNetwork && /^[a-z]:$/i.test(x)) x += '\\';
   // ~ is the home folder, as a shell or an agent's tool reads it.
   if (/^~(?=$|[\\/])/.test(x)) x = os.homedir() + x.slice(1);
   if (isNetworkPath(x)) return x;
@@ -2053,16 +2056,18 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
   if (isMailSend(tool))
     return { decision: 'ask', reason: 'iAgentHub: this sends an email. Check the recipients, subject and text, then allow it only if it is right.' };
   const input = (p.tool_input ?? {}) as Record<string, unknown>;
-  // A hidden share (\\host\C$, ADMIN$, maybe this computer under another name) or a device path (\\?\…, \\.\…) that
-  // is not a plain drive: where it ends is not known here, so a file tool or search on it asks. Each path is read as
-  // the tool reads it, and a search with no path looks in the chat's folder.
+  // Any network or device path (\\host\share, \\?\…, \\.\…) that is not this computer's own drive: where it ends
+  // is not known here (it may be this computer under another name), so a file tool or search on it asks. Each path is
+  // read as the tool reads it, a search with no path looks in the chat's folder, and a Glob pattern that starts with
+  // its own folder counts up to its first wildcard.
   const fileTool = ['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'].includes(tool);
   const where = [input.file_path, input.path, input.notebook_path, ...(Array.isArray(input.paths) ? input.paths : [])].filter((v): v is string => typeof v === 'string' && !!v.trim());
   if ((tool === 'Grep' || tool === 'Glob') && !(typeof input.path === 'string' && input.path.trim()) && typeof p.cwd === 'string' && p.cwd) where.push(p.cwd);
-  const viaAdminShare = fileTool && where.some((v) => {
-    const n = plainPath(v, typeof p.cwd === 'string' ? p.cwd : '');
-    return isNetworkPath(n) && (/^[\\/]{2}[?.](?:[\\/]|$)/.test(n) || /^[\\/]{2}[^\\/]+[\\/][^\\/]*\$(?=$|[\\/])/.test(n));
-  });
+  if (tool === 'Glob' && typeof input.pattern === 'string') {
+    const pat = input.pattern.trim();
+    if (/^(?:[\\/]|[a-z]:|~)/i.test(pat)) where.push(pat.split(/[*?[{]/)[0] || pat);
+  }
+  const viaAdminShare = fileTool && where.some((v) => isNetworkPath(plainPath(v, typeof p.cwd === 'string' ? p.cwd : '')));
   // A Gemini tool whose files iAgentHub can not tell for sure: refused when it names a protected file, else it asks.
   const unclear: GuardResult = p.gemini_nopath === true
     ? { decision: 'ask', reason: 'iAgentHub: it can not see which file this Gemini tool uses. Allow it only if you know it is not a file of iAgentHub or Remote Desktop Manager.' }
@@ -2087,7 +2092,7 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
     };
   // After the refusals above, so this computer's own share of a protected file is refused, not asked.
   if (viaAdminShare)
-    return { decision: 'ask', reason: 'iAgentHub: this uses a drive shared over the network by its admin name (such as C$), which may be this computer. Allow it only if it can not reach files of iAgentHub or Remote Desktop Manager.' };
+    return { decision: 'ask', reason: 'iAgentHub: this uses a network or device path, which may be this computer under another name. Allow it only if it can not reach files of iAgentHub or Remote Desktop Manager.' };
   // A search in a folder that holds one of those files (with any filter) would read it too: the user decides.
   if (tool === 'Grep') {
     // Every folder the search looks in: its path (or the chat's folder) and any more it names.

@@ -432,6 +432,7 @@ How it stays safe:
 - On Windows, a PowerShell command that runs without asking is read by PowerShell's own parser, here and once more on the server just before it runs, so both read it the same way.
 - A time approved ahead is for the servers and the task you picked only, ends on its own, and is kept on this computer like every approval.
 - Approvals end when their time is up or when the instance closes. You can end them at any time.
+- The file tools of Claude Code and Gemini can not read iAgentHub's own settings files or those of Remote Desktop Manager, also not through `..`, `~`, links or this computer's own shares. A search in a folder that holds them, and any file tool on a network or device path (`\\server\share`, `\\?\…`), asks you first.
 - Claude Code is stopped from reading Remote Desktop Manager passwords itself. Codex has no hooks, so iAgentHub can not stop it the same way; it is told not to, and every server still needs your approval.
 
 This keeps the agents to what you approve. It is not a locked wall: any program running under your own user account can open Remote Desktop Manager too.
