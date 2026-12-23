@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.97 (23 Dec 2026)
+
+- Everything of 1.6.96 back to 1.6.87, which were not released on their own (see below)
+- When the file guard asks you, a refusal of Cross-check (such as a change in the chat that only reads) or of a scheduled task still wins: the strictest answer counts
+
 ## 1.6.96 (23 Dec 2026)
 
 - Everything of 1.6.95 back to 1.6.87, which were not released on their own (see below)

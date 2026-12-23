@@ -1539,14 +1539,17 @@ async function init() {
         ...['prefs.json', 'telegram.json', 'teams.json', 'chats.json', 'conversations.json', 'workflows.json', 'schedules.json', 'roles.json'].map((f) => path.join(storage.hubDataDir, f)),
         localRuns, localTriggers,
       ]);
-      if (g || !crossChecks) return g;
+      // A refusal ends it here; a question still lets the checks below refuse, so the strictest answer wins.
+      if (g?.decision === 'deny' || !crossChecks) return g;
       // A task at a set time goes to iAgentHub, where it outlives this terminal.
       if (tool === 'CronCreate' && hubId && manager.list().some((x) => x.id === hubId && x.managed && !x.reviewerOf)) {
         const why = cronCreateGuard((p.tool_input ?? {}) as Record<string, unknown>);
         if (why) return { decision: 'deny', reason: why };
       }
       // Cross-check: the chat that checks only reads, and the one that wrote waits for it before a push or deploy.
-      return crossChecks.guard(hubId, tool, (p.tool_input ?? {}) as Record<string, unknown>);
+      const c = crossChecks.guard(hubId, tool, (p.tool_input ?? {}) as Record<string, unknown>);
+      if (!g) return c;
+      return Promise.resolve(c).then((r) => (r?.decision === 'deny' ? r : g));
   };
   const handlers: HookHandlers = {
     onEvent: (p, hubId) => {
