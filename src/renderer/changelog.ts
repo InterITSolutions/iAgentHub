@@ -1,6 +1,15 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.100',
+    date: '23 Dec 2026',
+    items: [
+      "Everything of 1.6.99 back to 1.6.87, which were not released on their own (see below)",
+      "Cross-check reads a command three ways (word by word as bash, as PowerShell, and as plain text), and any one finding a push or a change is enough: lines that go on in the next, redirects, { } groups, $'…' quotes, PowerShell escapes, --attr-source and options it does not know",
+      "Cross-check: an alias set in the command (git -c alias.…, git config alias.…) counts as a push",
+    ],
+  },
+  {
     version: '1.6.99',
     date: '23 Dec 2026',
     items: [

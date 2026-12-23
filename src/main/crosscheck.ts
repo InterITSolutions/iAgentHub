@@ -17,37 +17,69 @@ import { readOnlyReason } from './readonly';
 const MAX_COMMAND = 20000;
 
 /** Git options before the subcommand that take the next word as their value, as git reads them. */
-const GIT_VALUE_OPTIONS = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix']);
+const GIT_VALUE_OPTIONS = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix', '--attr-source']);
 
-/** The words of a command, in one pass: quotes group words, and ; & | and new lines end a command. */
-function shellWords(command: string): string[][] {
+/** Git options before the subcommand that never take a value. */
+const GIT_FLAGS = new Set(['-p', '--paginate', '-P', '--no-pager', '--bare', '--no-replace-objects', '--literal-pathspecs', '--glob-pathspecs',
+  '--noglob-pathspecs', '--icase-pathspecs', '--no-optional-locks', '--no-advice', '--no-lazy-fetch', '--exec-path', '-v', '--version', '-h', '--help']);
+
+/** The words of a command, in one pass: quotes group words, and ; & | and new lines end a command. Redirects and their
+ * targets are left out, and the text of each quoted part is kept in quoted, to be read on its own too. */
+function shellWords(source: string, quoted: string[], literalBackslash = false): string[][] {
+  // A line that goes on in the next (\ or a PowerShell backtick at its end) is one line.
+  const command = source.replace(/[\\`]\r?\n/g, '');
   const out: string[][] = [[]];
   let word = '';
   let has = false;
   let quote = '';
+  let part = '';
+  let dropNext = false;
   const end = () => {
-    if (has) out[out.length - 1].push(word);
+    if (has && !dropNext) out[out.length - 1].push(word);
+    if (has) dropNext = false;
     word = '';
     has = false;
+  };
+  const split = () => {
+    end();
+    if (out[out.length - 1].length) out.push([]);
   };
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
     if (quote) {
-      if (ch === quote) quote = '';
+      if (ch === quote) {
+        quote = '';
+        if (/\s/.test(part)) quoted.push(part);
+      }
       // In double quotes \ escapes only what bash lets it escape; elsewhere it stays (a Windows path).
-      else if (ch === '\\' && quote === '"' && /["\\$`]/.test(command[i + 1] ?? '')) word += command[++i];
-      else word += ch;
+      else if (!literalBackslash && ch === '\\' && quote === '"' && /["\\$`]/.test(command[i + 1] ?? '')) {
+        word += command[++i];
+        part += command[i];
+      } else {
+        word += ch;
+        part += ch;
+      }
     } else if (ch === '"' || ch === "'") {
       quote = ch;
+      part = '';
       has = true;
-    } else if (ch === '\\' && /[\s"'\\;&|]/.test(command[i + 1] ?? '')) {
+    } else if (ch === '$' && (command[i + 1] === "'" || command[i + 1] === '"')) {
+      // $'…' and $"…" are quoted text too.
+    } else if (!literalBackslash && ch === '\\' && /[\s"'\\;&|<>{}]/.test(command[i + 1] ?? '')) {
       word += command[++i];
       has = true;
+    } else if (ch === '>' || ch === '<') {
+      // A redirect: its file descriptor (2>) and its target (> out.txt, 2>&1) are not words of the command.
+      if (has && /^\d+$/.test(word)) {
+        word = '';
+        has = false;
+      } else end();
+      while (command[i + 1] === '>' || command[i + 1] === '<' || command[i + 1] === '&') i++;
+      dropNext = true;
     } else if (/\s/.test(ch) && ch !== '\n') end();
-    else if (ch === ';' || ch === '&' || ch === '|' || ch === '\n' || ch === '(' || ch === ')' || ch === '`') {
-      end();
-      if (out[out.length - 1].length) out.push([]);
-    } else {
+    else if (ch === '{' || ch === '}') end();
+    else if (ch === ';' || ch === '&' || ch === '|' || ch === '\n' || ch === '(' || ch === ')' || ch === '`') split();
+    else {
       word += ch;
       has = true;
     }
@@ -59,23 +91,59 @@ function shellWords(command: string): string[][] {
 /** Every git subcommand in a command, also inside quoted text (bash -c "git push"), with git's options skipped. */
 export function gitSubcommands(command: string, depth = 0): string[] {
   const subs: string[] = [];
-  for (const words of shellWords(command)) {
-    for (let i = 0; i < words.length; i++) {
-      if (depth < 3 && /\s|[;&|]/.test(words[i])) subs.push(...gitSubcommands(words[i], depth + 1));
-      if (!/^git(\.exe)?$/i.test(words[i].split(/[\\/]/).pop() ?? '')) continue;
-      let j = i + 1;
-      while (j < words.length && words[j].startsWith('-')) j += GIT_VALUE_OPTIONS.has(words[j]) ? 2 : 1;
-      if (j < words.length) subs.push(words[j].toLowerCase());
+  const quoted: string[] = [];
+  // Read as bash, and once more with PowerShell's backtick escapes (g`it is git there).
+  const forms = [command];
+  if (command.includes('`')) forms.push(command.replace(/`(.)/g, '$1'));
+  // And with \ as a plain character, as PowerShell reads it.
+  for (const [form, literal] of [...forms.map((x) => [x, false] as const), [command, true] as const]) {
+    for (const words of shellWords(form, quoted, literal)) {
+      for (let i = 0; i < words.length; i++) {
+        if (depth < 3 && /\s|[;&|]/.test(words[i])) subs.push(...gitSubcommands(words[i], depth + 1));
+        if (!/^git(\.exe)?$/i.test(words[i].split(/[\\/=]/).pop() ?? '')) continue;
+        let j = i + 1;
+        let unknown = false;
+        while (j < words.length && words[j].startsWith('-')) {
+          const opt = words[j];
+          if (GIT_VALUE_OPTIONS.has(opt)) {
+            // An alias set here (-c alias.p=push) can run anything: it counts as a push and a change.
+            if ((opt === '-c' || opt === '--config-env') && /^alias\./i.test(words[j + 1] ?? '')) subs.push('push', 'commit');
+            j += 2;
+          } else {
+            if (!opt.includes('=') && !GIT_FLAGS.has(opt)) unknown = true;
+            j += 1;
+          }
+        }
+        if (j < words.length) {
+          const sub = words[j].toLowerCase();
+          subs.push(sub);
+          // An option git may read with a value: the word after it may be the subcommand.
+          if (unknown && j + 1 < words.length) subs.push(words[j + 1].toLowerCase());
+          // A new alias may run anything later.
+          if (sub === 'config' && words.slice(j + 1).some((w) => /^alias\./i.test(w))) subs.push('push', 'commit');
+        }
+      }
     }
   }
+  if (depth < 3) for (const q of quoted) subs.push(...gitSubcommands(q, depth + 1));
   return subs;
+}
+
+/** Options before a git subcommand in plain text: -c and -C always take the next word, other options never do. */
+const GIT_OPTS = '(?: -[cC] \\S+| --?(?![cC] )[a-z0-9_][\\w-]*(?:=\\S+)?)';
+const GIT_TEXT = (sub: string) => new RegExp(`\\bgit(\\.exe)?${GIT_OPTS}* (${sub})\\b`, 'i');
+
+/** The command as plain text, without quotes, escapes and line breaks, for a second, simpler reading. */
+function plainCommand(command: string): string {
+  return command.replace(/[\\`]\r?\n/g, '').replace(/["'`\\{}]/g, ' ').replace(/\s+/g, ' ');
 }
 
 /** Commands that send work out. Returns what it is ('git push', 'a deploy'…), or '' for anything else. */
 export function goesOut(command: string): string {
   if (command.length > MAX_COMMAND) return 'a command too long to check';
   const c = command.replace(/\s+/g, ' ');
-  if (gitSubcommands(command).includes('push')) return 'git push';
+  // Two readings, word by word and as plain text: either one finding a push is enough.
+  if (gitSubcommands(command).includes('push') || GIT_TEXT('push').test(plainCommand(command))) return 'git push';
   if (/\bgh(\.exe)? release (create|upload|edit)\b/i.test(c)) return 'a release';
   if (/\b(npm|pnpm|yarn|bun)( run)? (deploy|release)[\w:-]*/i.test(c) || /\b(npm|pnpm|yarn) publish\b/i.test(c)) return 'a deploy';
   if (/\b(vercel|netlify|firebase|wrangler|flyctl|fly|railway|surge)(\.cmd|\.exe)? [^|;&]*\b(deploy|publish|--prod)\b/i.test(c)) return 'a deploy';
@@ -130,7 +198,8 @@ const HOOK_BUDGET_MS = 2200;
 
 /** Git commands that change the repository; the checking chat only reads. */
 const GIT_CHANGES = new Set(['commit', 'add', 'reset', 'checkout', 'switch', 'stash', 'rebase', 'merge', 'cherry-pick', 'restore', 'clean', 'rm', 'mv', 'tag', 'revert', 'am', 'apply', 'push']);
-const CHANGES_GIT = { test: (command: string) => command.length > MAX_COMMAND || gitSubcommands(command).some((s) => GIT_CHANGES.has(s)) };
+const CHANGES_TEXT = GIT_TEXT([...GIT_CHANGES].join('|'));
+const CHANGES_GIT = { test: (command: string) => command.length > MAX_COMMAND || gitSubcommands(command).some((s) => GIT_CHANGES.has(s)) || CHANGES_TEXT.test(plainCommand(command)) };
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 /** Checks in a row that did not pass before the writing agent is told to stop and ask the user. */

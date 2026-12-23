@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.100 (23 Dec 2026)
+
+- Everything of 1.6.99 back to 1.6.87, which were not released on their own (see below)
+- Cross-check reads a command three ways (word by word as bash, as PowerShell, and as plain text), and any one finding a push or a change is enough: lines that go on in the next, redirects, { } groups, $'…' quotes, PowerShell escapes, --attr-source and options it does not know
+- Cross-check: an alias set in the command (git -c alias.…, git config alias.…) counts as a push
+
 ## 1.6.99 (23 Dec 2026)
 
 - Everything of 1.6.98 back to 1.6.87, which were not released on their own (see below)
