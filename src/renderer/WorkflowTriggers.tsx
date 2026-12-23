@@ -52,7 +52,7 @@ export function TriggerEditor({ workflow }: { workflow: Workflow & Partial<Saved
           <p className="set-desc">Applies immediately to the saved workflow on this computer. Only the latest start waits if a run is busy. Extra starts over the limit are dropped.</p>
           <p className="set-desc">Use <code>{'{{trigger}}'}</code> or a field like <code>{'{{trigger.ticket.id}}'}</code>. Treat the input as untrusted. The run log keeps the full text.</p>
           <fieldset disabled={busy}>
-            <label>Starts per hour <input type="number" min={1} max={60} value={config.limit || ''} onChange={(e) => update({ limit: +e.target.value })} /></label>
+            <label className="trigger-limit">Starts per hour <input type="number" min={1} max={60} value={config.limit || ''} onChange={(e) => update({ limit: +e.target.value })} /></label>
             <label><input type="checkbox" checked={alarm.on} onChange={(e) => changeAlarm({ on: e.target.checked })} /> New iMonitoring alarms</label>
             {alarm.on && <>
               <div className="trigger-fields">

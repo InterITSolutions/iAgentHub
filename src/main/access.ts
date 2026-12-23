@@ -1974,18 +1974,19 @@ const fold = (x: string) => (process.platform === 'linux' ? x : x.toLowerCase())
 
 /** One spelling for a path: no \\?\ in front, no stream name (file.json::$DATA) and no dots or spaces at the end (Windows ignores them). */
 function plainPath(p: string, cwd: string): string {
-  let x = p.trim().replace(/^(\\\\|\/\/)\?[\\/]/, '');
+  // \\?\ and \\.\ before a drive, and a share of this computer's own drive (\\localhost\C$), are that drive.
+  let x = p.trim().replace(/^[\\/]{2}[?.][\\/](?=[a-z]:)/i, '').replace(/^[\\/]{2}\?[\\/]/, '');
+  if (isWin) {
+    const own = new RegExp(`^[\\\\/]{2}(?:localhost|127\\.0\\.0\\.1|\\[?::1\\]?|${os.hostname().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})[\\\\/]([a-z])\\$(?=$|[\\\\/])`, 'i');
+    x = x.replace(own, (_m, d: string) => d + ':');
+  }
   // ~ is the home folder, as a shell or an agent's tool reads it.
   if (/^~(?=$|[\\/])/.test(x)) x = os.homedir() + x.slice(1);
-  if (isWin) {
-    // No stream name (file:stream) after the drive.
-    const drive = /^[a-z]:/i.test(x) ? x.slice(0, 2) : '';
-    x = drive + x.slice(drive.length).split(':')[0] || x;
-  }
   if (isNetworkPath(x)) return x;
-  // . and .. first, then Windows drops dots and spaces at the end of each name (never from . or ..).
+  // . and .. first, then on Windows a stream name (name:stream) and dots and spaces at the end come off each name
+  // (never from . or .., which are gone by then).
   x = path.resolve(cwd || process.cwd(), x);
-  if (isWin) x = x.split(/[\\/]/).map((c, i) => (i === 0 ? c : c.replace(/[. ]+$/, '') || c)).join('\\');
+  if (isWin) x = x.split(/[\\/]/).map((c, i) => (i === 0 ? c : c.split(':')[0].replace(/[. ]+$/, '') || c)).join('\\');
   return x;
 }
 
@@ -2047,6 +2048,11 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
   if (isMailSend(tool))
     return { decision: 'ask', reason: 'iAgentHub: this sends an email. Check the recipients, subject and text, then allow it only if it is right.' };
   const input = (p.tool_input ?? {}) as Record<string, unknown>;
+  // A drive shared by its admin name (\\host\C$, maybe this computer under another name) or a \\?\UNC path: where it
+  // ends is not known here, so a file tool or search on it asks.
+  const adminShare = /^[\\/]{2}(?:\?[\\/]UNC[\\/])?[^\\/]+[\\/][a-z]\$(?=$|[\\/])|^[\\/]{2}\?[\\/]UNC[\\/]/i;
+  const viaAdminShare = ['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'].includes(tool) &&
+    [input.file_path, input.path, input.notebook_path, ...(Array.isArray(input.paths) ? input.paths : [])].some((v) => typeof v === 'string' && adminShare.test(v.trim()) && !/^[\\/]{2}(?:localhost|127\.0\.0\.1)[\\/]/i.test(v.trim()));
   // A Gemini tool whose files iAgentHub can not tell for sure: refused when it names a protected file, else it asks.
   const unclear: GuardResult = p.gemini_nopath === true
     ? { decision: 'ask', reason: 'iAgentHub: it can not see which file this Gemini tool uses. Allow it only if you know it is not a file of iAgentHub or Remote Desktop Manager.' }
@@ -2069,16 +2075,30 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
       decision: 'deny',
       reason: 'iAgentHub blocks reading Remote Desktop Manager passwords and changing its access settings. To run something on a server, use the iAgentHub access endpoint (/access/ssh, /access/ps or /access/api); the user approves it there.',
     };
+  // After the refusals above, so this computer's own share of a protected file is refused, not asked.
+  if (viaAdminShare)
+    return { decision: 'ask', reason: 'iAgentHub: this uses a drive shared over the network by its admin name (such as C$), which may be this computer. Allow it only if it can not reach files of iAgentHub or Remote Desktop Manager.' };
   // A search in a folder that holds one of those files (with any filter) would read it too: the user decides.
   if (tool === 'Grep') {
     // Every folder the search looks in: its path (or the chat's folder) and any more it names.
     const extra = Array.isArray(input.paths) ? input.paths.filter((x): x is string => typeof x === 'string' && !!x) : [];
     const first = typeof input.path === 'string' && input.path ? input.path : cwd;
     const roots = [...new Set([first, ...extra])].filter(Boolean).map((r) => plainPath(r, cwd));
-    // Inside by its name, or one of the file's folders is the same folder as the root (also through a link).
-    const inside = (root: string, f: string) => {
+    // Inside by its name, by the real paths of both (links resolved), or one of the file's folders is the same folder
+    // as the root.
+    const real = (x: string) => {
+      try {
+        return fs.realpathSync.native(x);
+      } catch {
+        return x;
+      }
+    };
+    const within = (root: string, f: string) => {
       const rel = path.relative(fold(slashes(root)), fold(slashes(f)));
-      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return true;
+      return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+    };
+    const inside = (root: string, f: string) => {
+      if (within(root, f) || within(real(root), path.join(real(path.dirname(f)), path.basename(f)))) return true;
       for (let a = path.dirname(f); ; a = path.dirname(a)) {
         if (sameFile(root, a)) return true;
         if (path.dirname(a) === a) return false;

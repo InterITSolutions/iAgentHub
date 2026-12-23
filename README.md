@@ -15,7 +15,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 - **Agents that work together.** A shared chat where Claude, Codex and Gemini hear each other, a manager with a team of workers on their own Git branches, and Cross-check: one agent reviews another's changes before anything is pushed.
 - **Project notes all agents share.** What one agent learns about a project (how to build it, decisions, things to avoid) the next chat reads, whichever agent it is and on whichever of your computers.
 - **Agent roles.** Start a chat as a Windows Server, Active Directory, Proxmox, network, firewall, Exchange, Microsoft 365, Linux, VMware or Hyper-V, backup, database or Docker admin, a monitoring analyst, helpdesk, code reviewer or security analyst, or a role of your own: the agent gets its instructions at every start, and a role that only reads really can not change anything.
-- **Workflows.** Connect steps like nodes and run them again: Codex writes a change, Claude reviews it, Codex fixes what the review found; read alarms and server updates at the same time, let Claude decide, then patch the server or call a webhook, and you get a message when it is done.
+- **Workflows.** Connect steps like nodes and run them again: Codex writes a change, Claude reviews it, Codex fixes what the review found; read alarms and server updates at the same time, let Claude decide, then patch the server or call a webhook, and you get a message when it is done. Patch a list of servers one by one, each with a Proxmox snapshot first and a roll back when the update fails, after your OK in the app or on Telegram, with an email at the end; start it by hand, at a set time, on a new iMonitoring alarm or by a webhook.
 - **No waiting for a limit.** When a usage limit stops a chat, another agent can go on with the work right away, with a handover made from the conversation.
 - **Your computers in sync.** Pair your PC and your laptop: conversations, settings, project files and Git projects stay the same, a chat from one computer can be continued on the other, and from your laptop you can start a chat that runs on your PC, which keeps working in the background.
 - **Safe server work.** Agents run commands on your servers through Remote Desktop Manager or Devolutions Server without ever seeing a password, only after you approve, and every command is listed.
@@ -43,6 +43,26 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 ![The Workflows page, with a run on its fourth step](docs/images/workflows.png)
 
 ![The workflow editor: the steps as a flow, a check that sends the work back, and the selected step set up beside it](docs/images/workflow-editor.png)
+
+**Patch servers one by one: started by an iMonitoring alarm, it waits for your OK and shows the whole question.**
+
+![A run started by an iMonitoring alarm, waiting at its Approval step with Approve and Not approved](docs/images/workflow-approval.png)
+
+**For each repeats steps 3 to 7 for every server of the list; the dashed line shows the loop.**
+
+![The For each step: a list of three servers, the steps it repeats and Go on with the next item](docs/images/workflow-foreach.png)
+
+**A Proxmox snapshot of each server before its update, rolled back when the update fails, removed when all works.**
+
+![The Snapshot step: Make a snapshot of the VM of {{item}}](docs/images/workflow-snapshot.png)
+
+**An agent step with a role: its instructions, and its name on the step.**
+
+![An agent step with the Proxmox admin role chosen](docs/images/workflow-role.png)
+
+**Starts by itself: on new iMonitoring alarms, or by a webhook with a secret.**
+
+![Starts by itself: iMonitoring alarms with tenant, severity and filter, and a webhook address](docs/images/workflow-triggers.png)
 
 **Project notes: what every agent knows about a project.**
 
@@ -102,7 +122,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 - **New chat from here.** Right-click a chat, or click the + on its row, to open a new chat in the same folder, shown under it. It gets the end of that conversation, so it knows what was said; without a first message it sums up where things stand and waits for you. Its answers stay in it, and it may open chats itself.
 - **Cross-check.** Turn it on in Settings → Claude, Codex and Gemini, and before an agent pushes, makes a release or deploys, another agent checks its latest changes: Codex checks Claude's (Gemini when Codex is not installed), and Claude checks Codex's and Gemini's. The check opens as a chat under the one it checks and only reads; what it finds goes back to the agent that wrote the code, which fixes it and tries again. Claude and Gemini are stopped until the check passes; Codex is told to ask first and is checked right after when it does not. **Push anyway** lets one go without the check.
 - **Project notes.** Claude, Codex and Gemini share what they learn about a project: how to build and test it, decisions you made, things to avoid. Each reads the notes before it starts and adds what the next chat should know, so a new chat, another agent or your other computer does not start from zero. See and edit them in Settings → Project notes. Notes never hold passwords or keys.
-- **Workflows.** Steps connected like nodes: one after another, side by side and joined again, an if / else after a check, commands on your servers and calls to webhooks and APIs. An agent writes, another reviews, a check sends it back for a fix, a notification tells you it is done. See [Workflows](#workflows).
+- **Workflows.** Steps connected like nodes: one after another, side by side and joined again, an if / else after a check, commands on your servers and calls to webhooks and APIs. An agent writes, another reviews, a check sends it back for a fix, a notification tells you it is done. Loops over a list of servers, Proxmox snapshots, approvals, emails, agent roles, and starts by an iMonitoring alarm or a webhook. See [Workflows](#workflows).
 - **Continue after a limit.** Turned on for an instance, it goes on by itself when the usage limit that stopped it is over. Or let another agent go on right away (Settings → Claude, Codex and Gemini → When a usage limit stops an agent): Auto picks the agent with the most of its limits left. The stopped agent can not write a handover any more, so iAgentHub makes one from its conversation (what you asked, its last answers, the files it changed), and the new chat opens under it and goes on with the next step.
 
 ### While you are away
@@ -232,7 +252,7 @@ iAgentHub adds its own entry `iagenthub` to the Antigravity hooks (`~/.gemini/co
 
 A workflow is a set of connected steps you set up once and run whenever you need it. The easiest start is one of the examples on the **Workflows** page (the bar on the left) (Write, review, fix · Review my changes · Monitoring report · Run the tests · Server updates with a decision · Patch servers one by one): it opens in the editor, and nothing runs until you save and run it. Or click **New workflow** and give it a name and a project folder (or **Ask when it runs**). The editor shows the steps as nodes from Start to Done, with lines for what runs after what. Press **+** under a step to add one after it, and a step to set it up in the panel beside it. There are eleven kinds of steps:
 
-- **+ Agent**: a message to Claude, Codex or Gemini, with the model, in a new chat or in the same chat as an earlier step, so it goes on with what it did. The message can use `{{previous}}` (the last answer of the step before), `{{step 2}}` (the last answer of step 2) and `{{project}}` (the folder); **Insert** puts them in. Turn on **Ask me before this step** to see the message and approve it first. **Add files…** gives the agent files with the task (it reads them itself). **Answer with JSON** asks the agent to end with a JSON block, so later steps can use one field of it: `{{step 2.status}}`, `{{previous.items.0.name}}`. **Role** gives the new chat one of your roles from **Settings → Roles** (for example Exchange admin): its instructions, its model when the role is for the same agent, and **reads only** when the role is set so.
+- **+ Agent**: a message to Claude, Codex or Gemini, with the model, in a new chat or in the same chat as an earlier step, so it goes on with what it did. The message can use `{{previous}}` (the last answer of the step before), `{{step 2}}` (the last answer of step 2) and `{{project}}` (the folder); **Insert** puts them in. Turn on **Ask me before this step** to see the message and approve it first. **Add files…** gives the agent files with the task (it reads them itself). **Answer with JSON** asks the agent to end with a JSON block, so later steps can use one field of it: `{{step 2.status}}`, `{{previous.items.0.name}}`. **Role** gives the new chat one of your roles from **Settings → Agent roles** (for example Exchange admin): its instructions, its model when the role is for the same agent, and **reads only** when the role is set so. The role's name shows on the step.
 - **+ Check**: looks at the answer of an earlier agent or Get data step, or at one JSON field of it: does it contain a text or not, does it equal a text (case is ignored), or is it more or less than a number. Then it goes on, stops, or jumps to another step, for example back to a fix. **Maximum jumps** (3 by default) keeps a fix and review loop from running forever.
 - **+ Get data**: reads data for the next steps, read-only: from iMonitoring (a path such as `/v1/alarms?status=active`, with the key from **Settings → iMonitoring**), from a web address with a plain GET (no keys, at most 1 MB, redirects are not followed), or from a file inside the project. It never reads iAgentHub itself. An agent step then works with it through `{{previous}}` or its fields.
 - **+ Save**: keeps a result: writes it to a file inside the project (or adds it to the end), or adds it to the project notes. It never writes into `.git`, settings folders of tools or their instruction files such as CLAUDE.md, so a result cannot become something that runs.

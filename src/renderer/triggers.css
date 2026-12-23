@@ -8,3 +8,6 @@ details.trigger-box { border: 1px solid var(--line); padding: 10px 12px; border-
 .trigger-secret code { display: block; margin: 8px 0; user-select: all; }
 .trigger-box table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
 .trigger-box th, .trigger-box td { padding: 6px; border-bottom: 1px solid var(--line); }
+.trigger-limit { display: flex; align-items: center; gap: 10px; }
+.trigger-limit input { width: 80px; color: var(--text); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); padding: 6px 8px; outline: none; }
+.trigger-limit input:focus { border-color: var(--focus); }

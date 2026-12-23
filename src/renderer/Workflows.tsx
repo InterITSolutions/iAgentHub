@@ -376,6 +376,17 @@ function StepFields({ step, steps, index, models, change }: {
 let roleList: AgentRole[] | null = null;
 
 /** An agent role for the new chat of this step: its instructions, read-only and model. */
+/** The name of a step's role, for its box on the canvas. */
+function useRoleName(id?: string): string {
+  const [roles, setRoles] = useState(roleList);
+  useEffect(() => {
+    if (!id) return;
+    if (!roleList) void hub.roles().then((l) => { roleList = l; setRoles(l); }).catch(() => {});
+    return hub.onRoles((l) => { roleList = l; setRoles(l); });
+  }, [id]);
+  return id ? roles?.find((r) => r.id === id)?.name ?? 'a role not saved here' : '';
+}
+
 function RoleField({ step, change }: { step: Extract<WorkflowStep, { kind: 'agent' }>; change: (s: WorkflowStep) => void }) {
   const [roles, setRoles] = useState(roleList ?? []);
   useEffect(() => {
@@ -765,9 +776,10 @@ function Node({ steps, i, selected, select, status }: {
   const peers = useContext(Peers);
   const s = steps[i];
   const ag = agentOf(steps, i);
+  const roleName = useRoleName(s.kind === 'agent' ? s.role : undefined);
   const title = s.kind === 'agent' && ag ? agentChoiceLabel(ag) : labels[s.kind];
   const meta = s.kind === 'agent'
-    ? [s.sameAs !== undefined ? `chat of step ${s.sameAs}` : s.model || 'default model', s.peerId ? computer(peers, s.peerId) : '', s.ask ? 'asks first' : '',
+    ? [roleName, s.sameAs !== undefined ? `chat of step ${s.sameAs}` : s.model || 'default model', s.peerId ? computer(peers, s.peerId) : '', s.ask ? 'asks first' : '',
       s.files?.length ? `${s.files.length} file${s.files.length === 1 ? '' : 's'}` : '', s.json ? 'JSON' : ''].filter(Boolean).join(' · ')
     : s.kind === 'check' ? `${s.field ? s.field + ' of ' : ''}answer of step ${s.source || '…'}`
     : s.kind === 'data' ? (s.source === 'imon' ? 'iMonitoring' : s.source === 'url' ? 'web address' : 'project file')

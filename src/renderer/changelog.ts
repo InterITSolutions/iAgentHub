@@ -1,6 +1,17 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.94',
+    date: '23 Dec 2026',
+    items: [
+      "Everything of 1.6.93 back to 1.6.87, which were not released on their own (see below)",
+      "File guard: a share of this computer's own drive (\\\\localhost\\C$), a \\\\.\\ device path and a stream name are read as the file they point to, and .. is resolved before anything is taken off a name",
+      "File guard: a drive shared by its admin name (such as \\\\server\\C$) or a \\\\?\\UNC path asks you first; folders and protected files are also compared by their real paths",
+      "Workflows: an agent step shows the name of its role on the canvas; the Starts per hour field matches the dark theme",
+      "README: new screenshots of an approval, For each, Snapshot, a role and Starts by itself",
+    ],
+  },
+  {
     version: '1.6.93',
     date: '23 Dec 2026',
     items: [
