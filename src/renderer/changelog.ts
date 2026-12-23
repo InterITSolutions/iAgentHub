@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.99',
+    date: '23 Dec 2026',
+    items: [
+      "Everything of 1.6.98 back to 1.6.87, which were not released on their own (see below)",
+      "Cross-check reads git commands word by word, as git does: quoted values, options with a value (-c, -C, --git-dir), git in quotes (bash -c) and the full path of git.exe; a command over 20000 characters counts as going out, and a chat that only reads may not run one",
+    ],
+  },
+  {
     version: '1.6.98',
     date: '23 Dec 2026',
     items: [
