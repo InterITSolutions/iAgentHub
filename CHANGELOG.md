@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.103 (23 Dec 2026)
+
+- Everything of 1.6.102 back to 1.6.87, which were not released on their own (see below)
+- Cross-check: a line break before git no longer hides it, {a..b} counts as an expansion, and a git subcommand the shell may still change (p*sh, @args) counts as a push and a change
+
 ## 1.6.102 (23 Dec 2026)
 
 - Everything of 1.6.101 back to 1.6.87, which were not released on their own (see below)

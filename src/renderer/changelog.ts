@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.103',
+    date: '23 Dec 2026',
+    items: [
+      "Everything of 1.6.102 back to 1.6.87, which were not released on their own (see below)",
+      "Cross-check: a line break before git no longer hides it, {a..b} counts as an expansion, and a git subcommand the shell may still change (p*sh, @args) counts as a push and a change",
+    ],
+  },
+  {
     version: '1.6.102',
     date: '23 Dec 2026',
     items: [

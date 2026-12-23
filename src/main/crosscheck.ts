@@ -147,6 +147,8 @@ export function gitSubcommands(command: string, depth = 0, subs: string[] = []):
         if (j < words.length) {
           const sub = words[j].toLowerCase();
           subs.push(sub);
+          // A subcommand the shell may still change (p*sh, @args, $x, a backtick) can be anything.
+          if (/[*?[@$`]/.test(sub)) subs.push('push', 'commit');
           // An option git may read with a value: the word after it may be the subcommand.
           if (unknown && j + 1 < words.length) subs.push(words[j + 1].toLowerCase());
           // A new alias may run anything later.
@@ -194,10 +196,10 @@ function bareCommand(command: string): string {
  * what git gets is not known until it runs, so it counts as going out and as a change.
  */
 function dynamicGit(command: string): boolean {
-  if (!/\bgit(\.exe)?\b/i.test(command.replace(/["'`\\^]|\r?\n/g, ''))) return false;
-  // From git on; when git itself is written in parts (g"i"t), the whole command.
-  const at = command.search(/\bgit(\.exe)?\b/i);
-  return /[$`]|\{[^}\s]*,/.test(command.slice(Math.max(0, at)));
+  const lines = command.replace(/[\\`]\r?\n/g, '').replace(/\r?\n/g, ' ');
+  if (!/\bgit(\.exe)?\b/i.test(lines.replace(/["'`\\^]/g, ''))) return false;
+  // The whole command: places in the text with and without quotes differ.
+  return /[$`]|\{[^}]*(,|\.\.)/.test(lines);
 }
 
 /** Commands that send work out. Returns what it is ('git push', 'a deploy'…), or '' for anything else. */
@@ -215,8 +217,9 @@ function readOut(command: string): string {
   if (mentionsPush(command)) return 'git push';
   // Escapes in $'…' (\x70ush) can spell anything, and an alias or included config set in the command can run anything.
   if (/\$'[^']*\\/.test(command)) return 'a command with escapes it can not read';
-  const dequoted = command.replace(/["'`\\^]|\r?\n/g, '');
-  if (/\bgit/i.test(dequoted) && /GIT_CONFIG_|\balias\.|\binclude(if)?\.|--config-env/i.test(command + ' ' + dequoted)) return 'git push';
+  const dequoted = command.replace(/[\\`]\r?\n/g, '').replace(/\r?\n/g, ' ').replace(/["'`\\^]/g, '');
+  const both = command + ' ' + dequoted;
+  if (/\bgit/i.test(both) && /GIT_CONFIG_|\balias\.|\binclude(if)?\.|--config-env/i.test(both)) return 'git push';
   if (dynamicGit(command)) return 'a git command with variables or substitutions';
   const c = command.replace(/\s+/g, ' ');
   // Two readings, word by word and as plain text: either one finding a push is enough.
