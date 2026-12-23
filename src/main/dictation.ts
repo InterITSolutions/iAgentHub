@@ -38,6 +38,7 @@ const DEFAULTS: DictationSettings = {
   words: '',
   mode: 'type',
   hotkey: 'Ctrl+Shift+Space',
+  live: false,
 };
 
 export const HOTKEYS = ['Ctrl+Shift+Space', 'Ctrl+Alt+Space', 'F8', 'F9'] as const;
@@ -181,6 +182,7 @@ export class Dictation {
     if (patch.language === 'auto' || patch.language === 'sr' || patch.language === 'de' || patch.language === 'en') d.language = patch.language;
     if (typeof patch.words === 'string') d.words = patch.words.slice(0, 1500);
     if (patch.mode === 'type' || patch.mode === 'send') d.mode = patch.mode;
+    if (typeof patch.live === 'boolean') d.live = patch.live;
     if (typeof patch.hotkey === 'string' && (HOTKEYS as readonly string[]).includes(patch.hotkey)) d.hotkey = patch.hotkey;
     for (const k of ['serverToken', 'openaiKey', 'cfAccessId', 'cfAccessSecret'] as const) {
       const v = patch[k];
@@ -223,7 +225,12 @@ export class Dictation {
    * The recording as text: through the first choice, and through the other one when the first does not answer and
    * the user allowed that. Serbian always in Latin letters, never Cyrillic.
    */
-  async transcribe(audio: Buffer, mime: string, name = 'speech.webm', opts: { seconds?: number; from?: 'app' | 'telegram' } = {}): Promise<Transcript> {
+  async transcribe(
+    audio: Buffer,
+    mime: string,
+    name = 'speech.webm',
+    opts: { seconds?: number; from?: 'app' | 'telegram'; preview?: boolean; context?: string } = {},
+  ): Promise<Transcript> {
     const d = this.data;
     if (!d.enabled) throw new Error('Voice dictation is off. Turn it on in Settings → Voice dictation.');
     if (!audio.length) throw new Error('Nothing was recorded. Check the microphone.');
@@ -234,6 +241,12 @@ export class Dictation {
     if (!this.usable(first) && !backup) {
       throw new Error(first === 'openai' ? 'Set your OpenAI API key in Settings → Voice dictation.' : 'Set the address of your speech server in Settings → Voice dictation.');
     }
+    const context = typeof opts.context === 'string' ? opts.context.slice(-300) : '';
+    // A first guess while you speak: only the first choice, quickly, and not counted in How fast it is.
+    if (opts.preview) {
+      const p = this.usable(first) ? first : other;
+      return { text: await this.once(p, audio, mime, name, true, context), via: p };
+    }
     const t0 = Date.now();
     const seconds = typeof opts.seconds === 'number' && opts.seconds > 0 && opts.seconds < 3600 ? Math.round(opts.seconds * 10) / 10 : undefined;
     const from = opts.from ?? 'app';
@@ -242,14 +255,14 @@ export class Dictation {
       let res: Transcript;
       if (!this.usable(first)) {
         via = other;
-        res = { text: await this.once(other, audio, mime, name, false), via: other, fellBack: `${LABEL[first]} is not set up` };
+        res = { text: await this.once(other, audio, mime, name, false, context), via: other, fellBack: `${LABEL[first]} is not set up` };
       } else {
         try {
-          res = { text: await this.once(first, audio, mime, name, backup), via: first };
+          res = { text: await this.once(first, audio, mime, name, backup, context), via: first };
         } catch (e) {
           if (!backup || !(e instanceof NoAnswer)) throw e;
           via = other;
-          res = { text: await this.once(other, audio, mime, name, false), via: other, fellBack: e.message };
+          res = { text: await this.once(other, audio, mime, name, false, context), via: other, fellBack: e.message };
         }
       }
       this.addRun({ at: t0, via: res.via, seconds, waitMs: Date.now() - t0, ok: true, fellBack: res.fellBack ? true : undefined, from });
@@ -316,7 +329,7 @@ export class Dictation {
     }
   }
 
-  private async once(p: Provider, audio: Buffer, mime: string, name: string, quick: boolean): Promise<string> {
+  private async once(p: Provider, audio: Buffer, mime: string, name: string, quick: boolean, context = ''): Promise<string> {
     const d = this.data;
     const openai = p === 'openai';
     const who = LABEL[p];
@@ -342,7 +355,9 @@ export class Dictation {
       .map((w) => w.trim())
       .filter(Boolean)
       .join(', ');
-    if (words) form.append('prompt', words.slice(0, 800));
+    // While you speak, the text so far goes with each piece, so it goes on from there (spelling, sentence).
+    const prompt = [words.slice(0, 800), context.trim()].filter(Boolean).join(' … ');
+    if (prompt) form.append('prompt', prompt.slice(-1100));
     // With a backup the first choice gets less time, so a server that is down does not keep you waiting long.
     const limit = quick ? Math.min(120_000, 20_000 + Math.round(audio.length / 2000)) : 120_000;
     let r: Response;

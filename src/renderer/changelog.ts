@@ -1,6 +1,15 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.107',
+    date: '23 Dec 2026',
+    items: [
+      "Voice dictation: Show the words while you speak (Settings → Voice dictation). While you speak, the words show up under the microphone: each pause is turned into text at once, and about every second a first guess of what you are saying now is shown in grey, so when you stop only the last bit is left. When you stop, as before, sends the recording once. Works with your own speech server and OpenAI alike; a faster server (a graphics card) shows the words sooner",
+      "Chats that a chat opened: a closed chat is used again by /chats/new only when it has the same model and the same own-branch setting; otherwise a new one is opened",
+      "Cross-check: a word with a variable or a pattern between a wrapper (sudo, env, timeout and the like) and the program counts as a hidden git command",
+    ],
+  },
+  {
     version: '1.6.106',
     date: '23 Dec 2026',
     items: [

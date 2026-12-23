@@ -3032,10 +3032,15 @@ function registerIpc() {
     send('hub:dictation', st);
     return st;
   });
-  ipcMain.handle('hub:transcribe', async (_e, audio: ArrayBuffer | Uint8Array, mime: string, seconds?: number) => {
+  ipcMain.handle('hub:transcribe', async (_e, audio: ArrayBuffer | Uint8Array, mime: string, seconds?: number, live?: { preview?: unknown; context?: unknown }) => {
     const buf = Buffer.from(audio instanceof ArrayBuffer ? new Uint8Array(audio) : audio);
-    const name = /ogg/.test(String(mime)) ? 'speech.ogg' : /mp4|m4a/.test(String(mime)) ? 'speech.m4a' : 'speech.webm';
-    return dictation.transcribe(buf, String(mime || 'audio/webm'), name, { seconds: typeof seconds === 'number' ? seconds : undefined, from: 'app' });
+    const name = /ogg/.test(String(mime)) ? 'speech.ogg' : /mp4|m4a/.test(String(mime)) ? 'speech.m4a' : /wav/.test(String(mime)) ? 'speech.wav' : 'speech.webm';
+    return dictation.transcribe(buf, String(mime || 'audio/webm'), name, {
+      seconds: typeof seconds === 'number' ? seconds : undefined,
+      from: 'app',
+      preview: live?.preview === true,
+      context: typeof live?.context === 'string' ? live.context : undefined,
+    });
   });
   ipcMain.handle('hub:dictationCheck', (_e, provider: string) => dictation.check(provider === 'openai' ? 'openai' : 'server'));
   ipcMain.handle('hub:dictationStats', () => dictation.stats());

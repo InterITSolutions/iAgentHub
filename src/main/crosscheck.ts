@@ -227,6 +227,16 @@ function mayBeHiddenGit(text: string): boolean {
       const base = program.split(/[\\/]/).pop() ?? '';
       // The program itself: a variable, a substitution, a brace expansion or a pattern that may be git.
       if (/[$`]|\{[^}]*(,|\.\.)/.test(base) || pattern(program)) return true;
+      // After a wrapper (sudo, env, timeout…), any later word that may be git counts, whatever follows it.
+      const first = words.findIndex((x) => !/^\w+=/.test(x));
+      if (first >= 0 && WRAPPERS.has(words[first].toLowerCase()))
+        for (let i = first + 1; i < words.length; i++) {
+          const w = words[i];
+          if (/[$`]|\{[^}]*(,|\.\.)/.test(w) || pattern(w)) return true;
+          // Options, their values (sudo -u x, nice -n 5), numbers (timeout 10) and more wrappers come before the program.
+          if (/^-/.test(w) || /^\w+=/.test(w) || /^[\d.]+[smhd]?$/.test(w) || WRAPPERS.has(w.toLowerCase()) || /^-/.test(words[i - 1])) continue;
+          break;
+        }
       // Any other word that may be git (env $G$H push, bash -c "g?t push"), with a changing or dynamic word after it.
       for (let i = 0; i < words.length; i++) {
         if (!(/[$`]/.test(words[i]) || pattern(words[i]))) continue;

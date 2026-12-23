@@ -1418,6 +1418,8 @@ export interface DictationSettings {
   /** type: the text is put where you write, you send it; send: it is sent right away. */
   mode: 'type' | 'send';
   hotkey: string;
+  /** Show the words while you speak (each pause is turned into text at once), or send the recording once when you stop. */
+  live: boolean;
 }
 
 export interface DictationState extends DictationSettings {
@@ -1695,7 +1697,8 @@ export interface HubApi extends TriggerApi {
     patch: Partial<DictationSettings> & { serverToken?: string | null; openaiKey?: string | null; cfAccessId?: string | null; cfAccessSecret?: string | null },
   ): Promise<DictationState>;
   /** A recording as text; fellBack says why the backup was used, when it was. */
-  transcribe(audio: ArrayBuffer, mime: string, seconds?: number): Promise<{ text: string; via: 'server' | 'openai'; fellBack?: string }>;
+  /** live: a piece of a recording while you speak; preview is a first guess (only the first choice, not counted). */
+  transcribe(audio: ArrayBuffer, mime: string, seconds?: number, live?: { preview: boolean; context: string }): Promise<{ text: string; via: 'server' | 'openai'; fellBack?: string }>;
   /** Checks the way to a service step by step: reach it, Cloudflare Access, token or key, model. */
   dictationCheck(provider: 'server' | 'openai'): Promise<{ steps: DictationCheckStep[]; ms?: number }>;
   dictationStats(): Promise<DictationStats>;

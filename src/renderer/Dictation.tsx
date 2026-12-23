@@ -4,6 +4,7 @@ import { SPEECH_SERVICE_EMAIL, SPEECH_SERVICE_PRICE } from '../shared/speechServ
 import { errorText, hub } from './api';
 import { Toggle } from './ui';
 import { displayName } from './util';
+import { LiveDictation } from './liveDictation';
 import './dictation.css';
 
 /** Longest recording; it stops by itself then and is turned into text. */
@@ -135,7 +136,9 @@ export function DictationControl({
   const [phase, setPhase] = useState<Phase>({ at: 'idle' });
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [, tick] = useState(0);
-  const rec = useRef<{ mr: MediaRecorder; stream: MediaStream; chunks: Blob[]; cancel: boolean; timer: number } | null>(null);
+  const rec = useRef<{ mr: MediaRecorder | null; live: LiveDictation | null; stream: MediaStream; chunks: Blob[]; cancel: boolean; timer: number } | null>(null);
+  /** While you speak (Show the words while you speak): the final text so far and the first guess of the rest. */
+  const [heard, setHeard] = useState({ done: '', tail: '' });
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
   const live = useRef({ sessions, selectedId, d });
@@ -197,9 +200,26 @@ export function DictationControl({
     try {
       if (!(await hub.micAccess())) throw new Error('iAgentHub may not use the microphone. Allow it in the system settings (Privacy → Microphone).');
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      if (st.live) {
+        const lv = new LiveDictation(
+          stream,
+          (wav, seconds, opts) => hub.transcribe(wav, 'audio/wav', seconds, opts),
+          (done, tail) => setHeard({ done, tail }),
+          st.provider === 'openai' ? 5 : 14,
+        );
+        const r = { mr: null, live: lv, stream, chunks: [] as Blob[], cancel: false, timer: 0 };
+        r.timer = window.setTimeout(() => stop(), MAX_MS);
+        rec.current = r;
+        setHeard({ done: '', tail: '' });
+        lv.start();
+        const since = Date.now();
+        setStream(stream);
+        setPhase({ at: 'recording', since, target });
+        return;
+      }
       const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
       const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-      const r = { mr, stream, chunks: [] as Blob[], cancel: false, timer: 0 };
+      const r = { mr, live: null, stream, chunks: [] as Blob[], cancel: false, timer: 0 };
       let since = 0;
       mr.ondataavailable = (e) => e.data.size && r.chunks.push(e.data);
       mr.onstop = () => {
@@ -237,7 +257,28 @@ export function DictationControl({
     const r = rec.current;
     if (!r) return;
     r.cancel = cancel;
-    if (r.mr.state === 'recording') r.mr.stop();
+    const lv = r.live;
+    if (lv) {
+      const target = phaseRef.current.at === 'recording' ? phaseRef.current.target : null;
+      release();
+      if (cancel || !target) {
+        lv.cancel();
+        setPhase({ at: 'idle' });
+        return;
+      }
+      setPhase({ at: 'working', target });
+      void lv
+        .finish()
+        .then(async (t) => {
+          if (!t.text) return onError('Nothing was heard. Check the microphone and speak a little louder.');
+          await deliver(target, t.text);
+          if (t.fellBack) onError(`Written through ${t.via === 'openai' ? 'OpenAI' : 'your speech server'}, the backup: ${t.fellBack}`);
+        })
+        .catch((e) => onError(errorText(e)))
+        .finally(() => setPhase({ at: 'idle' }));
+      return;
+    }
+    if (r.mr?.state === 'recording') r.mr.stop();
     else release();
   };
 
@@ -279,6 +320,14 @@ export function DictationControl({
   // Always there, so it can be found: not set up yet, a click opens Settings → Voice dictation.
   if (!d) return null;
   const recording = phase.at === 'recording';
+  const showHeard = d.live && phase.at !== 'idle';
+  const heardText = (heard.done + (heard.tail ? ' ' : '')).trimStart();
+  // The end of what was said: the bar stays one line.
+  const keep = 150;
+  const all = heardText + heard.tail;
+  const cut = Math.max(0, all.length - keep);
+  const shownDone = (cut ? '…' : '') + heardText.slice(Math.min(cut, heardText.length));
+  const shownTail = heard.tail.slice(Math.max(0, cut - heardText.length));
   const secs = recording ? Math.floor((Date.now() - phase.since) / 1000) : 0;
   return (
     <>
@@ -305,6 +354,13 @@ export function DictationControl({
                 Listening <b>{`${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`}</b> · for {phase.target.label}
               </span>
               <LevelMeter stream={stream} />
+              {showHeard && (
+                <span className="dict-heard" aria-live="off">
+                  {shownDone}
+                  <span className="dict-guess">{shownTail}</span>
+                  {!all && <span className="dict-guess">Speak; the words show up here</span>}
+                </span>
+              )}
               <button className="btn small primary" onClick={() => stop()}>
                 {d.mode === 'send' ? 'Send' : 'Done'}
               </button>
@@ -313,7 +369,15 @@ export function DictationControl({
               </button>
             </>
           ) : (
-            <span>Turning it into text for {phase.target.label}…</span>
+            <>
+              <span>{d.live ? 'Finishing' : 'Turning it into text'} for {phase.target.label}…</span>
+              {showHeard && all && (
+                <span className="dict-heard" aria-live="off">
+                  {shownDone}
+                  <span className="dict-guess">{shownTail}</span>
+                </span>
+              )}
+            </>
           )}
         </div>
       )}
@@ -649,6 +713,24 @@ export function DictationPanel() {
         <span>Words it should know</span>
         <textarea rows={3} value={words} onChange={(e) => setWords(e.target.value)} onBlur={() => words !== d.words && void save({ words })} placeholder="Names and terms, separated by commas: iMonitoring, Proxmox, Codex, Supabase…" />
       </label>
+      <SetRow
+        title="Show the words while you speak"
+        desc={
+          d.live
+            ? 'Each pause is turned into text at once and shown under the microphone while you go on; a first guess of the rest comes about every second. When you stop, only the last bit is left. A faster server (a graphics card) shows the words sooner. With OpenAI the first guesses are billed too, so it makes fewer of them; count on about twice the minutes.'
+            : 'The recording is sent once when you stop, and the text comes all at once. Uses the server the least.'
+        }
+      >
+        <Segmented
+          label="Show the words while you speak"
+          value={d.live ? 'live' : 'once'}
+          options={[
+            ['once', 'When you stop'],
+            ['live', 'While you speak'],
+          ]}
+          onChange={(v) => void save({ live: v === 'live' })}
+        />
+      </SetRow>
       <SetRow title="After you speak" desc={d.mode === 'send' ? 'The text is sent right away, as if you had typed it and pressed Enter.' : 'The text is written in; you read it and send it yourself (Enter). Safer: one misheard word can change an instruction.'}>
         <Segmented
           label="After you speak"

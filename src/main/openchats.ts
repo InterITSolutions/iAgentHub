@@ -236,7 +236,10 @@ export class OpenChats {
     if (mine.some((s) => s.alive && s.openedBy!.name.toLowerCase() === name.toLowerCase()))
       return { status: 409, text: `You already have an open chat called "${name}". Send it the task with /chats/send, or use another name.` };
     // A closed chat of the same name, here and of the same agent: it is opened again and gets the task, with its own conversation.
-    const closed = !target && this.d.reopen ? mine.filter((s) => !s.alive && s.openedBy!.name.toLowerCase() === name.toLowerCase() && (s.agent ?? 'claude') === agent).pop() : undefined;
+    // Only when it is the same kind of chat: the same model (or none asked for) and the same folder or own branch.
+    const closed = !target && this.d.reopen
+      ? mine.filter((s) => !s.alive && s.openedBy!.name.toLowerCase() === name.toLowerCase() && (s.agent ?? 'claude') === agent && (!model || (s.model ?? '') === model) && !!s.worktree === separate).pop()
+      : undefined;
     if (closed) return this.deliver(me, closed, task);
     if (remoteNames.length + mine.filter((s) => s.alive).length >= MAX_OPENED) return { status: 409, text: `You have ${MAX_OPENED} chats open already. Use them, or ask the user to close some.` };
     const cwd = me.worktreePath || me.cwd;

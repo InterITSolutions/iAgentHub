@@ -36,3 +36,5 @@
 .dict-runs td { padding: 4px 8px 4px 0; border-bottom: 1px solid var(--ink-3, var(--ink-4)); vertical-align: top; }
 .dict-runs td.fail { color: #ff6b6b; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.dict-heard { max-width: min(46vw, 560px); overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.dict-guess { color: var(--text-3, #8a8f98); }
