@@ -148,7 +148,7 @@ export function gitSubcommands(command: string, depth = 0, subs: string[] = []):
           const sub = words[j].toLowerCase();
           subs.push(sub);
           // A subcommand the shell may still change (p*sh, @args, $x, a backtick) can be anything.
-          if (/[*?[@$`]/.test(sub)) subs.push('push', 'commit');
+          if (/[*?[@$`{]/.test(sub)) subs.push('push', 'commit');
           // An option git may read with a value: the word after it may be the subcommand.
           if (unknown && j + 1 < words.length) subs.push(words[j + 1].toLowerCase());
           // A new alias may run anything later.
@@ -196,10 +196,42 @@ function bareCommand(command: string): string {
  * what git gets is not known until it runs, so it counts as going out and as a change.
  */
 function dynamicGit(command: string): boolean {
-  const lines = command.replace(/[\\`]\r?\n/g, '').replace(/\r?\n/g, ' ');
-  if (!/\bgit(\.exe)?\b/i.test(lines.replace(/["'`\\^]/g, ''))) return false;
-  // The whole command: places in the text with and without quotes differ.
-  return /[$`]|\{[^}]*(,|\.\.)/.test(lines);
+  // Every reading of its line breaks: joined where a line goes on, and each line on its own.
+  const joined = command.replace(/[\\`]\r?\n/g, '').replace(/\r?\n/g, ' ');
+  const separate = command.replace(/\r?\n/g, ' ');
+  const hasGit = [command, joined, separate].some((t) => /\bgit(\.exe)?\b/i.test(t) || /\bgit(\.exe)?\b/i.test(t.replace(/["'`\\^]/g, '')));
+  // A program written as a pattern the shell fills in (g?t, /usr/bin/g*t) may be git: it counts as one that changes.
+  if (!hasGit)
+    return separate.split(/[;&|(){}\n]+/).some((part) => {
+      // The program of each command: its first word after NAME=value settings.
+      const w = part.trim().split(/\s+/).find((x) => !/^\w+=/.test(x)) ?? '';
+      return /[*?[]/.test(w) && globMayBeGit(w);
+    });
+  // The whole command: places in the text with and without quotes differ. In PowerShell ( … ) after git runs a command.
+  return [joined, separate].some((t) => /[$`]|\{[^}]*(,|\.\.)/.test(t) || /\bgit(\.exe)?\b[^;&|\n]*\(/i.test(t));
+}
+
+/** Could this shell pattern (a word with * ? or [ … ]) name git or git.exe? */
+function globMayBeGit(word: string): boolean {
+  const name = word.replace(/["'`\\]/g, '').split(/[\\/]/).pop() ?? '';
+  let re = '';
+  for (let i = 0; i < name.length; i++) {
+    const ch = name[i];
+    if (ch === '*') re += '.*';
+    else if (ch === '?') re += '.';
+    else if (ch === '[') {
+      const close = name.indexOf(']', i + 1);
+      if (close < 0) return true;
+      re += '[' + name.slice(i + 1, close).replace(/^!/, '^').replace(/[\\\]]/g, '\\$&') + ']';
+      i = close;
+    } else re += ch.replace(/[.+^${}()|\\]/g, '\\$&');
+  }
+  try {
+    const r = new RegExp('^' + re + '$', 'i');
+    return r.test('git') || r.test('git.exe');
+  } catch {
+    return true;
+  }
 }
 
 /** Commands that send work out. Returns what it is ('git push', 'a deploy'…), or '' for anything else. */

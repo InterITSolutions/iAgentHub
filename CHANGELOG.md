@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.104 (23 Dec 2026)
+
+- Everything of 1.6.103 back to 1.6.87, which were not released on their own (see below)
+- Cross-check: every reading of line breaks is checked, ( … ) after git (a PowerShell command in it) counts as going out, and a program written as a pattern that may be git (g?t, /usr/bin/g*t) counts as git
+
 ## 1.6.103 (23 Dec 2026)
 
 - Everything of 1.6.102 back to 1.6.87, which were not released on their own (see below)
