@@ -153,8 +153,9 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
               void new Promise<Awaited<ReturnType<typeof guard>>>((resolve) => resolve(guard(p, hubId)))
                 .catch((e: Error) => {
                   console.error('[hook] guard failed', e);
-                  const asked: Guarded = { decision: 'ask', reason: 'iAgentHub could not check this tool use. Allow it only if you know it is safe.' };
-                  return asked;
+                  // The last resort: refused, since a question here could not be kept to this computer.
+                  const refused: Guarded = { decision: 'deny', reason: 'iAgentHub could not check this tool use, so it stopped it. Try again.' };
+                  return refused;
                 })
                 .then((g) => {
                   try {

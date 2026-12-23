@@ -174,14 +174,30 @@ function plainCommand(command: string): string {
  * for the check too).
  */
 function mentionsPush(command: string): boolean {
-  const flat = command.replace(/\$\{[^}]*\}/g, '').replace(/["'`\\^]|\r?\n/g, '');
-  const git = /\bgit(\.exe)?\b/i.exec(flat);
-  return !!git && /\bpush\b/i.test(flat.slice(git.index));
+  // Joined where a line goes on in the next, other line breaks as spaces; with and without what is in ${…}.
+  const lines = command.replace(/[\\`]\r?\n/g, '').replace(/\r?\n/g, ' ');
+  for (const form of [lines.replace(/\$\{[^}]*\}/g, ''), lines]) {
+    const flat = form.replace(/["'`\\^]/g, '');
+    const git = /\bgit(\.exe)?\b/i.exec(flat);
+    if (git && /\bpush\b/i.test(flat.slice(git.index))) return true;
+  }
+  return false;
 }
 
 /** The command as it is written, with only quotes, backslashes and backticks taken out and nothing joined. */
 function bareCommand(command: string): string {
   return command.replace(/["'`\\]/g, '').replace(/\s+/g, ' ');
+}
+
+/**
+ * A git command with a variable, a substitution or a brace expansion after git ($x, ${x}, $(…), a backtick, {a,b}):
+ * what git gets is not known until it runs, so it counts as going out and as a change.
+ */
+function dynamicGit(command: string): boolean {
+  if (!/\bgit(\.exe)?\b/i.test(command.replace(/["'`\\^]|\r?\n/g, ''))) return false;
+  // From git on; when git itself is written in parts (g"i"t), the whole command.
+  const at = command.search(/\bgit(\.exe)?\b/i);
+  return /[$`]|\{[^}\s]*,/.test(command.slice(Math.max(0, at)));
 }
 
 /** Commands that send work out. Returns what it is ('git push', 'a deploy'…), or '' for anything else. */
@@ -199,7 +215,9 @@ function readOut(command: string): string {
   if (mentionsPush(command)) return 'git push';
   // Escapes in $'…' (\x70ush) can spell anything, and an alias or included config set in the command can run anything.
   if (/\$'[^']*\\/.test(command)) return 'a command with escapes it can not read';
-  if (/\bgit/i.test(command) && /GIT_CONFIG_|\balias\.|\binclude(if)?\.|--config-env/i.test(command)) return 'git push';
+  const dequoted = command.replace(/["'`\\^]|\r?\n/g, '');
+  if (/\bgit/i.test(dequoted) && /GIT_CONFIG_|\balias\.|\binclude(if)?\.|--config-env/i.test(command + ' ' + dequoted)) return 'git push';
+  if (dynamicGit(command)) return 'a git command with variables or substitutions';
   const c = command.replace(/\s+/g, ' ');
   // Two readings, word by word and as plain text: either one finding a push is enough.
   if (gitSubcommands(command).includes('push') || GIT_TEXT('push').test(plainCommand(command)) || GIT_TEXT('push').test(bareCommand(command))) return 'git push';
@@ -262,7 +280,7 @@ const CHANGES_GIT = {
   test: (command: string) => {
     if (command.length > MAX_COMMAND) return true;
     try {
-      return gitSubcommands(command).some((s) => GIT_CHANGES.has(s)) || CHANGES_TEXT.test(plainCommand(command)) || CHANGES_TEXT.test(bareCommand(command));
+      return dynamicGit(command) || gitSubcommands(command).some((s) => GIT_CHANGES.has(s)) || CHANGES_TEXT.test(plainCommand(command)) || CHANGES_TEXT.test(bareCommand(command));
     } catch {
       // What can not be read counts as a change.
       return true;

@@ -1566,7 +1566,11 @@ async function init() {
     },
     // When iAgentHub itself asks the user (an email, a read-only chat, a protected file), the question stays on this
     // computer: a paired computer that may answer the agent's questions must never answer this one.
-    guard: (p, hubId) => Promise.resolve(hubGuard(p, hubId)).then((g) => {
+    // A check that fails (now or later) asks the user, as a question that stays on this computer.
+    guard: (p, hubId) => new Promise<Guarded | null>((resolve) => resolve(hubGuard(p, hubId))).catch((e: unknown): Guarded => {
+      console.error('[hook] guard failed', e);
+      return { decision: 'ask', reason: 'iAgentHub could not check this tool use. Allow it only if you know it is safe.' };
+    }).then((g) => {
       if (g?.decision === 'ask' && hubId) {
         waitingOnDesktop('An iAgentHub question');
         guardAsks.set(hubId, String(p.tool_use_id ?? '') || '?');

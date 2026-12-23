@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.102 (23 Dec 2026)
+
+- Everything of 1.6.101 back to 1.6.87, which were not released on their own (see below)
+- Cross-check: a git command with a variable, a substitution or a brace expansion after git ($x, $(…), a backtick, {a,b}) counts as going out and as a change, since what git gets is not known before it runs; aliases and included config are also found when written in quotes
+- When a check of a tool use fails, iAgentHub asks you on this computer; if even that can not be done, the tool is stopped
+- Cross-check: line breaks between commands are read as such, and the text in ${…} is read too
+
 ## 1.6.101 (23 Dec 2026)
 
 - Everything of 1.6.100 back to 1.6.87, which were not released on their own (see below)
