@@ -262,7 +262,6 @@ export function fromGeminiHook(raw: Record<string, unknown>): HookPayload {
   const allDirs = allPaths(args, DIR_KEYS).map(home);
   const dirs = allDirs.filter((d) => !named.includes(d));
   const includes = allPaths(args, INCLUDE_KEYS).map(home).filter((f) => !named.includes(f) && !dirs.includes(f));
-  const otherHome = [...named, ...allDirs, ...includes].some((x) => /^~[^\\/]/.test(x));
   const find = FIND_TOOLS.test(name);
   const relative = (f: string) => !path.isAbsolute(f) && !/^~/.test(f);
   // A relative file or include under a folder argument of the tool is checked where it is in that folder too.
@@ -273,6 +272,7 @@ export function fromGeminiHook(raw: Record<string, unknown>): HookPayload {
   const unknown = find
     ? Object.entries(args).flatMap(([k, v]) => !PATH_KEYS.test(k) && !DIR_KEYS.test(k) && !INCLUDE_KEYS.test(k) && !SEARCH_TEXT_KEYS.test(k) && typeof v === 'string' && /[\\/]|^~|^[A-Za-z]:/.test(v) ? [home(v)] : [])
     : [];
+  const otherHome = [...named, ...allDirs, ...includes, ...unknown].some((x) => /^~[^\\/]/.test(x));
   // A search's include entries are also where they are in every folder it searches (or the chat's folder).
   const roots = find ? [...named, ...dirs, ...unknown].concat(named.length || dirs.length || unknown.length ? [] : [base]).filter(Boolean) : [];
   const inRoot = roots.flatMap((r) => includes.filter(relative).map((f) => path.resolve(base, r, f)));

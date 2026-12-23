@@ -1978,10 +1978,15 @@ function plainPath(p: string, cwd: string): string {
   // ~ is the home folder, as a shell or an agent's tool reads it.
   if (/^~(?=$|[\\/])/.test(x)) x = os.homedir() + x.slice(1);
   if (isWin) {
+    // No stream name (file:stream) after the drive.
     const drive = /^[a-z]:/i.test(x) ? x.slice(0, 2) : '';
-    x = drive + x.slice(drive.length).split(':')[0].replace(/[. ]+$/, '') || x;
+    x = drive + x.slice(drive.length).split(':')[0] || x;
   }
-  return isNetworkPath(x) ? x : path.resolve(cwd || process.cwd(), x);
+  if (isNetworkPath(x)) return x;
+  // . and .. first, then Windows drops dots and spaces at the end of each name (never from . or ..).
+  x = path.resolve(cwd || process.cwd(), x);
+  if (isWin) x = x.split(/[\\/]/).map((c, i) => (i === 0 ? c : c.replace(/[. ]+$/, '') || c)).join('\\');
+  return x;
 }
 
 /** The same file, also through a link, a short name or another spelling. */
@@ -2066,10 +2071,18 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
     };
   // A search in a folder that holds one of those files (with any filter) would read it too: the user decides.
   if (tool === 'Grep') {
-    const roots = [typeof input.path === 'string' && input.path ? input.path : cwd].filter(Boolean).map((r) => plainPath(r, cwd));
+    // Every folder the search looks in: its path (or the chat's folder) and any more it names.
+    const extra = Array.isArray(input.paths) ? input.paths.filter((x): x is string => typeof x === 'string' && !!x) : [];
+    const first = typeof input.path === 'string' && input.path ? input.path : cwd;
+    const roots = [...new Set([first, ...extra])].filter(Boolean).map((r) => plainPath(r, cwd));
+    // Inside by its name, or one of the file's folders is the same folder as the root (also through a link).
     const inside = (root: string, f: string) => {
       const rel = path.relative(fold(slashes(root)), fold(slashes(f)));
-      return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return true;
+      for (let a = path.dirname(f); ; a = path.dirname(a)) {
+        if (sameFile(root, a)) return true;
+        if (path.dirname(a) === a) return false;
+      }
     };
     if (roots.some((r) => protectedFiles.some((f) => inside(r, f))))
       return { decision: 'ask', reason: 'iAgentHub: this search looks in a folder that holds files of iAgentHub or Remote Desktop Manager. Allow it only if it can not read them.' };

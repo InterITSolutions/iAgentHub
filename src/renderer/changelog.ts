@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.93',
+    date: '23 Dec 2026',
+    items: [
+      "Everything of 1.6.92 back to 1.6.87, which were not released on their own (see below)",
+      "File guard: every folder a search looks in is checked, also through links; .. and dots or spaces at the end of a name are resolved first; ~name anywhere in a Gemini tool asks",
+    ],
+  },
+  {
     version: '1.6.92',
     date: '23 Dec 2026',
     items: [

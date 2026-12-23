@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.93 (23 Dec 2026)
+
+- Everything of 1.6.92 back to 1.6.87, which were not released on their own (see below)
+- File guard: every folder a search looks in is checked, also through links; .. and dots or spaces at the end of a name are resolved first; ~name anywhere in a Gemini tool asks
+
 ## 1.6.92 (23 Dec 2026)
 
 - Everything of 1.6.91 back to 1.6.87, which were not released on their own (see below)
