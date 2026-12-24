@@ -1,6 +1,17 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.108',
+    date: '24 Dec 2026',
+    items: [
+      "New chat from Telegram, typed or spoken: \"new chat, Codex, project Shop: check the build\" (or \"novi chat, …\", /new). Claude, Codex, Gemini or an own LLM by its name; a project from your projects folder, a new project, or No project. The reply says its number and your next messages go there. \"projects\" lists the projects",
+      "Move to a project: a chat in No project goes on in a project. Right-click it → Move to a project…, tell its agent (\"move this into the project Backup\"), or from Telegram \"move chat 3 to project Backup\". The files it made are copied (never over a file that is there; the originals stay), and a new chat with the same agent and model goes on there with what was said",
+      "Notifications: choose which ones come (needs you, done, error, scheduled task or workflow), Always or Only while away, and Send a test notification to see whether Windows or macOS shows them",
+      "Mark as unread and Mark To do: right-click a chat to show it as new again until you open it, or to keep a To do mark on it until you take it off",
+      "Telegram: the chat's number alone at the start (\"Two, your text\") works in voice messages; typed messages need chat 2 or /2, so \"3 tests fail\" stays a message. Voice messages are told the word Chat, so speech writes it more often instead of 4",
+    ],
+  },
+  {
     version: '1.6.107',
     date: '23 Dec 2026',
     items: [

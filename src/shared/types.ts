@@ -132,6 +132,10 @@ export interface HubSession {
   limit?: { at: number; until?: number };
   /** It answered, stopped or asked something while you were looking elsewhere; cleared when you open it. */
   unread?: boolean;
+  /** You marked it as unread yourself (Mark as unread): it stays so until you open it again, also while it is in front. */
+  markedUnread?: boolean;
+  /** You marked it To do: something is still to be done there. Stays until you take the mark off. */
+  todo?: boolean;
   /** Its work was handed over to another agent when a usage limit stopped it. */
   handedTo?: { id: string; agent: AgentKind };
   /** Name of the other computer where this conversation is open right now (Settings → Devices). */
@@ -313,6 +317,31 @@ export interface QueuedMessage {
 }
 
 /** The files one request changed, and how to take that back. */
+/** What moving a No project chat into a project would do. */
+export interface MovePreview {
+  chat: string;
+  /** The project folder's name and path. */
+  folder: string;
+  path: string;
+  /** The folder is new: it is made when the chat is moved. */
+  creates: boolean;
+  /** Files the chat made, relative to the No project folder. */
+  files: string[];
+  /** More files than can be carried over were left out. */
+  more: boolean;
+  bytes: number;
+}
+
+export interface MoveResult {
+  /** The chat that goes on in the project. */
+  id: string;
+  chat: string;
+  folder: string;
+  copied: number;
+  /** Not copied: a file with that name was already there, or it could not be read. */
+  skipped: number;
+}
+
 export interface UndoStep {
   id: string;
   at: number;
@@ -538,6 +567,10 @@ export interface Prefs {
   /** Folder whose subfolders are listed as projects. */
   projectsRoot?: string;
   notifications?: boolean;
+  /** Which kinds of system notifications are shown; a kind that is missing is on. */
+  notifyEvents?: { waiting?: boolean; done?: boolean; error?: boolean; scheduled?: boolean };
+  /** chat (default): unless you look at that chat; away: only while iAgentHub is not the window in front. */
+  notifyWhen?: 'chat' | 'away';
   sounds?: SoundPrefs;
   fontSize?: number;
   /** What to do with instances that were open when the hub closed. */
@@ -1478,6 +1511,10 @@ export interface HubApi extends TriggerApi {
   routePreview(prompt: string, cwd?: string): Promise<RoutePreview>;
   /** New chat from here: same folder and group, shown under that chat; context gives it the end of that conversation. */
   newChatFrom(o: { fromId: string; agent: AgentKind; model?: string; name?: string; message?: string; context: boolean; cols: number; rows: number }): Promise<string>;
+  /** What moving a No project chat into a project (one of the projects folder, or a new one there) would copy. */
+  movePreview(id: string, to: { project?: string; newProject?: string }): Promise<MovePreview>;
+  /** Moves it: copies the files (only: just these), a chat goes on there with what was said, this one closes. */
+  moveChat(id: string, to: { project?: string; newProject?: string }, only?: string[]): Promise<MoveResult>;
   resume(o: ResumeOptions): Promise<string>;
   restart(id: string, cols: number, rows: number): Promise<void>;
   kill(id: string): Promise<void>;
@@ -1485,6 +1522,8 @@ export interface HubApi extends TriggerApi {
   rename(id: string, name: string): Promise<void>;
   /** Puts instances in a group; an empty name takes them out. */
   setGroup(ids: string[], group: string): Promise<void>;
+  /** Mark as unread or read, and To do on or off (right-click a chat). */
+  markChat(id: string, mark: { unread?: boolean; todo?: boolean }): Promise<void>;
   statistics(): Promise<StatsRow[]>;
   onStatisticsProgress(cb: (progress: StatsProgress) => void): () => void;
   daily(day: string): Promise<Daily>;
@@ -1627,6 +1666,10 @@ export interface HubApi extends TriggerApi {
   answerWorkflowOk(runId: string, step: number, yes: boolean): Promise<WorkflowState>;
   onWorkflows(cb: (state: WorkflowState) => void): () => void;
   onWorkflowNotice(cb: (text: string) => void): () => void;
+  /** A chat's agent asked to move it into a project: Move to a project opens with that one chosen. */
+  /** Shows a test notification; false when this system has none. */
+  testNotice(): Promise<boolean>;
+  onAskMove(cb: (a: { id: string; to: { project?: string; newProject?: string } }) => void): () => void;
   schedules(): Promise<Schedule[]>;
   saveSchedule(s: Schedule): Promise<Schedule[]>;
   deleteSchedule(id: string): Promise<Schedule[]>;

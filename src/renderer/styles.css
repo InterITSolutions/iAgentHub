@@ -117,6 +117,8 @@ input, textarea { font: inherit; }
 .row.unread { background: color-mix(in srgb, var(--focus) 9%, transparent); border-color: color-mix(in srgb, var(--focus) 35%, transparent); }
 .row.unread .row-title { font-weight: 650; color: var(--text); }
 .unread-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 22%, transparent); }
+.todo-mark { flex: none; font-size: 10.5px; font-weight: 650; line-height: 1; padding: 3px 6px; border-radius: 999px; color: var(--waiting); background: color-mix(in srgb, var(--waiting) 14%, transparent); border: 1px solid color-mix(in srgb, var(--waiting) 40%, transparent); }
+.row.todo { box-shadow: inset 3px 0 0 var(--waiting); }
 .signal {
   position: absolute; left: 5px; top: 10px; bottom: 10px; width: 3px; border-radius: 3px;
   background: var(--ended);
@@ -368,6 +370,9 @@ input, textarea { font: inherit; }
 .row-plus:hover { color: var(--text-1, #fff); border-color: var(--text-3); }
 .new-from .nf-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .new-from textarea { resize: vertical; min-height: 80px; }
+.move-project select { color: var(--text); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); padding: 6px 8px; font: inherit; font-size: 13px; }
+.move-project .move-files { max-height: 220px; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid var(--ink-4); border-radius: var(--radius-s); }
+.move-project .move-files .check { min-width: 0; }
 .new-from select, .time-grant select { color: var(--text); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); padding: 6px 8px; font: inherit; font-size: 13px; }
 .takeover-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 4px 10px; padding: 9px 10px 9px 12px; border-radius: var(--radius-m); background: rgba(143, 162, 255, 0.08); border: 1px solid rgba(143, 162, 255, 0.28); }
 .takeover-bar .tb-text { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

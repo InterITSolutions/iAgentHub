@@ -367,6 +367,71 @@ const SOUND_ROWS: { kind: SoundKind; title: string; desc: string; on: boolean }[
 ];
 
 /** Settings → Terminal and alerts: a sound for each event, the volume, and Try. */
+const NOTICE_ROWS = [
+  { kind: 'waiting', title: 'An instance needs you', desc: 'A question, a permission, an approval. Also for a chat on another computer.' },
+  { kind: 'done', title: 'An instance is done', desc: 'With the start of its answer.' },
+  { kind: 'error', title: 'An instance stops with an error' },
+  { kind: 'scheduled', title: 'A scheduled task or workflow', desc: 'When a scheduled task starts, and what a workflow reports.' },
+] as const;
+
+/** Which system notifications come, and when: like Settings → Telegram, for this computer. */
+function NoticeRows({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Prefs>) => void }) {
+  const ev = prefs.notifyEvents ?? {};
+  const when = prefs.notifyWhen ?? 'chat';
+  const [test, setTest] = useState('');
+  return (
+    <>
+      <h4 className="set-sub">Notify me when</h4>
+      {NOTICE_ROWS.map((r) => (
+        <Row key={r.kind} title={r.title} desc={'desc' in r ? r.desc : undefined}>
+          <Toggle checked={ev[r.kind] !== false} onChange={(v) => onPrefs({ notifyEvents: { ...ev, [r.kind]: v } })} label={r.title} />
+        </Row>
+      ))}
+      <Row title="When" desc={when === 'away' ? 'Only while iAgentHub is not the window in front of you.' : 'Always, except for the chat you are looking at.'}>
+        <div className="segmented">
+          {(
+            [
+              ['chat', 'Always'],
+              ['away', 'Only while away'],
+            ] as const
+          ).map(([v, l]) => (
+            <button key={v} className={when === v ? 'on' : ''} onClick={() => onPrefs({ notifyWhen: v })}>
+              {l}
+            </button>
+          ))}
+        </div>
+      </Row>
+      <Row
+        title="Test"
+        desc={
+          test ||
+          'Shows one now, so you see whether this computer shows them.'
+        }
+      >
+        <button
+          className="btn small"
+          onClick={() =>
+            void hub
+              .testNotice()
+              .then((ok) =>
+                setTest(
+                  !ok
+                    ? 'This system can not show notifications.'
+                    : isMac
+                      ? 'Sent. If nothing appeared: System Settings → Notifications → iAgentHub, and Focus (Do Not Disturb) is off.'
+                      : 'Sent. If nothing appeared: Windows Settings → System → Notifications, iAgentHub on there, and Do not disturb (Focus) off.',
+                ),
+              )
+              .catch((e) => setTest(errorText(e)))
+          }
+        >
+          Send a test notification
+        </button>
+      </Row>
+    </>
+  );
+}
+
 function SoundsRows({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Prefs>) => void }) {
   const s = prefs.sounds ?? {};
   const volume = s.volume ?? 0.6;
@@ -498,6 +563,7 @@ function TerminalSection({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partia
       <Row title="Notifications" desc="A system notification when an instance needs you, finishes or stops, while you are looking at something else.">
         <Toggle checked={prefs.notifications !== false} onChange={(v) => onPrefs({ notifications: v })} label="Notifications" />
       </Row>
+      {prefs.notifications !== false && <NoticeRows prefs={prefs} onPrefs={onPrefs} />}
       <SoundsRows prefs={prefs} onPrefs={onPrefs} />
       <StartupRows prefs={prefs} onPrefs={onPrefs} />
       <Row title="After a restart" desc="What to do with instances that were open when iAgentHub closed.">

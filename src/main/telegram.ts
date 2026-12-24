@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { safeStorage } from 'electron';
 import { asPaste } from '../shared/paste';
 import { visible } from '../shared/visible';
-import type { AccessChoice, AccessRequest, HubSession, TelegramState } from '../shared/types';
+import type { AccessChoice, AccessRequest, AgentKind, HubSession, MovePreview, MoveResult, TelegramState } from '../shared/types';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 
 type Kind = 'waiting' | 'done' | 'error' | 'scheduled';
@@ -57,6 +57,14 @@ export interface TelegramHandlers {
   /** type: a voice message is shown as text with a Send button; send: it is sent right away. */
   dictationMode(): 'type' | 'send';
   transcribe(audio: Buffer, mime: string, name: string, seconds?: number): Promise<{ text: string; via: 'server' | 'openai'; fellBack?: string }>;
+  /** The folders in the projects folder, newest first. */
+  projects?(): Promise<{ name: string; path: string }[]>;
+  /** Own LLMs (Settings → Own LLM), by name. */
+  ownLlms?(): { id: string; name: string }[];
+  /** Starts a chat; throws with what to tell the user when it can not. */
+  startChat?(o: NewChatAsk): Promise<{ id: string; label: string; folder: string; asks: boolean }>;
+  movePreview?(id: string, to: { project?: string; newProject?: string }): Promise<MovePreview>;
+  moveChat?(id: string, to: { project?: string; newProject?: string }): Promise<MoveResult>;
 }
 
 type TgFile = { file_id: string; mime_type?: string; duration?: number; file_size?: number };
@@ -106,6 +114,12 @@ const NUMBER_WORDS: Record<string, number> = {
  */
 export function tidyHeard(text: string): string {
   const flat = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  // "čet dva" that speech wrote as "4 2" or "Četiri dva": it was "Chat 2".
+  const four = CHAT_AS_FOUR.exec(flat);
+  if (four) {
+    const n = toNumber(four[2]);
+    if (n) return text.slice(0, four[1].length) + 'Chat ' + n + text.slice(four[0].length);
+  }
   const m = /^(\s*)(?:chat|chatu|chet|cet|cetu|cat|catu|chatt)\b[\s,:.-]*(\d{1,2}|[a-z]+)\b/i.exec(flat);
   if (!m) return text;
   const word = m[2].toLowerCase();
@@ -148,6 +162,235 @@ export function pickChat(text: string, chats: { id: string; name: string }[], nu
   const re = new RegExp(`^(?:[^\\p{L}\\p{N}]*[\\p{L}\\p{N}]+){${best.words}}`, 'u');
   const cut = re.exec(rest);
   return { id: best.id, body: tail(cut ? cut[0].length : rest.length) };
+}
+
+/** "čet" (chat) as Serbian speech often writes it: "4" or "četiri", followed by the real number. */
+const CHAT_AS_FOUR = /^(\s*)(?:4|cetiri)[\s,:.;-]+(\d{1,2}|[a-z]+)\b/i;
+
+const toNumber = (w: string): number | undefined => (/^\d+$/.test(w) ? Number(w) : NUMBER_WORDS[plain(w)]);
+
+/**
+ * A voice message that starts with the chat's number, without the word chat: "2 your text", "2. your text",
+ * "Dva, your text", and "4 2 your text" (speech wrote "čet" as 4). A number in words only with a comma, full stop,
+ * colon or dash after it, so "Jedno pitanje …" stays a message; a number alone stays a key press (a menu choice);
+ * a number with no such chat in the list stays a plain message.
+ */
+export function leadingNumber(text: string, numbered: string[]): { id: string; body: string; n: number } | null {
+  const flat = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  let used = 0;
+  let n: number | undefined;
+  const four = CHAT_AS_FOUR.exec(flat);
+  if (four && toNumber(four[2])) {
+    n = toNumber(four[2]);
+    used = four[0].length;
+  } else {
+    const m = /^\s*(\d{1,2}|[a-z]+)\b(\s*[.,:;)\-–]+)?/i.exec(flat);
+    if (!m) return null;
+    n = toNumber(m[1]);
+    if (!n) return null;
+    const digits = /^\d+$/.test(m[1]);
+    // A digit may be followed by a space; a number word needs a comma, full stop, colon or dash after it.
+    if (!m[2] && !(digits && /^\s+\S/.test(flat.slice(m[0].length)))) return null;
+    used = m[0].length;
+  }
+  const body = text.slice(used).replace(/^[\s,:.;!?)\-–]+/, '').trim();
+  const id = n ? numbered[n - 1] : undefined;
+  if (!id || !body || !n) return null;
+  return { id, body, n };
+}
+
+/**
+ * What was heard in a voice message, with a number at its start written as "Chat 2 …", so the Heard message shows
+ * where it goes and it is sent like a typed "chat 2 …". Typed messages never come here: "3 tests fail" stays a message.
+ */
+export function numberAsChat(text: string, numbered: string[]): string {
+  const p = leadingNumber(text, numbered);
+  return p ? `Chat ${p.n} ${p.body}` : text;
+}
+
+/** A new chat asked for from Telegram. */
+export type NewChatAsk = { agent?: AgentKind; llm?: string; project?: string; newProject?: string; task: string };
+/** A chat to move into a project. */
+export type MoveAsk = { n: number; project?: string; newProject?: string };
+type Named = { name: string; path?: string; id?: string };
+
+const NEW_CHAT = /^\s*(?:\/new\b|(?:new|novi|nov|nova|novu|neuer|neues|neu)\s+(?:chat|chatu|cet|cat|chet|chatt|4|instance|instanca|instancu))[\s,:.;!-]*/i;
+const AGENT_WORDS: [RegExp, AgentKind][] = [
+  [/^(?:claude|cloud|klod|klaud|clod|clode)(?:\s+(?:code|kod|kode))?\b/i, 'claude'],
+  [/^(?:codex|codexu|kodeks|kodeksu|kodex|codecs|kodeks)\b/i, 'codex'],
+  [/^(?:gemini|geminiju|dzemini|djemini|jemini|antigravity)\b/i, 'gemini'],
+];
+const ANY_LLM = /^(?:(?:own|my|moj|mojim|lokalni|lokalnim|local|sopstveni|sopstvenim|svoj|svojim|eigenes|eigenem|lokales|lokalem)\s+(?:model|modelom|modellen|llm|lm)|ollama)\b/i;
+const IN_WORD = /^(?:(?:u|in|im|ins|na|to|into|nach|zu)\s+)?/i;
+const NEW_PROJECT = /^(?:novi|nov|novom|new|neues|neuem|neue)\s+(?:projekat|projektu|projekt|project|projekta)\b/i;
+const PROJECT_WORD = /^(?:projekat|projektu|projekt|project|projekta|projektom)\b/i;
+const NO_PROJECT = /^(?:no\s+project|bez\s+projekta|without\s+(?:a\s+)?project|kein(?:em)?\s+projekt)\b/i;
+const MOVE = /^\s*(?:\/move\b\s*|(?:prebaci|premesti|pomeri|move|verschiebe|verschieb)\s+(?:the\s+)?(?:chat|chatu|cet|cat|chet|4|instance|instancu)\s+)/i;
+const SEP = /^[\s,:.;!?)\-–]+/;
+
+const flatOf = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const key = (s: string) => plain(s).replace(/ /g, '');
+
+/**
+ * The longest name that the text starts with, word by word, spaces not counting ("web shop" is WebShop). The index
+ * in names and how many characters of the text it took; null when none.
+ */
+export function nameAt(text: string, names: Named[]): { i: number; used: number } | null {
+  const words: { w: string; end: number }[] = [];
+  const re = /[\p{L}\p{N}]+/gu;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) && words.length < 6) {
+    // The first word at the start, the next ones only with spaces or dashes between.
+    const gap = text.slice(words.length ? words[words.length - 1].end : 0, m.index);
+    if (words.length ? !/^[\s\-_.]*$/.test(gap) || /[,:;]/.test(gap) : gap.trim()) break;
+    words.push({ w: plain(m[0]), end: m.index + m[0].length });
+  }
+  let best: { i: number; used: number; k: number } | null = null;
+  for (let k = 1; k <= words.length; k++) {
+    const joined = words.slice(0, k).map((x) => x.w).join('').replace(/ /g, '');
+    names.forEach((n, i) => {
+      if (key(n.name) && key(n.name) === joined && (!best || k > best.k)) best = { i, used: words[k - 1].end, k };
+    });
+  }
+  return best ? { i: (best as { i: number }).i, used: (best as { used: number }).used } : null;
+}
+
+/** A new project's name, as said: up to a comma, colon or the end of the line; only the first word when it runs on. */
+function newName(rest: string): { name: string; used: number } {
+  const seg = /^[^,:;\n]*/.exec(rest)![0];
+  const trimmed = seg.replace(/[.!?\s]+$/, '');
+  if (trimmed.split(/\s+/).length <= 4 && trimmed.length <= 60) return { name: trimmed.trim(), used: seg.length };
+  const w = /^\S+/.exec(rest)?.[0] ?? '';
+  return { name: w.replace(/[.!?]+$/, ''), used: w.length };
+}
+
+const close = (said: string, names: Named[]) => {
+  const k = key(said.split(/[,:;]/)[0] ?? '').slice(0, 30);
+  const first = key(said.split(/\s+/)[0] ?? '');
+  return names.filter((n) => {
+    const nk = key(n.name);
+    return !!nk && ((!!first && first.length >= 3 && (nk.includes(first) || first.includes(nk))) || (!!k && (nk.startsWith(k.slice(0, 4)) || k.startsWith(nk))));
+  }).slice(0, 6).map((n) => n.name);
+};
+
+function projectPart(rest: string, projects: Named[]): { project?: string; newProject?: string; used: number } | { error: string } | null {
+  const lead = IN_WORD.exec(rest)![0];
+  const after = rest.slice(lead.length);
+  const fresh = NEW_PROJECT.exec(after);
+  if (fresh) {
+    const tail = after.slice(fresh[0].length).replace(SEP, '');
+    const n = newName(tail);
+    if (!n.name) return { error: 'Say the new project\'s name after "new project".' };
+    const there = nameAt(n.name, projects);
+    const used = rest.length - tail.length + n.used;
+    return there && there.used >= n.name.length ? { project: projects[there.i].path, used } : { newProject: n.name, used };
+  }
+  const word = PROJECT_WORD.exec(after);
+  if (!word) return null;
+  const tail = after.slice(word[0].length).replace(SEP, '');
+  const hit = nameAt(tail, projects);
+  if (!hit) {
+    const near = close(tail, projects);
+    const said = newName(tail).name || tail.slice(0, 40);
+    return { error: `No project "${said}" in your projects folder.${near.length ? ` Did you mean: ${near.join(', ')}?` : ''} Send "projects" to see them, or say "new project ${said}" to create it.` };
+  }
+  return { project: projects[hit.i].path, used: rest.length - tail.length + hit.used };
+}
+
+/**
+ * "new chat, Codex, project Shop: check the build" (or "novi chat, Claude, …", "/new codex …"): which agent or own
+ * LLM, which project (a folder in the projects folder, a new one, or No project) and the first message. Each part may
+ * be left out. Null when the message does not start with new chat.
+ */
+export function parseNewChat(text: string, llms: Named[], projects: Named[]): NewChatAsk | { error: string } | null {
+  const flat = flatOf(text);
+  const head = NEW_CHAT.exec(flat);
+  if (!head) return null;
+  let rest = flat.slice(head[0].length);
+  // "New chat button is broken" is a message: after the words new chat comes a pause (a comma), the end, or a part.
+  const paused = /[,:.;!-]/.test(head[0]) || !rest.trim() || head[0].trimStart().startsWith('/');
+  const out: NewChatAsk = { task: '' };
+  let who = false;
+  let where = false;
+  for (let round = 0; round < 4; round++) {
+    rest = rest.replace(SEP, '');
+    if (!where && NO_PROJECT.test(rest)) {
+      rest = rest.slice(NO_PROJECT.exec(rest)![0].length);
+      where = true;
+      continue;
+    }
+    if (!where) {
+      const p = projectPart(rest, projects);
+      if (p && 'error' in p) return p;
+      if (p) {
+        out.project = p.project;
+        out.newProject = p.newProject;
+        rest = rest.slice(p.used);
+        where = true;
+        continue;
+      }
+    }
+    if (!who) {
+      const own = nameAt(rest, llms);
+      if (own) {
+        out.llm = llms[own.i].id;
+        rest = rest.slice(own.used);
+        who = true;
+        continue;
+      }
+      const any = ANY_LLM.exec(rest);
+      if (any) {
+        if (!llms.length) return { error: 'No own LLM is set up. Add one in iAgentHub → Settings → Own LLM.' };
+        if (llms.length > 1) return { error: `Which own LLM? Say its name: ${llms.map((l) => l.name).join(', ')}.` };
+        out.llm = llms[0].id;
+        rest = rest.slice(any[0].length);
+        who = true;
+        continue;
+      }
+      const agent = AGENT_WORDS.find(([re]) => re.test(rest));
+      if (agent) {
+        out.agent = agent[1];
+        rest = rest.slice(agent[0].exec(rest)![0].length);
+        who = true;
+        continue;
+      }
+    }
+    break;
+  }
+  if (!paused && !who && !where) return null;
+  // The same place in what was written, with its accents and capitals.
+  out.task = text.slice(text.length - rest.length).replace(SEP, '').trim();
+  if (out.newProject) {
+    const orig = text.slice(text.length - flat.length + flat.toLowerCase().indexOf(out.newProject.toLowerCase()));
+    if (orig) out.newProject = orig.slice(0, out.newProject.length);
+  }
+  return out;
+}
+
+/**
+ * "move chat 3 to project Backup", "prebaci chat 3 u novi projekat Backup", "/move 3 Backup": which chat (its number
+ * from the list) goes into which project. A name that is not a project yet becomes a new one. Null when the message
+ * does not start that way.
+ */
+export function parseMove(text: string, projects: Named[]): MoveAsk | { error: string } | null {
+  const flat = flatOf(text);
+  const head = MOVE.exec(flat);
+  if (!head) return null;
+  let rest = flat.slice(head[0].length);
+  const num = /^(\d{1,2}|[a-z]+)\b/i.exec(rest);
+  const n = num ? (/^\d+$/.test(num[1]) ? Number(num[1]) : NUMBER_WORDS[plain(num[1])]) : undefined;
+  if (!num || !n) return head[0].trimStart().startsWith('/') ? { error: 'Write /move <number> <project>, for example /move 3 Backup.' } : null;
+  rest = rest.slice(num[0].length).replace(SEP, '');
+  const p = projectPart(rest, projects);
+  if (p && !('error' in p)) return { n, project: p.project, newProject: p.newProject };
+  // Without the word project: an existing project by its name, or the name of a new one.
+  const bare = rest.slice(IN_WORD.exec(rest)![0].length).replace(PROJECT_WORD, '').replace(SEP, '');
+  if (!bare.trim()) return { error: 'Into which project? For example: move chat 3 to project Backup.' };
+  const hit = nameAt(bare, projects);
+  if (hit) return { n, project: projects[hit.i].path };
+  const name = newName(bare).name;
+  const at = flat.indexOf(name);
+  return { n, newProject: at >= 0 ? text.slice(text.length - flat.length + at, text.length - flat.length + at + name.length) : name };
 }
 
 /** Tests point it at a stand-in on this computer; nothing else is taken. */
@@ -211,6 +454,8 @@ export class TelegramManager extends EventEmitter {
    * error goes back to the chat as a reply to that message, whatever the notification settings say.
    */
   private awaiting = new Map<string, { messageId: number; at: number }>();
+  /** Moves of a chat into a project that wait for their Move button. */
+  private moves = new Map<string, { id: string; to: { project?: string; newProject?: string }; at: number; messageId?: number; text: string }>();
 
   constructor(
     private file: string,
@@ -577,6 +822,32 @@ export class TelegramManager extends EventEmitter {
       if (v[2] === 'send') await this.onMessage(token, h.m);
       return;
     }
+    const mv = /^mv:([0-9a-f]{12}):(move|cancel)$/.exec(q.data ?? '');
+    if (mv) {
+      const o = this.moves.get(mv[1]);
+      if (!o || o.messageId !== q.message?.message_id || Date.now() - o.at > HEARD_TTL) return answer('This no longer waits.');
+      this.moves.delete(mv[1]);
+      const edit = (end: string) => this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: o.messageId, text: `${o.text}\n\n${end}`.slice(0, 4000) }).catch(() => {});
+      if (mv[2] === 'cancel') {
+        void edit('Not moved.');
+        return answer('Not moved.');
+      }
+      await answer('Moving…');
+      try {
+        const r = await this.h.moveChat!(o.id, o.to);
+        void edit('Moved.');
+        const at = this.listed.indexOf(o.id);
+        if (at >= 0) this.listed[at] = r.id;
+        else this.listed.push(r.id);
+        this.data.lastTarget = r.id;
+        this.save();
+        await this.send(`${r.chat} goes on in ${r.folder} as chat ${this.listed.indexOf(r.id) + 1}, with what was said. ${r.copied === 1 ? '1 file was' : `${r.copied} files were`} copied${r.skipped ? `, ${r.skipped} not (a file with that name is already there)` : ''}. Your next messages go there.`);
+      } catch (e) {
+        void edit('Not moved.');
+        await this.send(`It was not moved: ${(e as Error).message}`);
+      }
+      return;
+    }
     const w = /^w:([0-9a-f]{12}):(yes|no)$/.exec(q.data ?? '');
     if (w) {
       const o = this.oks.get(w[1]);
@@ -679,7 +950,8 @@ export class TelegramManager extends EventEmitter {
       let note = '';
       try {
         const t = await this.hear(token, voice);
-        heard = tidyHeard(t.text);
+        const listed = this.listed.length ? this.listed : this.h.list().filter((x) => x.managed && x.alive).map((x) => x.id);
+        heard = numberAsChat(tidyHeard(t.text), listed);
         if (t.fellBack) note = `\n\n(Through ${t.via === 'openai' ? 'OpenAI' : 'your speech server'}: ${t.fellBack})`;
       } catch (e) {
         return this.send(`The voice message could not be turned into text: ${(e as Error).message}`);
@@ -716,8 +988,9 @@ export class TelegramManager extends EventEmitter {
     if (/^(today|danas|heute)$/.test(word)) return this.send(await this.h.today().catch(() => 'Today could not be put together.'));
     if (/^\/today\b/i.test(text)) return this.send(await this.h.today().catch(() => 'Today could not be put together.'));
     if (/^\/help\b/i.test(text))
-      return this.send('Reply to a notification to type into that instance.\n/list (or just "list") shows the instances with numbers.\n/today shows what was done today.\n"chat 2 your text" or "chat <its name> your text" types into that one, also spoken in a voice message; "chat 2" alone sends your next messages there. /send 2 text and /2 text work too.');
+      return this.send('Reply to a notification to type into that instance.\n/list (or just "list") shows the instances with numbers.\n/today shows what was done today.\n"chat 2 your text" or "chat <its name> your text" types into that one; in a voice message the number alone works too ("Two, your text"). "chat 2" alone sends your next messages there. /send 2 text and /2 text work too.\n"new chat, Codex, project <name>: your text" (or /new) starts a chat: Claude, Codex, Gemini or an own LLM by its name, in a project, a "new project <name>" or No project. "projects" lists them. "move chat 3 to project <name>" (or /move 3 <name>) moves a No project chat into a project.');
     if (this.data.allowReplies === false) return this.send('Answering from Telegram is turned off in iAgentHub → Settings → Telegram.');
+    if (await this.chatsAndProjects(m, text)) return;
     let target: string | undefined;
     let body = text;
     // "/send 2 text", or shorter "/2 text".
@@ -766,6 +1039,88 @@ export class TelegramManager extends EventEmitter {
     void token;
   }
 
+  /** New chat, move a chat into a project, and the list of projects. True when the message was one of them. */
+  private async chatsAndProjects(m: TgMessage, text: string): Promise<boolean> {
+    if (!this.h.projects || !this.h.startChat || !this.h.moveChat || !this.h.movePreview) return false;
+    if (/^(projects|projekti|projekte|\/projects)$/.test(plain(text)) || /^\/projects\b/i.test(text)) {
+      const list = await this.h.projects().catch(() => []);
+      await this.send(
+        list.length
+          ? `Projects in your projects folder, newest first:\n${list.slice(0, 40).map((p) => `- ${p.name}`).join('\n')}${list.length > 40 ? `\n… and ${list.length - 40} more` : ''}\n\nStart a chat in one: "new chat, Codex, project <name>: your text".`
+          : 'Your projects folder has no projects yet. "new chat, new project <name>: your text" makes one.',
+      );
+      return true;
+    }
+    const looksNew = /^\s*(?:\/new\b|(?:new|novi|nov|nova|novu|neuer|neues|neu)\s+(?:chat|chatu|cet|cat|chet|chatt|4|instance|instanca|instancu)\b)/i.test(text.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+    const looksMove = /^\s*(?:\/move\b|prebaci|premesti|pomeri|move|verschieb)/i.test(text);
+    if (!looksNew && !looksMove) return false;
+    const projects = await this.h.projects().catch(() => []);
+    if (looksNew) {
+      const ask = parseNewChat(text, this.h.ownLlms?.() ?? [], projects);
+      if (!ask) return false;
+      if ('error' in ask) {
+        await this.send(ask.error);
+        return true;
+      }
+      try {
+        const r = await this.h.startChat(ask);
+        if (!this.listed.length) this.listed = this.h.list().filter((x) => x.managed && x.alive && x.id !== r.id).map((x) => x.id);
+        if (!this.listed.includes(r.id)) this.listed.push(r.id);
+        this.data.lastTarget = r.id;
+        this.save();
+        if (ask.task) this.awaiting.set(r.id, { messageId: m.message_id, at: Date.now() });
+        await this.send(
+          `Started ${r.label} in ${r.folder} as chat ${this.listed.indexOf(r.id) + 1}.` +
+            (ask.task ? ' The answer comes here.' : ' Your next messages go there.') +
+            (r.asks ? ' It asks before every change; answer here with 1 or y.' : ''),
+        );
+      } catch (e) {
+        await this.send(`The chat was not started: ${(e as Error).message}`);
+      }
+      return true;
+    }
+    const mv = parseMove(text, projects);
+    if (!mv) return false;
+    if ('error' in mv) {
+      await this.send(mv.error);
+      return true;
+    }
+    const ids = this.listed.length ? this.listed : this.h.list().filter((x) => x.managed && x.alive).map((x) => x.id);
+    const id = ids[mv.n - 1];
+    if (!id) {
+      await this.send('No chat with that number. Send "list" to see them.');
+      return true;
+    }
+    const to = mv.newProject !== undefined ? { newProject: mv.newProject } : { project: mv.project };
+    let p: MovePreview;
+    try {
+      p = await this.h.movePreview(id, to);
+    } catch (e) {
+      await this.send(`It can not be moved: ${(e as Error).message}`);
+      return true;
+    }
+    const files = p.files.length
+      ? `It copies ${p.files.length === 1 ? '1 file' : `${p.files.length} files`} there: ${p.files.slice(0, 15).join(', ')}${p.files.length > 15 ? ' …' : ''}.${p.more ? ' More were left out: too many or too large.' : ''}`
+      : 'It made no files there to copy.';
+    const body = `Move ${p.chat} into ${p.creates ? `a new project "${p.folder}" (the folder is made in your projects folder)` : `the project ${p.folder}`}?\n\n${files} The originals stay in No project. A new chat goes on there with what was said, and this one is closed.`;
+    for (const [k, o] of this.moves) if (Date.now() - o.at > HEARD_TTL) this.moves.delete(k);
+    const key = randomBytes(6).toString('hex');
+    const entry: { id: string; to: { project?: string; newProject?: string }; at: number; messageId?: number; text: string } = { id, to, at: Date.now(), text: body };
+    this.moves.set(key, entry);
+    try {
+      const r = (await this.call(this.token()!, 'sendMessage', {
+        chat_id: this.data.chatId,
+        text: body.slice(0, 4000),
+        reply_markup: { inline_keyboard: [[{ text: 'Move', callback_data: `mv:${key}:move` }, { text: 'Cancel', callback_data: `mv:${key}:cancel` }]] },
+      })) as { message_id?: number };
+      entry.messageId = r.message_id;
+    } catch (e) {
+      this.moves.delete(key);
+      this.lastError = (e as Error).message;
+    }
+    return true;
+  }
+
   /** A voice message from Telegram as text. */
   private async hear(token: string, f: TgFile): Promise<{ text: string; via: 'server' | 'openai'; fellBack?: string }> {
     if ((f.file_size ?? 0) > 20 * 1024 * 1024) throw new Error('it is too long.');
@@ -786,6 +1141,6 @@ export class TelegramManager extends EventEmitter {
     await this.send(alive.map((s, i) => {
       const on = this.h.where?.(s);
       return `${i + 1}. ${this.h.name(s)} (${AGENT_LABEL[asAgent(s.agent)]}) · ${statusWord(s)}${on ? ` · on ${on}` : ''}`;
-    }).join('\n') + '\n\n"chat 2 your text" (or "chat <its name> your text", also spoken) types into one of them; "chat 2" alone sends your next messages there. A plain message goes to the one you last wrote to.');
+    }).join('\n') + '\n\n"chat 2 your text" (or "/2 your text", "chat <its name> your text"; spoken also just "Two, your text") types into one of them; "chat 2" alone sends your next messages there. A plain message goes to the one you last wrote to.');
   }
 }

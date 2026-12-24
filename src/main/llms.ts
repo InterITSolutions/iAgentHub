@@ -193,6 +193,26 @@ export class LlmStore {
    * Checks a server before it is used: that it answers, which models it has, that it speaks Anthropic's Messages
    * API, and that the model calls a tool when asked (agents work only through tools).
    */
+  /** Whether the saved LLM's server answers at all (any HTTP answer counts), within a few seconds. */
+  async reachable(id: string, ms = 6000): Promise<boolean> {
+    const l = this.list.find((x) => x.id === id);
+    if (!l) return false;
+    let base: string;
+    try {
+      base = cleanBaseUrl(l.baseUrl);
+    } catch {
+      return false;
+    }
+    const key = this.key(l.id);
+    const headers: Record<string, string> = key ? { authorization: `Bearer ${key}`, 'x-api-key': key } : {};
+    try {
+      await fetch(base + '/v1/models', { method: 'GET', headers, signal: AbortSignal.timeout(ms), redirect: 'error' });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async test(input: { id?: string; baseUrl: string; model?: string; key?: string }): Promise<OwnLlmTest> {
     let base: string;
     try {

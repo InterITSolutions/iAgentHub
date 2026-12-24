@@ -139,6 +139,13 @@ export class UndoStore {
     this.save(id);
   }
 
+  /** Every file the chat edited, in any step that was not taken back. */
+  files(id: string): string[] {
+    const out = new Set<string>();
+    for (const st of this.load(id)) if (!st.undone && !st.undo) for (const f of st.files) out.add(f.path);
+    return [...out];
+  }
+
   /** Steps with real changes, newest first. */
   list(id: string): UndoStep[] {
     return this.load(id)

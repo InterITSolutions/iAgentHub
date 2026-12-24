@@ -20,6 +20,7 @@ import { MediaPane, mediaKind } from './Media';
 import { SetupModal } from './Setup';
 import { DeleteConversationModal, HistoryModal, NewSessionModal, type DeleteTarget } from './Modals';
 import { NewFromModal } from './NewFrom';
+import { MoveProjectModal } from './MoveProject';
 import { SECTIONS, SettingsModal } from './Settings';
 import { BoardModal } from './Board';
 import { OverviewModal } from './Overview';
@@ -117,7 +118,7 @@ function SessionRow({
   const row = (
     <button
       title={s.openedBy ? (s.openedBy.byUser ? `Opened by you from "${s.openedBy.name}"` : `Opened by another chat as "${s.openedBy.name}"`) : undefined}
-      className={`row s-${s.status} ${selected ? 'selected' : ''} ${s.unread && !selected ? 'unread' : ''} ${side ? 'side' : ''} ${s.managed && s.alive && s.status === 'ended' ? 'shell-only' : ''}`}
+      className={`row s-${s.status} ${selected ? 'selected' : ''} ${(s.unread && !selected) || s.markedUnread ? 'unread' : ''} ${s.todo ? 'todo' : ''} ${side ? 'side' : ''} ${s.managed && s.alive && s.status === 'ended' ? 'shell-only' : ''}`}
       onClick={onClick}
       onContextMenu={
         onMenu && s.managed
@@ -133,7 +134,8 @@ function SessionRow({
         <span className="row-top">
           <AgentBadge agent={s.agent} compact />
           <span className="row-title">{displayName(s)}</span>
-          {s.unread && !selected && <span className="unread-dot" title="New: it answered while you were in another chat" aria-label="New answer" />}
+          {s.todo && <span className="todo-mark" title="To do: you marked that something is still to be done here. Right-click to take the mark off.">To do</span>}
+          {((s.unread && !selected) || s.markedUnread) && <span className="unread-dot" title={s.markedUnread ? 'Marked as unread by you' : 'New: it answered while you were in another chat'} aria-label="New answer" />}
           <span className="row-time">{timeAgo(s.statusSince)}</span>
         </span>
         <span className="row-folder">
@@ -291,12 +293,17 @@ function GroupMenu({
   onRemove,
   onDelete,
   onNewFrom,
+  onMove,
+  onMark,
 }: {
   s: HubSession;
   x: number;
   y: number;
   groups: string[];
   onNewFrom?: () => void;
+  /** Move to a project: only for a chat in No project. */
+  onMove?: () => void;
+  onMark: (mark: { unread?: boolean; todo?: boolean }) => void;
   onPick: (group: string) => void;
   onClose: () => void;
   onStop: () => void;
@@ -330,11 +337,22 @@ function GroupMenu({
     if (v) onPick(v);
   };
   return (
-    <div ref={ref} className="group-menu" style={{ left: Math.min(x, window.innerWidth - 250), top: Math.max(8, Math.min(y, window.innerHeight - 90 - (others.length + 6) * 32)) }} role="menu">
+    <div ref={ref} className="group-menu" style={{ left: Math.min(x, window.innerWidth - 250), top: Math.max(8, Math.min(y, window.innerHeight - 90 - (others.length + 9) * 32)) }} role="menu">
       <div className="group-menu-title truncate">{displayName(s)}</div>
       {onNewFrom && (
         <button className="group-menu-item" role="menuitem" onClick={onNewFrom} title="A new chat in the same folder, shown under this one, that knows what was said here">
           New chat from here…
+        </button>
+      )}
+      <button className="group-menu-item" role="menuitem" onClick={() => onMark({ unread: !(s.unread || s.markedUnread) })} title="Like an email: it shows as new in the list until you open it again">
+        {s.unread || s.markedUnread ? 'Mark as read' : 'Mark as unread'}
+      </button>
+      <button className="group-menu-item" role="menuitem" onClick={() => onMark({ todo: !s.todo })} title="A mark that something is still to be done here. It stays until you take it off.">
+        {s.todo ? 'Done: take the To do mark off' : 'Mark To do'}
+      </button>
+      {onMove && (
+        <button className="group-menu-item" role="menuitem" onClick={onMove} disabled={working} title={working ? 'Wait until it is done' : 'Copies its files into a project; a new chat goes on there with what was said'}>
+          Move to a project…
         </button>
       )}
       {s.alive && (
@@ -1128,6 +1146,25 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   };
   const [groupMenu, setGroupMenu] = useState<{ s: HubSession; x: number; y: number } | null>(null);
   const [newFrom, setNewFrom] = useState<HubSession | null>(null);
+  const [moveChat, setMoveChat] = useState<HubSession | null>(null);
+  const [moveTo, setMoveTo] = useState<{ project?: string; newProject?: string } | undefined>(undefined);
+  // A chat's agent asked to move it (the user told it to): Move to a project opens with that project chosen.
+  const [moveAsk, setMoveAsk] = useState<{ id: string; to: { project?: string; newProject?: string } } | null>(null);
+  useEffect(() => hub.onAskMove(setMoveAsk), []);
+  useEffect(() => {
+    if (!moveAsk) return;
+    const s = sessions.find((x) => x.id === moveAsk.id);
+    setMoveAsk(null);
+    if (!s) return;
+    setMoveTo(moveAsk.to);
+    setMoveChat(s);
+  }, [moveAsk, sessions]);
+  // The No project folder, so Move to a project shows only for chats there.
+  const [scratch, setScratch] = useState('');
+  useEffect(() => {
+    void hub.chatFolder().then(setScratch).catch(() => {});
+  }, []);
+  const inScratch = (s: HubSession) => !!scratch && s.cwd.replace(/[\\/]+$/, '').toLowerCase() === scratch.replace(/[\\/]+$/, '').toLowerCase();
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
   const selected = sessions.find((s) => s.id === selectedId) ?? null;
   const attention = [...active, ...external, ...closed].filter((s) => s.status === 'waiting' || s.status === 'error');
@@ -1751,6 +1788,19 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                     }
                   : undefined
               }
+              onMark={(mark) => {
+                void hub.markChat(groupMenu.s.id, mark).catch(() => {});
+                setGroupMenu(null);
+              }}
+              onMove={
+                groupMenu.s.managed && inScratch(groupMenu.s)
+                  ? () => {
+                      setMoveTo(undefined);
+                      setMoveChat(groupMenu.s);
+                      setGroupMenu(null);
+                    }
+                  : undefined
+              }
               onPick={(g) => {
                 void hub.setGroup([groupMenu.s.id], g);
                 if (g && collapsedSaved.has(g)) updatePrefs({ collapsedGroups: [...collapsedSaved].filter((n) => n !== g) });
@@ -1777,6 +1827,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
           )}
           {deleting && <DeleteConversationModal target={deleting} onClose={() => setDeleting(null)} />}
           {newFrom && <NewFromModal from={newFrom} onClose={() => setNewFrom(null)} onOpened={(id) => select(id)} />}
+          {moveChat && <MoveProjectModal key={moveChat.id + JSON.stringify(moveTo ?? {})} chat={moveChat} initial={moveTo} onClose={() => setMoveChat(null)} onMoved={(id) => select(id)} />}
           <StatusFooter hooks={hooks} onSettings={() => setModal('settings')} />
         </aside>
         <SideResizer />

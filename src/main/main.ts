@@ -46,11 +46,11 @@ import { browserState, installChrome, installNode, openExtensionPage, playwright
 import { buildDaily, dailyText } from './daily';
 import { GroupStore } from './groups';
 import { LlmStore } from './llms';
-import { llmIdOf } from '../shared/llm';
+import { llmIdOf, LLM_PREFIX } from '../shared/llm';
 import { registerStats } from './stats';
 import { PromptStore } from './prompts';
 import { RoleStore, cleanRole } from './roles';
-import { TelegramManager } from './telegram';
+import { TelegramManager, type NewChatAsk } from './telegram';
 import { Dictation } from './dictation';
 import { SPEECH_SERVICE_EMAIL } from '../shared/speechService';
 import { asPaste } from '../shared/paste';
@@ -64,11 +64,12 @@ import { managerPrompt, TeamManager } from './teams';
 import { OpenChats, fromChatPrompt, openChatsPrompt, type Ask } from './openchats';
 import { ChatManager, conversationFile, recentTurns, turnsText } from './chats';
 import { agentChoiceLabel, AGENT_KINDS, AGENT_LABEL, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
-import type { AccessMaintSnapshot, AgentKind, AgentRole, IMonitoringWatch, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
+import type { AccessMaintSnapshot, AgentKind, AgentRole, IMonitoringWatch, MovePreview, MoveResult, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
 import { defaultDataDir, defaultProjectsRoot } from './paths';
 import { PrefsStore } from './prefs';
 import { listProjects } from './projects';
+import { chatFiles, copyFiles, folderNameProblem, inFolder, movedPrompt, moveChatPrompt } from './moveChat';
 import { SessionManager } from './sessions';
 import { onHostGone, recentOutput } from './ptyclient';
 import { gpuHardware, logDir, startLog, watchWindow, windowReport, windowStack } from './applog';
@@ -320,6 +321,17 @@ function allWindows(): BrowserWindow[] {
 }
 
 /** One of iAgentHub's windows is the one in front. */
+/**
+ * Whether a system notification of this kind is shown now (Settings → Notifications): the main switch, the kind's own
+ * switch, and "only while iAgentHub is in the back". Other kinds (updates, usage limits) follow the main switch only.
+ */
+function wantsNotice(kind: 'waiting' | 'done' | 'error' | 'scheduled' | 'other'): boolean {
+  if (prefs.data.notifications === false) return false;
+  if (kind !== 'other' && prefs.data.notifyEvents?.[kind] === false) return false;
+  if (prefs.data.notifyWhen === 'away' && anyFocused()) return false;
+  return true;
+}
+
 function anyFocused() {
   if (worker) return runtime.focused;
   return allWindows().some((w) => w.isFocused());
@@ -662,6 +674,16 @@ function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Pr
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
   if ('geminiApprovals' in c && !['ask', 'read', 'all'].includes(String(c.geminiApprovals))) delete c.geminiApprovals;
   if ('limitHandover' in c && !['off', 'auto', 'claude', 'codex', 'gemini'].includes(String(c.limitHandover)) && !llmIdOf(String(c.limitHandover))) delete c.limitHandover;
+  if ('notifyWhen' in c && !['chat', 'away'].includes(String(c.notifyWhen))) delete c.notifyWhen;
+  if ('notifyEvents' in c) {
+    const s = c.notifyEvents as Record<string, unknown> | undefined;
+    if (!s || typeof s !== 'object') delete c.notifyEvents;
+    else {
+      const out: Record<string, boolean> = {};
+      for (const k of ['waiting', 'done', 'error', 'scheduled']) if (typeof s[k] === 'boolean') out[k] = s[k] as boolean;
+      c.notifyEvents = out;
+    }
+  }
   if ('sounds' in c) {
     const s = c.sounds as Record<string, unknown> | undefined;
     if (!s || typeof s !== 'object') delete c.sounds;
@@ -1091,6 +1113,8 @@ async function init() {
   manager.codexMail = () => (google ? codexMailPrompt(google.signature()) : '');
   manager.managerPrompt = managerPrompt;
   manager.openChatsPrompt = openChatsPrompt;
+  // A chat in No project is told it can be moved into a project when the user asks.
+  manager.noProjectPrompt = (cwd) => (inFolder(cwd, path.join(storage.dataDir, 'No project')) ? moveChatPrompt(process.platform === 'win32') : '');
   manager.crossCheckPrompt = (agent) => crossChecks?.prompt(agent) ?? '';
   manager.schedulesPrompt = schedulesPrompt;
   manager.lineUp = (id, text, from) => {
@@ -1122,7 +1146,7 @@ async function init() {
   telegram = new TelegramManager(path.join(hubDir, 'telegram.json'), {
     dictationReady: () => dictation.ready(),
     dictationMode: () => dictation.mode(),
-    transcribe: (audio, mime, name, seconds) => dictation.transcribe(audio, mime, name, { seconds, from: 'telegram' }),
+    transcribe: (audio, mime, name, seconds) => dictation.transcribe(audio, mime, name, { seconds, from: 'telegram', context: 'Chat 1, Chat 2, Chat 3.' }),
     // Chats of other computers that let this computer's Telegram see them come after the ones here.
     list: () => [...manager.list(), ...(devices?.controlledChats() ?? []).map((x) => controlSession(x.peerId, x.peerName, x.chat))],
     write: (id, data) => {
@@ -1157,6 +1181,11 @@ async function init() {
     },
     atShell: (id) => (controlId(id) ? !!devices.controlledChats().find((x) => `rc:${x.peerId}:${x.chat.id}` === id)?.chat.atShell : manager.atShell(id)),
     today: async () => dailyText(await dailyOf(localDay(new Date()))),
+    projects: async () => (await listProjects(fullPrefs().projectsRoot!)).sort((a, b) => b.mtime - a.mtime).map((p) => ({ name: p.name, path: p.path })),
+    ownLlms: () => llms.all().map((l) => ({ id: l.id, name: l.name })),
+    startChat: (o) => telegramStart(o),
+    movePreview: (id, to) => movePreview(id, to),
+    moveChat: (id, to) => moveChat(id, to),
   });
   telegram.on('changed', (t: TelegramState) => send('hub:telegram', t));
   // Linking lets that chat type into the terminals, so say so where the user sees it.
@@ -1292,7 +1321,7 @@ async function init() {
     scheduleRuns.set(id, { id: s.id, name: s.name });
     const inst = manager.list().find((x) => x.id === id);
     if (inst) telegram.notify(inst, 'scheduled', `Scheduled task started: ${s.name}`, s.task, anyFocused());
-    if (worker || prefs.data.notifications === false || !Notification.isSupported()) return;
+    if (worker || !wantsNotice('scheduled') || !Notification.isSupported()) return;
     const n = new Notification({ title: 'Scheduled task started', body: s.name });
     liveNotifications.add(n);
     n.on('click', () => {
@@ -1347,7 +1376,7 @@ async function init() {
     send('hub:remoteChats', devices.remoteChats());
   });
   devices.on('remote-waiting', (device: string, reason: string) => {
-    if (prefs.data.notifications !== false) showNotice(`A chat on ${device} needs you`, reason);
+    if (wantsNotice('waiting')) showNotice(`A chat on ${device} needs you`, reason);
   });
   devices.on('presence', () => send('hub:sessions', sessionsForWindow()));
   devices.on('notice', (text: string) => {
@@ -1601,6 +1630,7 @@ async function init() {
     onChats: (c) => {
       if (!openChats) return Promise.resolve({ status: 503, text: 'iAgentHub is still starting.' });
       const v = c.headers['x-iagenthub-chats'];
+      if (c.route === '/chats/move') return moveAsked(c.hubId, String((Array.isArray(v) ? v[0] : v) ?? '').trim(), c.method, c.body);
       const to = c.headers['x-to'];
       return openChats.handle({
         route: c.route,
@@ -2645,18 +2675,166 @@ function askOpenChat(a: Ask, openerId: string): Promise<'yes' | 'always' | 'no'>
   return p;
 }
 
-/** The chat is open in front of you: what it answered is seen. */
-function markRead(id: string | null | undefined) {
-  if (client) return client.event('desktop:read', id);
+/**
+ * The chat is open in front of you: what it answered is seen. One you marked as unread yourself stays so until you
+ * open it again (opened), not when the window only comes to the front.
+ */
+function markRead(id: string | null | undefined, opened = false) {
+  if (client) return client.event('desktop:read', id, opened);
   if (!id) return;
   const s = manager.list().find((x) => x.id === id);
-  if (s?.unread) manager.patch(id, { unread: undefined });
+  if (s?.markedUnread && !opened) return;
+  if (s?.unread || s?.markedUnread) manager.patch(id, { unread: undefined, markedUnread: undefined });
 }
 
 function workflowNotice(title: string, body: string, phone: boolean) {
   send('hub:workflowNotice', `${title} · ${body.slice(0, 240)}`);
-  if (prefs.data.notifications !== false) showNotice(title, body.slice(0, 240));
+  if (wantsNotice('scheduled')) showNotice(title, body.slice(0, 240));
   if (phone) void telegram.workflowMessage(`${title}\n${body}`);
+}
+
+/** Where a chat is moved, as the window or Telegram sent it. */
+const cleanTo = (to: unknown): { project?: string; newProject?: string } => {
+  const t = (to ?? {}) as Record<string, unknown>;
+  return typeof t.newProject === 'string' ? { newProject: t.newProject.slice(0, 120) } : { project: typeof t.project === 'string' ? t.project : '' };
+};
+
+/** The one folder for chats without a project. */
+function noProjectDir(): string {
+  const dir = path.join(storage.dataDir, 'No project');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** A project for a new or moved chat: one in the projects folder, or a new folder there (made only when create). */
+async function projectTarget(to: { project?: string; newProject?: string }, create: boolean): Promise<{ dir: string; creates: boolean }> {
+  const root = fullPrefs().projectsRoot!;
+  if (to.newProject !== undefined) {
+    const name = String(to.newProject).trim();
+    const why = folderNameProblem(name);
+    if (why) throw new Error(why);
+    const dir = path.join(root, name);
+    const st = fs.statSync(dir, { throwIfNoEntry: false });
+    if (st && !st.isDirectory()) throw new Error(`"${name}" is a file in the projects folder, not a folder.`);
+    if (!st && create) fs.mkdirSync(dir, { recursive: true });
+    return { dir, creates: !st };
+  }
+  const want = String(to.project ?? '');
+  const hit = want && (await listProjects(root)).find((p) => inFolder(p.path, want) && inFolder(want, p.path));
+  if (!hit) throw new Error('That project is not in your projects folder.');
+  return { dir: hit.path, creates: false };
+}
+
+/** A chat of this computer in No project that may be moved now. */
+function movable(id: string): HubSession {
+  const s = manager.list().find((x) => x.id === id);
+  if (!s || controlId(id) || !s.managed) throw new Error('That chat is not on this computer’s list.');
+  if (!inFolder(s.cwd, noProjectDir())) throw new Error('Only a chat in No project can be moved into a project.');
+  if (s.alive && s.status === 'working') throw new Error('It is working. Wait until it is done, then move it.');
+  return s;
+}
+
+/** The files a No project chat made, leaving out the ones other chats there edited. */
+function movableFiles(s: HubSession) {
+  const scratch = noProjectDir();
+  const others = manager.list().filter((x) => x.id !== s.id && inFolder(x.cwd, scratch)).flatMap((x) => undo.files(x.id));
+  return chatFiles(scratch, s.createdAt, undo.files(s.id), others);
+}
+
+async function movePreview(id: string, to: { project?: string; newProject?: string }): Promise<MovePreview> {
+  const s = movable(id);
+  const { dir, creates } = await projectTarget(to, false);
+  const f = movableFiles(s);
+  return { chat: displayName(s), folder: path.basename(dir), path: dir, creates, files: f.files, more: f.more, bytes: f.bytes };
+}
+
+/**
+ * Moves a No project chat into a project: its files are copied there (never over a file that is there), a chat with
+ * the same agent and model goes on there with what was said, and this one is closed. only: the files to take, from
+ * the preview's list; all of them when left out.
+ */
+async function moveChat(id: string, to: { project?: string; newProject?: string }, only?: string[]): Promise<MoveResult> {
+  const s = movable(id);
+  const { dir } = await projectTarget(to, true);
+  const scratch = noProjectDir();
+  const found = movableFiles(s).files;
+  const pick = Array.isArray(only) ? found.filter((f) => only.includes(f)) : found;
+  const { copied, skipped } = copyFiles(scratch, dir, pick);
+  let said = '';
+  let file: string | undefined;
+  if (s.claudeSessionId) {
+    file = conversationFile(s);
+    if (file) said = turnsText(recentTurns(file, s.agent ?? 'claude'), 12_000);
+  }
+  const label = displayName(s);
+  const nid = manager.create({
+    agent: asAgent(s.agent),
+    cwd: dir,
+    name: label.slice(0, 80),
+    model: s.model || undefined,
+    prompt: movedPrompt({ from: label, folder: dir, oldFolder: scratch, copied, skipped, said, file }),
+    cols: 140,
+    rows: 38,
+  });
+  if (s.group) manager.setGroup([nid], s.group);
+  if (s.alive) manager.kill(s.id);
+  return { id: nid, chat: label, folder: path.basename(dir), copied: copied.length, skipped: skipped.length };
+}
+
+/**
+ * The agent of a No project chat asks to move it into a project, because the user told it to: Move to a project opens
+ * in the window with that project chosen, and the user confirms there.
+ */
+async function moveAsked(hubId: string, token: string, method: string, body: string): Promise<{ status: number; text: string }> {
+  if (method !== 'POST') return { status: 405, text: 'Use POST.' };
+  if (!manager.chatsTokenMatches(hubId, token)) return { status: 403, text: 'Only a chat started in iAgentHub can ask this. Send the headers X-iAgentHub-Id and X-iAgentHub-Chats.' };
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(body || '{}') as Record<string, unknown>;
+  } catch {
+    return { status: 400, text: 'Send JSON: {"project":"<name>"} or {"newProject":"<name>"}.' };
+  }
+  try {
+    movable(hubId);
+  } catch (e) {
+    return { status: 409, text: (e as Error).message };
+  }
+  let to: { project?: string; newProject?: string };
+  if (typeof raw.newProject === 'string' && raw.newProject.trim()) {
+    const why = folderNameProblem(raw.newProject);
+    if (why) return { status: 400, text: why };
+    to = { newProject: raw.newProject.trim() };
+  } else if (typeof raw.project === 'string' && raw.project.trim()) {
+    const want = raw.project.trim().toLowerCase();
+    const list = await listProjects(fullPrefs().projectsRoot!);
+    const hit = list.find((p) => p.name.toLowerCase() === want);
+    if (!hit) {
+      const near = list.filter((p) => p.name.toLowerCase().includes(want.slice(0, 4))).slice(0, 8).map((p) => p.name);
+      return { status: 404, text: `There is no project "${raw.project.trim()}" in the projects folder.${near.length ? ` Close ones: ${near.join(', ')}.` : ''} Ask the user which one, or send {"newProject":"<name>"} to make a new one.` };
+    }
+    to = { project: hit.path };
+  } else return { status: 400, text: 'Send {"project":"<name>"} for a project in the projects folder, or {"newProject":"<name>"} for a new one.' };
+  focusWindow();
+  send('hub:askMove', { id: hubId, to });
+  return { status: 200, text: 'Move to a project is open in iAgentHub with that project chosen and the files to copy. The user confirms it there; then a new chat goes on in the project with this conversation, and this chat is closed. Tell the user to confirm it in the window, and do not change files meanwhile.' };
+}
+
+/** A chat started from Telegram: in a project of the projects folder, a new one there, or No project. */
+async function telegramStart(o: NewChatAsk): Promise<{ id: string; label: string; folder: string; asks: boolean }> {
+  const cwd = o.project || o.newProject !== undefined ? (await projectTarget(o, true)).dir : noProjectDir();
+  let agent: AgentKind = o.agent ?? asAgent(fullPrefs().defaultAgent);
+  let model: string | undefined;
+  let label = AGENT_LABEL[agent];
+  if (o.llm) {
+    const l = llms.get(o.llm);
+    if (!l) throw new Error('That own LLM is not saved any more.');
+    if (!(await llms.reachable(l.id))) throw new Error(`${l.name} does not answer. Start its server (for example Ollama), then try again.`);
+    agent = 'claude';
+    model = `${LLM_PREFIX}${l.id}`;
+    label = l.name;
+  }
+  const id = manager.create({ cwd, agent, model, prompt: o.task.trim() || undefined, cols: 140, rows: 38 });
+  return { id, label, folder: inFolder(cwd, noProjectDir()) ? 'No project' : path.basename(cwd), asks: !!o.llm };
 }
 
 function routerProject(cwd?: string): string | undefined {
@@ -2713,8 +2891,8 @@ function onStatus(s: HubSession, prev: string) {
 
   if (!win?.isFocused()) win?.flashFrame(true);
   playAlert(kind);
-  if (worker && prefs.data.notifications !== false) showNotice(title, body.slice(0, 180));
-  if (worker || prefs.data.notifications === false || !Notification.isSupported()) return;
+  if (worker && wantsNotice(kind)) showNotice(title, body.slice(0, 180));
+  if (worker || !wantsNotice(kind) || !Notification.isSupported()) return;
   const n = new Notification({ title, body: body.length > 180 ? body.slice(0, 179) + '…' : body });
   liveNotifications.add(n);
   n.on('click', () => {
@@ -2783,7 +2961,7 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'sounds', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'limitHandover', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background', 'autoStart', 'routerPreferences'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'notifyEvents', 'notifyWhen', 'sounds', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'limitHandover', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background', 'autoStart', 'routerPreferences'];
     const clean = cleanPrefs(patch ?? {}, allowed);
     if (worker) delete clean.openAtLogin;
     prefs.set(clean);
@@ -3335,6 +3513,10 @@ function registerIpc() {
     if (from.group) manager.setGroup([id], from.group);
     return id;
   });
+  ipcMain.handle('hub:movePreview', (_e, id: string, to: { project?: string; newProject?: string }) => movePreview(String(id), cleanTo(to)));
+  ipcMain.handle('hub:moveChat', (_e, id: string, to: { project?: string; newProject?: string }, only?: string[]) =>
+    moveChat(String(id), cleanTo(to), Array.isArray(only) ? only.map(String) : undefined),
+  );
   ipcMain.handle('hub:resume', (_e, o: ResumeOptions) => manager.resume(o));
   ipcMain.handle('hub:restart', (_e, id: string, cols: number, rows: number) => manager.restart(id, cols, rows));
   ipcMain.handle('hub:takeOverAll', (_e, where: string) => takeOverAll(String(where ?? '')));
@@ -3345,6 +3527,12 @@ function registerIpc() {
     return r;
   });
   ipcMain.handle('hub:rename', (_e, id: string, name: string) => manager.rename(id, String(name ?? '')));
+  ipcMain.handle('hub:markChat', (_e, id: string, mark: { unread?: unknown; todo?: unknown }) => {
+    const s = manager.list().find((x) => x.id === String(id));
+    if (!s) return;
+    if (typeof mark?.unread === 'boolean') manager.patch(s.id, mark.unread ? { unread: true, markedUnread: true } : { unread: undefined, markedUnread: undefined });
+    if (typeof mark?.todo === 'boolean') manager.patch(s.id, { todo: mark.todo || undefined });
+  });
   ipcMain.handle('hub:setGroup', (_e, ids: string[], group: string) => manager.setGroup(Array.isArray(ids) ? ids.map(String) : [], String(group ?? '')));
   registerStats((channel, handler) => ipcMain.handle(channel, handler), () => ({
     // Can be made again at any time, so it is not in the data folder that is backed up.
@@ -3375,6 +3563,12 @@ function registerIpc() {
     autopilot.limitHandover(String(id), agent ? asAgent(agent) : undefined, llmIdOf(model) ? String(model) : undefined),
   );
   ipcMain.handle('hub:handover', (_e, id: string) => autopilot.handover(String(id)));
+  // A test notification, so the user sees whether the system shows them.
+  ipcMain.handle('hub:testNotice', () => {
+    if (!worker && !Notification.isSupported()) return false;
+    showNotice('iAgentHub', 'Notifications work. You get one like this when a chat needs you, finishes or stops.');
+    return true;
+  });
   ipcMain.handle('hub:undoSteps', (_e, id: string) => undo.list(String(id)));
   ipcMain.handle('hub:undoStep', (_e, id: string, step: string) => {
     if (manager.list().find((s) => s.id === id)?.status === 'working') throw new Error('Wait until it is done, so it does not change the same files now.');
@@ -3436,7 +3630,7 @@ function registerIpc() {
 
   ipcMain.on('hub:selected', (e, id: string | null) => {
     selectedId = id;
-    if (!client) markRead(id);
+    if (!client) markRead(id, true);
     if (worker) {
       if (id) chats?.catchUp(String(id));
       return;

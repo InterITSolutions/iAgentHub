@@ -722,6 +722,8 @@ export class SessionManager extends EventEmitter {
   managerPrompt: () => string = () => '';
   /** How to open another chat with a task; set by the app. */
   openChatsPrompt: () => string = () => '';
+  /** For a chat in No project: how its agent asks to move it into a project. */
+  noProjectPrompt: (cwd: string) => string = () => '';
   /** Whether agents share project notes (Settings → Project notes); set by the app. */
   projectNotes: () => boolean = () => true;
   /** How to plan a task at a set time; set by the app. */
@@ -1061,7 +1063,7 @@ export class SessionManager extends EventEmitter {
     // A Cross-check and a role that only reads may not start other chats or tasks, which would not be held to reading.
     const readOnly = !!e.meta.reviewerOf || !!e.meta.role?.readOnly;
     const opener = (!e.meta.openedBy || !!e.meta.openedBy.byUser) && !e.meta.team && !readOnly;
-    const opens = (opener ? this.openChatsPrompt() : '') + (readOnly ? '' : this.crossCheckPrompt(agent) + this.schedulesPrompt()) + (this.projectNotes() ? notesPrompt(process.platform === 'win32') : '') + rolePrompt(e.meta.role);
+    const opens = (opener ? this.openChatsPrompt() + this.noProjectPrompt(e.meta.cwd) : '') + (readOnly ? '' : this.crossCheckPrompt(agent) + this.schedulesPrompt()) + (this.projectNotes() ? notesPrompt(process.platform === 'win32') : '') + rolePrompt(e.meta.role);
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
     const trustDirs = codex && this.claudeTrust() ? [...new Set([this.runDir(e.meta), path.resolve(e.meta.cwd)])] : [];
     // Gemini: iAgentHub's instructions are in a folder of the chat's own that agy reads at every start, also when a
@@ -1605,7 +1607,7 @@ export class SessionManager extends EventEmitter {
   }
 
   /** Changes fields the app keeps for an instance. */
-  patch(id: string, p: Partial<Pick<HubSession, 'queue' | 'queuePaused' | 'queueNote' | 'autoContinue' | 'limit' | 'handedTo' | 'unread'>>) {
+  patch(id: string, p: Partial<Pick<HubSession, 'queue' | 'queuePaused' | 'queueNote' | 'autoContinue' | 'limit' | 'handedTo' | 'unread' | 'markedUnread' | 'todo'>>) {
     const e = this.entries.get(id);
     if (!e) return;
     Object.assign(e.meta, p);
