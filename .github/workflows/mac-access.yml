@@ -1,0 +1,27 @@
+name: Server access on a Mac
+
+# Installs PowerShell and the modules the way the app does, on real Macs, and uses them.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['mac-access']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node scripts/mac-access-check.mjs

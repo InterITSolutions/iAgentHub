@@ -1,6 +1,15 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.113',
+    date: '24 Dec 2026',
+    items: [
+      "Server access installs what this computer needs: Install all brings every missing part, each in the version for Windows or for a Mac with Apple silicon or Intel",
+      "Server access works on a Mac without a Windows computer: iAgentHub reads the servers of Remote Desktop Manager on that Mac and brings its own PowerShell, without Homebrew or an administrator password (Install failed before, because the Homebrew package it asked for no longer exists)",
+      "Commands on Windows servers (WinRM) also run from a Mac, with the PSWSMan module",
+    ],
+  },
+  {
     version: '1.6.112',
     date: '24 Dec 2026',
     items: [

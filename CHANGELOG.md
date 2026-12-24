@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.113 (24 Dec 2026)
+
+- Server access installs what this computer needs: Install all brings every missing part, each in the version for Windows or for a Mac with Apple silicon or Intel
+- Server access works on a Mac without a Windows computer: iAgentHub reads the servers of Remote Desktop Manager on that Mac and brings its own PowerShell, without Homebrew or an administrator password (Install failed before, because the Homebrew package it asked for no longer exists)
+- Commands on Windows servers (WinRM) also run from a Mac, with the PSWSMan module
+
 ## 1.6.112 (24 Dec 2026)
 
 - Cross-check no longer stops messages to team workers and other chats, or ordinary commands with variables in them (such as sed, grep or cp): it took them for a hidden git push. Pushes, releases and deploys wait for the check as before, also when they are hidden

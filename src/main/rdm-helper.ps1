@@ -267,8 +267,11 @@ function Get-EntryList {
     })
 }
 
+# Commands on Windows servers from a Mac or Linux: PowerShell has no usable WinRM client of its own there, PSWSMan (3 or later) has.
+function Test-WinRm { return [bool]($IsWindows -or (Get-Module -ListAvailable PSWSMan | Where-Object { $_.Version.Major -ge 3 })) }
+
 function Invoke-Probe {
-  $out = @{ ok = $true; module = $false; poshSsh = [bool](Get-Module -ListAvailable Posh-SSH); dataSource = '' }
+  $out = @{ ok = $true; module = $false; poshSsh = [bool](Get-Module -ListAvailable Posh-SSH); winRm = (Test-WinRm); ps = [string]$PSVersionTable.PSVersion; dataSource = '' }
   try {
     Import-Module Devolutions.PowerShell -ErrorAction Stop | Out-Null
     $script:rdmLoaded = $true
@@ -800,6 +803,10 @@ $script:winRunner = {
 }
 
 function Invoke-Win($req) {
+  if (-not $IsWindows) {
+    try { Import-Module PSWSMan -MinimumVersion 3.0 -ErrorAction Stop | Out-Null }
+    catch { Stop-Request 'The module for Windows servers (PSWSMan) is missing on this computer. The user can install it in iAgentHub under Settings, Server access.' 'no-winrm' }
+  }
   Import-Rdm
   $s = Get-Entry $req.id
   $t = Get-Target $s
@@ -821,11 +828,19 @@ function Invoke-Win($req) {
   if ($req.mustRead) { $chk = 'function Test-HubReadOnly {' + ${function:Test-HubReadOnly}.ToString() + '}' }
   # No profile, and a session the server closes on its own a minute after iAgentHub stops waiting for it.
   $idle = [Math]::Max(60, $timeout + 60) * 1000
-  $so = New-PSSessionOption -OpenTimeout 20000 -OperationTimeout 60000 -IdleTimeout $idle -NoMachineProfile
   $ssl = @{}
   if ($port -eq 5986) { $ssl.UseSSL = $true }
+  $sess = $null
   try {
-    $r = Invoke-Command -ComputerName $t.host -Port $port @ssl -Credential $cred -Authentication Negotiate -SessionOption $so -ScriptBlock $script:winRunner -ArgumentList ([string]$req.command), $chk, $arg -ErrorAction Stop
+    if ($IsWindows) {
+      $so = New-PSSessionOption -OpenTimeout 20000 -OperationTimeout 60000 -IdleTimeout $idle -NoMachineProfile
+      $r = Invoke-Command -ComputerName $t.host -Port $port @ssl -Credential $cred -Authentication Negotiate -SessionOption $so -ScriptBlock $script:winRunner -ArgumentList ([string]$req.command), $chk, $arg -ErrorAction Stop
+    } else {
+      # PSWSMan's own session, which changes nothing in PowerShell itself. Negotiate, so messages are encrypted over http too.
+      $so = New-WinRMSessionOption -OpenTimeout 20000 -OperationTimeout 60000 -NoMachineProfile
+      $sess = New-WinRMSession -ComputerName $t.host -Port $port @ssl -Credential $cred -Authentication Negotiate -SessionOption $so -ErrorAction Stop
+      $r = Invoke-Command -Session $sess -ScriptBlock $script:winRunner -ArgumentList ([string]$req.command), $chk, $arg -ErrorAction Stop
+    }
   } catch {
     # Windows words its messages in the system's language, so the kind of failure is told by its code.
     $m = $_.Exception.Message
@@ -835,10 +850,16 @@ function Invoke-Win($req) {
     if ($code -eq -2144108316 -or $code -eq -2144108387 -or $m -match 'TrustedHosts') {
       return New-Fail ("Windows lets this computer sign in to $($t.host) with a password only by its name in the domain, over https (port 5986), or when it is in TrustedHosts on this computer. Use the server's DNS name in the entry, or add it once as administrator: Set-Item WSMan:\localhost\Client\TrustedHosts -Value '$($t.host)' -Concatenate") 'trusted-hosts'
     }
+    # PSWSMan has none of these codes; .NET words its messages in English.
+    if (-not $IsWindows -and -not $sess) {
+      if ($m -match '\b401\b|unauthori[sz]ed|access is denied|logon|credentials?') { $fq = 'AccessDenied' }
+      elseif ($m -match 'refused|timed? ?out|no such host|nodename|not known|unreachable|no route|resolve') { $fq = 'CannotConnect' }
+    }
     if ($fq -match '^(AccessDenied|LogonFailure)' -or $code -eq 5 -or $code -eq 1326) { return New-Fail ("Could not sign in to $($t.host) over WinRM (access denied: the account is not allowed there, or its password is wrong). " + $m) 'auth' }
     if ($fq -match '^(CannotConnect|ComputerNotFound)' -or $code -eq -2144108250 -or $code -eq -2144108526 -or $code -eq -2144108103 -or $code -eq 53) { return New-Fail ("Could not reach WinRM on $($t.host):$port. Is WinRM on and port $port open there? " + $m) 'unreachable' }
     return New-Fail ("WinRM on $($t.host):$port did not run it: " + $m) 'command'
   } finally {
+    if ($sess) { try { Remove-PSSession $sess -ErrorAction Stop } catch {} }
     $cred = $null
     $arg = $null
   }
@@ -861,7 +882,7 @@ function Invoke-Request([string]$line) {
       try { Use-Source $req } catch {
         $m = $_.Exception.Message
         if ($m.StartsWith('HUBERR|')) { $m = $m.Split('|', 3)[2] }
-        return @{ ok = $true; module = [bool](Get-Module -ListAvailable Devolutions.PowerShell); poshSsh = [bool](Get-Module -ListAvailable Posh-SSH); dataSource = ''; moduleError = $m }
+        return @{ ok = $true; module = [bool](Get-Module -ListAvailable Devolutions.PowerShell); poshSsh = [bool](Get-Module -ListAvailable Posh-SSH); winRm = (Test-WinRm); ps = [string]$PSVersionTable.PSVersion; dataSource = ''; moduleError = $m }
       }
     } else {
       Use-Source $req

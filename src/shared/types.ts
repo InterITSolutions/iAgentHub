@@ -929,10 +929,19 @@ export interface AccessSource {
   key?: string;
 }
 
+/** What server access needs installed. */
+export type AccessPart = 'rdm' | 'pwsh' | 'module' | 'poshSsh' | 'winRm';
+
 export interface AccessState {
+  /** This computer in words, e.g. Mac (Apple silicon). */
+  system: string;
   pwsh: string | null;
+  /** Its version, when it is too old for the Devolutions module. */
+  pwshOld?: string;
+  /** The module that runs commands on Windows servers; null on Windows, which has it built in. */
+  winRm: boolean | null;
   source: AccessSource;
-  /** Remote Desktop Manager itself; null where it can not be checked (not Windows). */
+  /** Remote Desktop Manager itself; null where it can not be checked (Linux). */
   rdmApp: boolean | null;
   module: boolean;
   poshSsh: boolean;
@@ -1814,7 +1823,7 @@ export interface HubApi extends TriggerApi {
   accessTimeGrantSnapshots(id: string, on: boolean): Promise<AccessState>;
   accessRemoveTimeGrant(id: string): Promise<AccessState>;
   accessForgetPin(key: string): Promise<AccessState>;
-  accessInstall(part: 'pwsh' | 'module' | 'poshSsh' | 'rdm'): Promise<AccessState>;
+  accessInstall(part: AccessPart | 'all'): Promise<AccessState>;
   accessOpenInRdm(entryId: string): Promise<void>;
   onAccess(cb: (s: AccessState) => void): () => void;
   google(refresh?: boolean): Promise<GoogleState>;

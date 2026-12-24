@@ -2,15 +2,16 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
 import dns from 'node:dns';
 import net from 'node:net';
-import { safeStorage } from 'electron';
+import { safeStorage, shell } from 'electron';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AccessChoice, AccessEntry, AccessMode, AccessSource, AccessGrant, AccessLogItem, AccessMaintSnapshot, AccessPin, AccessRequest, AccessRoAccount, AccessRoPlan, AccessState, AccessTimeGrant, AgentKind } from '../shared/types';
+import type { AccessChoice, AccessEntry, AccessMode, AccessSource, AccessGrant, AccessLogItem, AccessMaintSnapshot, AccessPart, AccessPin, AccessRequest, AccessRoAccount, AccessRoPlan, AccessState, AccessTimeGrant, AgentKind } from '../shared/types';
 import { AGENT_KINDS, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
 import { isMailSend } from './google';
 import { isNetworkPath } from './media';
+import { findOwnPwsh, installOwnPwsh, pwshTooOld } from './ownPwsh';
 import { apiReadOnlyReason, readOnlyReason } from './readonly';
 import {
   agentSudo,
@@ -44,6 +45,9 @@ import {
 import HELPER from './rdm-helper.ps1';
 
 const isWin = process.platform === 'win32';
+/** Where iAgentHub keeps its own PowerShell on a Mac or Linux; set when the app starts. */
+let ownPwshDir = '';
+const MODULES = { module: 'Devolutions.PowerShell', poshSsh: 'Posh-SSH', winRm: 'PSWSMan' } as const;
 /** Longest command the approval window shows. A longer one is refused, so an approval never covers text the user could not read. */
 const MAX_DETAIL = 64_000;
 /** How long a request from Claude waits for the user before it answers "still waiting". */
@@ -156,6 +160,9 @@ function fakeAnswer(input: Record<string, unknown>): HelperResult {
 
 /** Finds PowerShell 7. The Devolutions module needs it. */
 export function findPwsh(): string | null {
+  // iAgentHub's own copy first: another one on the computer may be too old for the module.
+  const own = !isWin && ownPwshDir ? findOwnPwsh(ownPwshDir) : null;
+  if (own) return own;
   const names = isWin ? ['pwsh.exe'] : ['pwsh'];
   const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
   if (isWin) {
@@ -178,6 +185,14 @@ export function findPwsh(): string | null {
 
 /** Remote Desktop Manager itself, in its usual install folders. */
 function rdmInstalled(): boolean | null {
+  if (process.platform === 'darwin')
+    return ['/Applications', path.join(os.homedir(), 'Applications')].some((d) => {
+      try {
+        return fs.readdirSync(d).some((n) => /^Remote Desktop Manager.*\.app$/i.test(n));
+      } catch {
+        return false;
+      }
+    });
   if (!isWin) return null;
   const dirs = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs')].filter(Boolean) as string[];
   return dirs.some((d) => {
@@ -214,7 +229,7 @@ export class AccessManager extends EventEmitter {
   private pending: Pending[] = [];
   private denied = new Map<string, number>();
   private log: AccessLogItem[] = [];
-  private probe: { module: boolean; poshSsh: boolean; dataSource: string; error?: string } = { module: false, poshSsh: false, dataSource: '' };
+  private probe: { module: boolean; poshSsh: boolean; winRm?: boolean; pwshOld?: string; dataSource: string; error?: string } = { module: false, poshSsh: false, dataSource: '' };
   private probed = false;
 
   constructor(dir: string, appDir: string) {
@@ -222,6 +237,7 @@ export class AccessManager extends EventEmitter {
     this.file = path.join(dir, 'access.json');
     this.logFile = path.join(dir, 'access-log.jsonl');
     this.helperFile = path.join(appDir, 'access-helper.ps1');
+    ownPwshDir = path.join(appDir, 'powershell');
     try {
       this.saved = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Saved;
     } catch {
@@ -786,8 +802,11 @@ export class AccessManager extends EventEmitter {
     this.expire();
     return {
       pwsh: findPwsh(),
-      rdmApp: rdmInstalled(),
+      // On a Mac it can be installed anywhere: a list read from it says enough.
+      rdmApp: process.platform === 'darwin' && !this.saved.source && !!this.entries?.length ? true : rdmInstalled(),
+      system: isWin ? 'Windows' : process.platform === 'darwin' ? `Mac (${process.arch === 'arm64' ? 'Apple silicon' : 'Intel'})` : 'Linux',
       ...this.probe,
+      winRm: isWin ? null : !!this.probe.winRm,
       source: this.sourceState(),
       ...(full ? { entries: this.entries } : {}),
       askUnlisted: this.askUnlisted(),
@@ -876,7 +895,7 @@ export class AccessManager extends EventEmitter {
     if (this.fakeList) {
       this.probed = true;
       const src = this.saved.source;
-      this.probe = { module: true, poshSsh: true, dataSource: src ? `${src.kind === 'hub' ? 'Devolutions Hub' : 'Devolutions Server'} (${new URL(src.url).host})` : 'Test list' };
+      this.probe = { module: true, poshSsh: true, winRm: true, dataSource: src ? `${src.kind === 'hub' ? 'Devolutions Hub' : 'Devolutions Server'} (${new URL(src.url).host})` : 'Test list' };
       this.entries = (JSON.parse(fs.readFileSync(this.fakeList, 'utf8')) as AccessEntry[]).sort((a, b) => byName(a.group, b.group) || byName(a.name, b.name));
       return;
     }
@@ -887,7 +906,15 @@ export class AccessManager extends EventEmitter {
       else {
         const p = await this.helper({ action: 'probe' }, 60_000);
         this.probe = p.ok
-          ? { module: !!p.module, poshSsh: !!p.poshSsh, dataSource: String(p.dataSource ?? ''), error: p.moduleError ? String(p.moduleError) : undefined }
+          ? {
+              module: !!p.module,
+              poshSsh: !!p.poshSsh,
+              winRm: !!p.winRm,
+              // Only when the module does not load: an older module still works with an older PowerShell.
+              pwshOld: !p.module && pwshTooOld(String(p.ps ?? '')) ? String(p.ps) : undefined,
+              dataSource: String(p.dataSource ?? ''),
+              error: p.moduleError ? String(p.moduleError) : undefined,
+            }
           : { module: false, poshSsh: false, dataSource: '', error: p.error };
         // The probe also reads the server list, so loading the module (several seconds) happens once.
         this.entries = p.ok && this.probe.module && Array.isArray(p.entries) ? (p.entries as AccessEntry[]).sort((a, b) => byName(a.group, b.group) || byName(a.name, b.name)) : null;
@@ -1695,21 +1722,62 @@ export class AccessManager extends EventEmitter {
 
   // ---------- installing ----------
 
-  async install(part: 'pwsh' | 'module' | 'poshSsh' | 'rdm', log: (l: string) => void): Promise<AccessState> {
+  /** Installs one part, or everything this system still needs ('all'), each the way it is done on this system. */
+  async install(part: AccessPart | 'all', log: (l: string) => void): Promise<AccessState> {
+    const parts = part === 'all' ? this.missing() : [part];
+    // On a Mac the program itself is downloaded by hand: last, so the rest is ready.
+    const byHand = !isWin && parts.includes('rdm');
+    try {
+      for (const p of parts) if (p !== 'rdm' || isWin) await this.installPart(p, log);
+    } catch (e) {
+      // What did get installed shows.
+      this.stopWorker();
+      await this.load(true).catch(() => {});
+      throw e;
+    }
+    // The open helper may still run with the older PowerShell, or without the new modules.
+    this.stopWorker();
+    const st = await this.load(true);
+    if (byHand && this.state().rdmApp === false) {
+      await shell.openExternal('https://devolutions.net/remote-desktop-manager/download/');
+      log('The download page of Remote Desktop Manager is open in your browser. Install it, open it once, then press "Read the list again".');
+    }
+    return st;
+  }
+
+  /** What is missing for the place the servers come from, in the order it has to be installed. */
+  private missing(): AccessPart[] {
+    const st = this.state();
+    const out: AccessPart[] = [];
+    if (!this.saved.source && st.rdmApp === false) out.push('rdm');
+    if (!st.pwsh || st.pwshOld) out.push('pwsh');
+    if (!st.module) out.push('module');
+    if (!st.poshSsh) out.push('poshSsh');
+    if (st.winRm === false) out.push('winRm');
+    return out;
+  }
+
+  private async installPart(part: AccessPart, log: (l: string) => void) {
     if (part === 'rdm') {
-      if (!isWin) throw new Error('Install Remote Desktop Manager from devolutions.net.');
       await this.exec('winget', ['install', '--id', 'Devolutions.RemoteDesktopManager', '-e', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity'], log);
       log('Open Remote Desktop Manager once so it creates its data source, then press "Read the list again".');
     } else if (part === 'pwsh') {
-      await this.exec(isWin ? 'winget' : 'brew', isWin ? ['install', '--id', 'Microsoft.PowerShell', '-e', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity'] : ['install', '--cask', 'powershell'], log);
+      if (isWin) await this.exec('winget', ['install', '--id', 'Microsoft.PowerShell', '-e', '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity'], log);
+      else
+        await installOwnPwsh(ownPwshDir, {
+          platform: process.platform,
+          arch: process.arch,
+          fetch: (url) => fetch(url, { headers: { 'User-Agent': 'iAgentHub' }, redirect: 'follow' }),
+          run: (file, args) => this.exec(file, args, log),
+          log,
+        });
     } else {
       const pwsh = findPwsh();
       if (!pwsh) throw new Error('Install PowerShell 7 first.');
-      const mod = part === 'module' ? 'Devolutions.PowerShell' : 'Posh-SSH';
+      const mod = MODULES[part];
       const script = `$ProgressPreference='SilentlyContinue'; Install-Module ${mod} -Scope CurrentUser -Force -AllowClobber -Repository PSGallery -ErrorAction Stop; 'Installed ' + (Get-Module -ListAvailable ${mod} | Select-Object -First 1).Version`;
       await this.exec(pwsh, ['-NoProfile', '-NonInteractive', '-Command', script], log);
     }
-    return this.load(true);
   }
 
   private exec(file: string, args: string[], log: (l: string) => void): Promise<void> {
@@ -1796,7 +1864,7 @@ export class AccessManager extends EventEmitter {
     this.save();
     this.stopWorker();
     this.probed = true;
-    this.probe = { module: true, poshSsh: !!p.poshSsh, dataSource: String(p.dataSource ?? '') };
+    this.probe = { module: true, poshSsh: !!p.poshSsh, winRm: !!(p as HelperResult).winRm, dataSource: String(p.dataSource ?? '') };
     this.entries = Array.isArray(p.entries) ? (p.entries as AccessEntry[]).sort((a, b) => byName(a.group, b.group) || byName(a.name, b.name)) : [];
     const st = this.state(true);
     this.emit('changed', st);

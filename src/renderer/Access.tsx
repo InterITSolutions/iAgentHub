@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AccessChoice, AccessEntry, AccessMode, AccessRequest, AccessRoPlan, AccessSource, AccessState, AgentKind, Prefs, Schedule, DevicesState } from '../shared/types';
+import type { AccessChoice, AccessEntry, AccessMode, AccessPart, AccessRequest, AccessRoPlan, AccessSource, AccessState, AgentKind, Prefs, Schedule, DevicesState } from '../shared/types';
 import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
 import { visible } from '../shared/visible';
 import { AgentScope } from './Agents';
@@ -675,7 +675,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
     </label>
   );
 
-  const parts: { key: 'pwsh' | 'module' | 'poshSsh' | 'rdm'; label: string; ok: boolean; info: string; why: string }[] = st && ready
+  const parts: { key: AccessPart; label: string; ok: boolean; info: string; why: string }[] = st && ready
     ? [
         ...(st.rdmApp === null || remote
           ? []
@@ -688,7 +688,13 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
                 why: 'The program that keeps your servers and their sign-ins. After installing, open it once so it creates its data source.',
               },
             ]),
-        { key: 'pwsh', label: 'PowerShell 7', ok: !!st.pwsh, info: st.pwsh ?? '', why: remote ? 'The Devolutions module needs it.' : 'The Remote Desktop Manager module needs it.' },
+        {
+          key: 'pwsh',
+          label: 'PowerShell 7',
+          ok: !!st.pwsh && !st.pwshOld,
+          info: st.pwsh ?? '',
+          why: st.pwshOld ? `Version ${st.pwshOld} is here, but the module needs 7.6 or later.` : remote ? 'The Devolutions module needs it.' : 'The Remote Desktop Manager module needs it.',
+        },
         {
           key: 'module',
           label: remote ? 'Devolutions module' : 'Remote Desktop Manager module',
@@ -697,8 +703,10 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
           why: 'Reads your server list and hands the saved sign-in to the connection.',
         },
         { key: 'poshSsh', label: 'SSH module', ok: st.poshSsh, info: 'Posh-SSH', why: 'Runs commands on servers over SSH.' },
+        ...(st.winRm === null ? [] : [{ key: 'winRm' as const, label: 'Windows server module', ok: st.winRm, info: 'PSWSMan', why: 'Runs commands on Windows servers (WinRM) from this computer.' }]),
       ]
     : [];
+  const missing = parts.filter((p) => !p.ok).length;
 
   return (
     <div className="setup access">
@@ -725,6 +733,18 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
 
       <h3 className="setup-h">What this needs</h3>
       {!ready && <p className="set-desc">Reading Remote Desktop Manager…</p>}
+      {st && missing > 1 && (
+        <div className="tool-row missing">
+          <span className="tool-dot" />
+          <div className="tool-text">
+            <div className="set-title">Everything for {st.system}</div>
+            <div className="set-desc">Installs the {missing} missing parts below one after the other, in the versions for this computer.</div>
+          </div>
+          <button className="btn small primary" disabled={!!busy} onClick={() => void act('all', () => hub.accessInstall('all'))}>
+            {busy === 'all' ? 'Installing…' : 'Install all'}
+          </button>
+        </div>
+      )}
       {parts.map((p) => (
         <div key={p.key} className={`tool-row ${p.ok ? 'ok' : 'missing'}`}>
           <span className="tool-dot" />
@@ -735,7 +755,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
             <div className="set-desc">{p.ok ? p.info : p.why}</div>
           </div>
           {!p.ok && (
-            <button className="btn small primary" disabled={!!busy || (p.key !== 'pwsh' && p.key !== 'rdm' && !st?.pwsh)} onClick={() => void act(p.key, () => hub.accessInstall(p.key))}>
+            <button className="btn small primary" disabled={!!busy || (p.key !== 'pwsh' && p.key !== 'rdm' && (!st?.pwsh || !!st.pwshOld))} onClick={() => void act(p.key, () => hub.accessInstall(p.key))}>
               {busy === p.key ? 'Installing…' : 'Install'}
             </button>
           )}

@@ -3412,8 +3412,8 @@ function registerIpc() {
   ipcMain.handle('hub:accessTimeGrantSnapshots', (_e, id: string, on: boolean) => access.setTimeGrantSnapshots(String(id), on === true));
   ipcMain.handle('hub:accessRemoveTimeGrant', (_e, id: string) => access.removeTimeGrant(String(id)));
   ipcMain.handle('hub:accessForgetPin', (_e, key: string) => access.forgetPin(String(key)));
-  ipcMain.handle('hub:accessInstall', (_e, part: 'pwsh' | 'module' | 'poshSsh' | 'rdm') => {
-    if (!['pwsh', 'module', 'poshSsh', 'rdm'].includes(part)) throw new Error('Unknown part.');
+  ipcMain.handle('hub:accessInstall', (_e, part: import('../shared/types').AccessPart | 'all') => {
+    if (!['pwsh', 'module', 'poshSsh', 'winRm', 'rdm', 'all'].includes(part)) throw new Error('Unknown part.');
     return access.install(part, (l) => send('hub:setupLog', l));
   });
   ipcMain.handle('hub:accessOpenInRdm', (_e, id: string) => access.openInRdm(String(id)));
