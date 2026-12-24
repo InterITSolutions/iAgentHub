@@ -1,6 +1,13 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.109',
+    date: '24 Dec 2026',
+    items: [
+      "Move to a project: a team, Cross-check or read-only chat, or one another chat opened, is not moved, so its limits stay; a moved chat keeps its role. From Telegram only the files the message showed are copied, and its Move button does nothing once answering from Telegram is off",
+    ],
+  },
+  {
     version: '1.6.108',
     date: '24 Dec 2026',
     items: [

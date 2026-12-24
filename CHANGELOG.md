@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.109 (24 Dec 2026)
+
+- Move to a project: a team, Cross-check or read-only chat, or one another chat opened, is not moved, so its limits stay; a moved chat keeps its role. From Telegram only the files the message showed are copied, and its Move button does nothing once answering from Telegram is off
+
 ## 1.6.108 (24 Dec 2026)
 
 - New chat from Telegram, typed or spoken: "new chat, Codex, project Shop: check the build" (or "novi chat, …", /new). Claude, Codex, Gemini or an own LLM by its name; a project from your projects folder, a new project, or No project. The reply says its number and your next messages go there. "projects" lists the projects

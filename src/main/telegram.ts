@@ -64,7 +64,8 @@ export interface TelegramHandlers {
   /** Starts a chat; throws with what to tell the user when it can not. */
   startChat?(o: NewChatAsk): Promise<{ id: string; label: string; folder: string; asks: boolean }>;
   movePreview?(id: string, to: { project?: string; newProject?: string }): Promise<MovePreview>;
-  moveChat?(id: string, to: { project?: string; newProject?: string }): Promise<MoveResult>;
+  /** only: the files the confirmation showed; nothing else is copied. */
+  moveChat?(id: string, to: { project?: string; newProject?: string }, only: string[]): Promise<MoveResult>;
 }
 
 type TgFile = { file_id: string; mime_type?: string; duration?: number; file_size?: number };
@@ -455,7 +456,7 @@ export class TelegramManager extends EventEmitter {
    */
   private awaiting = new Map<string, { messageId: number; at: number }>();
   /** Moves of a chat into a project that wait for their Move button. */
-  private moves = new Map<string, { id: string; to: { project?: string; newProject?: string }; at: number; messageId?: number; text: string }>();
+  private moves = new Map<string, { id: string; to: { project?: string; newProject?: string }; files: string[]; at: number; messageId?: number; text: string }>();
 
   constructor(
     private file: string,
@@ -556,6 +557,7 @@ export class TelegramManager extends EventEmitter {
       enabled: true,
     };
     this.lastError = undefined;
+    this.moves.clear();
     this.save();
     void this.startPolling();
     return this.state();
@@ -573,6 +575,8 @@ export class TelegramManager extends EventEmitter {
     if (typeof patch.enabled === 'boolean') this.data.enabled = patch.enabled;
     if (typeof patch.onlyAway === 'boolean') this.data.onlyAway = patch.onlyAway;
     if (typeof patch.allowReplies === 'boolean') this.data.allowReplies = patch.allowReplies;
+    // A Move button sent before does nothing once answering from Telegram is off.
+    if (patch.allowReplies === false) this.moves.clear();
     if (patch.events) this.data.events = { ...DEFAULT_EVENTS, ...(this.data.events ?? {}), ...patch.events };
     this.save();
     return this.state();
@@ -589,6 +593,7 @@ export class TelegramManager extends EventEmitter {
     this.data = {};
     this.lastError = undefined;
     this.sentFor.clear();
+    this.moves.clear();
     try {
       fs.rmSync(this.file, { force: true });
     } catch {
@@ -827,6 +832,7 @@ export class TelegramManager extends EventEmitter {
       const o = this.moves.get(mv[1]);
       if (!o || o.messageId !== q.message?.message_id || Date.now() - o.at > HEARD_TTL) return answer('This no longer waits.');
       this.moves.delete(mv[1]);
+      if (this.data.allowReplies === false) return answer('Answering from Telegram is turned off in iAgentHub → Settings → Telegram.');
       const edit = (end: string) => this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: o.messageId, text: `${o.text}\n\n${end}`.slice(0, 4000) }).catch(() => {});
       if (mv[2] === 'cancel') {
         void edit('Not moved.');
@@ -834,7 +840,8 @@ export class TelegramManager extends EventEmitter {
       }
       await answer('Moving…');
       try {
-        const r = await this.h.moveChat!(o.id, o.to);
+        // Only the files the message showed, not ones made since.
+        const r = await this.h.moveChat!(o.id, o.to, o.files);
         void edit('Moved.');
         const at = this.listed.indexOf(o.id);
         if (at >= 0) this.listed[at] = r.id;
@@ -1100,12 +1107,12 @@ export class TelegramManager extends EventEmitter {
       return true;
     }
     const files = p.files.length
-      ? `It copies ${p.files.length === 1 ? '1 file' : `${p.files.length} files`} there: ${p.files.slice(0, 15).join(', ')}${p.files.length > 15 ? ' …' : ''}.${p.more ? ' More were left out: too many or too large.' : ''}`
+      ? `It copies ${p.files.length === 1 ? '1 file' : `${p.files.length} files`} there: ${p.files.slice(0, 15).join(', ')}${p.files.length > 15 ? ` and ${p.files.length - 15} more (see them with Move to a project in iAgentHub)` : ''}.${p.more ? ' More were left out: too many or too large.' : ''}`
       : 'It made no files there to copy.';
     const body = `Move ${p.chat} into ${p.creates ? `a new project "${p.folder}" (the folder is made in your projects folder)` : `the project ${p.folder}`}?\n\n${files} The originals stay in No project. A new chat goes on there with what was said, and this one is closed.`;
     for (const [k, o] of this.moves) if (Date.now() - o.at > HEARD_TTL) this.moves.delete(k);
     const key = randomBytes(6).toString('hex');
-    const entry: { id: string; to: { project?: string; newProject?: string }; at: number; messageId?: number; text: string } = { id, to, at: Date.now(), text: body };
+    const entry: { id: string; to: { project?: string; newProject?: string }; files: string[]; at: number; messageId?: number; text: string } = { id, to, files: p.files, at: Date.now(), text: body };
     this.moves.set(key, entry);
     try {
       const r = (await this.call(this.token()!, 'sendMessage', {

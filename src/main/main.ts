@@ -1185,7 +1185,7 @@ async function init() {
     ownLlms: () => llms.all().map((l) => ({ id: l.id, name: l.name })),
     startChat: (o) => telegramStart(o),
     movePreview: (id, to) => movePreview(id, to),
-    moveChat: (id, to) => moveChat(id, to),
+    moveChat: (id, to, only) => moveChat(id, to, only),
   });
   telegram.on('changed', (t: TelegramState) => send('hub:telegram', t));
   // Linking lets that chat type into the terminals, so say so where the user sees it.
@@ -2730,6 +2730,8 @@ function movable(id: string): HubSession {
   const s = manager.list().find((x) => x.id === id);
   if (!s || controlId(id) || !s.managed) throw new Error('That chat is not on this computer’s list.');
   if (!inFolder(s.cwd, noProjectDir())) throw new Error('Only a chat in No project can be moved into a project.');
+  // Their limits (a role that only reads, a Cross-check, a team, a chat another one opened) would not go with it.
+  if (s.team || s.reviewerOf || s.role?.readOnly || (s.openedBy && !s.openedBy.byUser)) throw new Error('This chat can not be moved: it is a team, Cross-check or read-only chat, or another chat opened it.');
   if (s.alive && s.status === 'working') throw new Error('It is working. Wait until it is done, then move it.');
   return s;
 }
@@ -2772,6 +2774,9 @@ async function moveChat(id: string, to: { project?: string; newProject?: string 
     cwd: dir,
     name: label.slice(0, 80),
     model: s.model || undefined,
+    // Its role and who opened it go with it.
+    role: s.role,
+    openedBy: s.openedBy,
     prompt: movedPrompt({ from: label, folder: dir, oldFolder: scratch, copied, skipped, said, file }),
     cols: 140,
     rows: 38,
