@@ -4,11 +4,17 @@ import { SPEECH_SERVICE_EMAIL, SPEECH_SERVICE_PRICE } from '../shared/speechServ
 import { errorText, hub } from './api';
 import { Toggle } from './ui';
 import { displayName } from './util';
-import { LiveDictation } from './liveDictation';
+import { LiveDictation, SLOW_MS } from './liveDictation';
 import './dictation.css';
 
 /** Longest recording; it stops by itself then and is turned into text. */
 const MAX_MS = 10 * 60_000;
+
+/** How long the service took for a recording lately (the middle one of the last five), in ms; 0 when not known. */
+function usualWait(s: DictationStats, via: 'server' | 'openai'): number {
+  const l = s.recent.filter((r) => r.ok && r.via === via).slice(0, 5).map((r) => r.waitMs).sort((a, b) => a - b);
+  return l.length ? l[Math.floor(l.length / 2)] : 0;
+}
 
 export function useDictationState(): DictationState | null {
   const [d, setD] = useState<DictationState | null>(null);
@@ -139,6 +145,9 @@ export function DictationControl({
   const rec = useRef<{ mr: MediaRecorder | null; live: LiveDictation | null; stream: MediaStream; chunks: Blob[]; cancel: boolean; timer: number } | null>(null);
   /** While you speak (Show the words while you speak): the final text so far and the first guess of the rest. */
   const [heard, setHeard] = useState({ done: '', tail: '' });
+  /** How long the service usually takes, so a slow one is said instead of looking broken. */
+  const [wait, setWait] = useState(0);
+  const [sending, setSending] = useState({ since: 0, failed: false });
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
   const live = useRef({ sessions, selectedId, d });
@@ -201,12 +210,17 @@ export function DictationControl({
       if (!(await hub.micAccess())) throw new Error('iAgentHub may not use the microphone. Allow it in the system settings (Privacy → Microphone).');
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
       if (st.live) {
+        const usual = await hub.dictationStats().then((s) => usualWait(s, st.provider)).catch(() => 0);
+        setWait(usual);
         const lv = new LiveDictation(
           stream,
           (wav, seconds, opts) => hub.transcribe(wav, 'audio/wav', seconds, opts),
           (done, tail) => setHeard({ done, tail }),
           st.provider === 'openai' ? 5 : 14,
+          usual,
+          setSending,
         );
+        setSending({ since: 0, failed: false });
         const r = { mr: null, live: lv, stream, chunks: [] as Blob[], cancel: false, timer: 0 };
         r.timer = window.setTimeout(() => stop(), MAX_MS);
         rec.current = r;
@@ -358,7 +372,13 @@ export function DictationControl({
                 <span className="dict-heard" aria-live="off">
                   {shownDone}
                   <span className="dict-guess">{shownTail}</span>
-                  {!all && <span className="dict-guess">Speak; the words show up here</span>}
+                  {sending.failed ? (
+                    <span className="dict-guess"> A part did not get through; everything is sent again when you stop</span>
+                  ) : sending.since > 0 && (!all || wait > SLOW_MS) ? (
+                    <span className="dict-guess"> Heard you, turning it into text… {Math.max(0, Math.floor((Date.now() - sending.since) / 1000))} s{wait > SLOW_MS ? ` (usually ${Math.round(wait / 1000)} s)` : ''}</span>
+                  ) : (
+                    !all && <span className="dict-guess">Speak; the words show up here{wait > SLOW_MS ? ` after about ${Math.round(wait / 1000)} s` : ''}</span>
+                  )}
                 </span>
               )}
               <button className="btn small primary" onClick={() => stop()}>

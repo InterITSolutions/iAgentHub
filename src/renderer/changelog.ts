@@ -1,6 +1,15 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.110',
+    date: '24 Dec 2026',
+    items: [
+      "Voice dictation, While you speak: a single word followed by silence now shows up as soon as the speech server has it. Before, a quiet voice, a short word like \"yes\" or a room with some noise was often not noticed until you pressed Done, and a slow server was asked twice for the same word",
+      "While you wait, the bar says that it heard you and for how long it has been turning it into text, and how long your speech server usually takes",
+      "With a slow speech server (no graphics card) the parts that wait are sent together, so the text is there much sooner after Done. When no speech was noticed while you spoke, the whole recording is sent on Done, so nothing is lost",
+    ],
+  },
+  {
     version: '1.6.109',
     date: '24 Dec 2026',
     items: [

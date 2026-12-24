@@ -22,12 +22,29 @@ const RATE = 16000;
 const FRAME = RATE / 50;
 /** A pause this long after speech closes a piece. */
 const PAUSE_FRAMES = 35;
+/** In a long piece (10 s) a shorter breath is enough, so its words do not wait for a real pause. */
+const BREATH_FRAMES = 15;
+const LONG_PIECE = 10 * RATE;
+/** The room's own sound is the quietest moment of the last 3 seconds: speech always has short gaps, a fan has none. */
+const FLOOR_FRAMES = 150;
+/** Speech is this many times louder than the room, and at least this loud (a quiet voice, about -50 dB). */
+const ABOVE_FLOOR = 2.5;
+const MIN_LEVEL = 0.003;
+/** A piece this loud is always sent, whatever the room is like. */
+const CLEARLY_LOUD = 0.03;
 /** Pieces shorter than this wait for the next pause (too little for a good guess). */
 const MIN_PIECE = 1.2 * RATE;
 /** A piece is closed at this length even without a pause. */
 const MAX_PIECE = 25 * RATE;
-/** Less speech than this in a piece: only noise or a breath, not sent (Whisper invents words for silence). */
-const MIN_SPEECH_FRAMES = 15;
+/** Less speech than this in a piece (0.16 s): only a click or a breath, not sent (Whisper invents words for silence). A short "yes" is longer. */
+const MIN_SPEECH_FRAMES = 8;
+/** Pieces that wait are sent as one up to this length: Whisper takes about as long for one word as for 30 seconds. */
+const MAX_JOINED = 28 * RATE;
+/**
+ * A server that needs longer than this for one request gets no first guesses: each would only hold up the pieces, so
+ * the words came later than without them (a large model without a graphics card: about 12 seconds a request).
+ */
+export const SLOW_MS = 4000;
 /** How often the piece being spoken is looked at for the first guess. */
 const PREVIEW_MS = 800;
 /**
@@ -58,7 +75,12 @@ export class LiveDictation {
   private piece = 0;
   private speechFrames = 0;
   private quietRun = 0;
-  private noise = 0.004;
+  /** The loudness of the last frames, for the room's own sound. */
+  private levels: number[] = [];
+  /** The loudest frame of this piece: a piece that is never clearly louder than the room is no speech. */
+  private peak = 0;
+  /** The loudest frame of the whole recording: with no text from it, it is sent once more as a whole. */
+  private loudest = 0;
   private lastPreviewAt = 0;
   private previewFails = 0;
   private timer = 0;
@@ -78,6 +100,10 @@ export class LiveDictation {
     private transcribe: LiveTranscribe,
     private onText: (done: string, tail: string) => void,
     private maxPer10s = PREVIEWS_PER_10S,
+    /** How long the service took for a request lately; measured again with each one. */
+    private tookMs = 0,
+    /** Since when a request is on its way (0: none), and whether a piece failed: shown, so waiting does not look broken. */
+    private onState: (s: { since: number; failed: boolean }) => void = () => {},
   ) {}
 
   start() {
@@ -111,8 +137,8 @@ export class LiveDictation {
       this.pump();
     });
     if (this.cancelled) return { text: '', via: this.via };
-    if (this.failed) {
-      // A piece was lost: once more the whole recording, which also tries the backup when that is allowed.
+    if (this.failed || (!this.done.some(Boolean) && this.loudest > MIN_LEVEL)) {
+      // A piece was lost, or no speech was found though there was sound: once more the whole recording, which also tries the backup when that is allowed.
       const all = this.slice(0, this.total);
       const r = await this.transcribe(wav(all, this.rate), all.length / this.rate, { preview: false, context: '' });
       return r;
@@ -161,23 +187,29 @@ export class LiveDictation {
       let sum = 0;
       for (let k = i; k < i + frame; k++) sum += buf[k] * buf[k];
       const rms = Math.sqrt(sum / frame);
-      const loud = rms > Math.max(0.012, this.noise * 3);
+      this.loudest = Math.max(this.loudest, rms);
+      this.levels.push(rms);
+      if (this.levels.length > FLOOR_FRAMES) this.levels.shift();
+      // At the start, before 3 seconds are known, someone may be speaking already: then a usual room is assumed.
+      const low = Math.min(...this.levels);
+      const floor = this.levels.length < FLOOR_FRAMES ? Math.min(low, 0.004) : low;
+      const loud = rms > Math.max(MIN_LEVEL, floor * ABOVE_FLOOR);
       if (loud) {
         // Speech begins: the silence before it is not sent, only a little of it.
         if (this.speechFrames === 0) this.pieceStart = Math.max(this.pieceStart, at - Math.round(0.3 * this.rate));
         this.speechFrames++;
         this.quietRun = 0;
-      } else {
-        this.noise = this.noise * 0.95 + rms * 0.05;
-        this.quietRun++;
-      }
+        this.peak = Math.max(this.peak, rms);
+      } else this.quietRun++;
       const end = at + frame;
       const len = end - this.pieceStart;
       const scale = this.rate / RATE;
       if (this.speechFrames === 0) {
         // Only silence so far: keep just the last bit of it.
         if (len > 2 * this.rate) this.pieceStart = end - Math.round(0.3 * this.rate);
-      } else if ((this.quietRun >= PAUSE_FRAMES && len >= MIN_PIECE * scale) || len >= MAX_PIECE * scale) {
+      } else if ((this.quietRun >= (len > LONG_PIECE * scale ? BREATH_FRAMES : PAUSE_FRAMES) && len >= MIN_PIECE * scale) || len >= MAX_PIECE * scale) {
+        // The room got louder (the microphone turns itself up in silence): that was never speech.
+        if (this.peak < floor * ABOVE_FLOOR && this.peak < CLEARLY_LOUD) this.speechFrames = 0;
         this.closeAt(end);
       }
     }
@@ -191,13 +223,20 @@ export class LiveDictation {
     this.pieceStart = end;
     this.speechFrames = 0;
     this.quietRun = 0;
+    this.peak = 0;
     this.lastPreviewAt = end;
     this.pump();
   }
 
   private nextJob(): Job | undefined {
     const job = this.queue.shift();
-    if (job || this.stopped || this.previewFails >= 3) return job;
+    // What came to wait meanwhile goes along in the same request.
+    while (job && this.queue.length && this.queue[0].to - job.from <= (MAX_JOINED * this.rate) / RATE) {
+      const next = this.queue.shift()!;
+      job.to = next.to;
+      job.piece = next.piece;
+    }
+    if (job || this.stopped || this.previewFails >= 3 || this.tookMs > SLOW_MS) return job;
     const now = this.total;
     if (this.speechFrames < 20 || now - this.lastPreviewAt < 0.6 * this.rate) return undefined;
     const t = Date.now();
@@ -219,19 +258,24 @@ export class LiveDictation {
       return;
     }
     this.busy = true;
-    this.sent.push(Date.now());
+    const t0 = Date.now();
+    this.sent.push(t0);
+    this.onState({ since: t0, failed: this.failed });
     const audio = this.slice(job.from, job.to);
     const context = this.done.join(' ').slice(-200);
     void this.transcribe(wav(audio, this.rate), audio.length / this.rate, { preview: job.kind === 'preview', context })
       .then((r) => {
         if (this.cancelled) return;
+        this.tookMs = Date.now() - t0;
         if (job.kind === 'final') {
           this.done.push(r.text.trim());
+          this.finalPiece = job.piece;
           this.via = r.via;
           if (r.fellBack) this.fellBack = r.fellBack;
           // The first guess of this piece is replaced by its final text.
           if (this.tailPiece <= job.piece) this.tail = '';
-        } else if (job.piece === this.piece) {
+        } else if (job.piece > this.finalPiece) {
+          // Also when its pause came meanwhile: better a first guess than nothing until the final text is there.
           this.previewFails = 0;
           this.tail = r.text.trim();
           this.tailPiece = job.piece;
@@ -244,6 +288,7 @@ export class LiveDictation {
       })
       .finally(() => {
         this.busy = false;
+        if (!this.cancelled) this.onState({ since: 0, failed: this.failed });
         this.pump();
       });
   }
@@ -252,6 +297,8 @@ export class LiveDictation {
   private sent: number[] = [];
   /** Which piece the first guess on show belongs to. */
   private tailPiece = -1;
+  /** The last piece whose final text is there. */
+  private finalPiece = -1;
 
   private slice(from: number, to: number): Float32Array {
     const out = new Float32Array(Math.max(0, to - from));

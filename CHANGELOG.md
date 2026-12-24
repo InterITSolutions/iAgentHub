@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.110 (24 Dec 2026)
+
+- Voice dictation, While you speak: a single word followed by silence now shows up as soon as the speech server has it. Before, a quiet voice, a short word like "yes" or a room with some noise was often not noticed until you pressed Done, and a slow server was asked twice for the same word
+- While you wait, the bar says that it heard you and for how long it has been turning it into text, and how long your speech server usually takes
+- With a slow speech server (no graphics card) the parts that wait are sent together, so the text is there much sooner after Done. When no speech was noticed while you spoke, the whole recording is sent on Done, so nothing is lost
+
 ## 1.6.109 (24 Dec 2026)
 
 - Move to a project: a team, Cross-check or read-only chat, or one another chat opened, is not moved, so its limits stay; a moved chat keeps its role. From Telegram only the files the message showed are copied, and its Move button does nothing once answering from Telegram is off
