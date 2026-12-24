@@ -36,6 +36,7 @@ fs.writeFileSync(file, js.replace(/require\("electron"\)/g, '({ safeStorage: {},
 const { AccessManager, findPwsh } = require(file);
 // Nothing that is on GitHub's Mac already: as on a Mac where nobody installed PowerShell.
 process.env.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+for (const f of ['/usr/local/bin/pwsh', '/opt/homebrew/bin/pwsh']) execFileSync('sudo', ['rm', '-f', f]);
 const m = new AccessManager(dir, dir);
 
 await step('install all', async () => {
@@ -55,9 +56,23 @@ await step('the list is read', async () => {
 const id = (n) => entries.find((e) => e.name === n)?.id;
 await step('SSH with the saved password', async () => {
   execFileSync('sudo', ['sysadminctl', '-addUser', user, '-password', pass], { stdio: 'ignore' });
-  execFileSync('sudo', ['launchctl', 'load', '-w', '/System/Library/LaunchDaemons/ssh.plist'], { stdio: 'ignore' });
+  const quiet = (...a) => {
+    try {
+      return execFileSync('sudo', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    } catch (e) {
+      return `(${a[0]}: ${String(e.stderr || e.message).trim().slice(0, 200)})`;
+    }
+  };
+  // Only members of this group may sign in over SSH, where a Mac has it.
+  quiet('dseditgroup', '-o', 'edit', '-a', user, '-t', 'user', 'com.apple.access_ssh');
+  quiet('launchctl', 'load', '-w', '/System/Library/LaunchDaemons/ssh.plist');
   await new Promise((r) => setTimeout(r, 3000));
   const r = await m.helper({ action: 'ssh', id: id('Check SSH'), command: 'whoami' }, 120_000);
+  if (!r.ok) {
+    console.log('  account:', quiet('dscl', '.', '-authonly', user, pass) || 'the password is right');
+    console.log('  sshd:', quiet('sshd', '-T').split('\n').filter((l) => /^(passwordauth|kbdinter|usepam|allow|deny|maxstartups|persource)/i.test(l)).join(', '));
+    console.log(quiet('log', 'show', '--last', '1m', '--style', 'compact', '--info', '--predicate', 'process BEGINSWITH "sshd"').split('\n').slice(-25).join('\n'));
+  }
   must(r.ok && String(r.output).trim() === user, r.error ?? `answered ${r.output}`);
 });
 await step('the client for Windows servers starts', async () => {
