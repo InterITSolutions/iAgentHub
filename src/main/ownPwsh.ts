@@ -35,6 +35,11 @@ export function findOwnPwsh(dir: string): string | null {
   return null;
 }
 
+/** Microsoft writes its list of checksums as UTF-16, and may change that. */
+function plainText(b: Buffer): string {
+  return (b[0] === 0xff && b[1] === 0xfe ? b.toString('utf16le') : b.toString('utf8')).replace(/^\uFEFF/, '');
+}
+
 export interface OwnPwshDeps {
   platform: string;
   arch: string;
@@ -57,7 +62,7 @@ export async function installOwnPwsh(dir: string, d: OwnPwshDeps): Promise<strin
   const version = String(info.ReleaseTag ?? '').replace(/^v/, '');
   if (!FOLDER.test(version) || pwshTooOld(version)) throw new Error('Microsoft names no version of PowerShell that fits. Try again later.');
   const name = `powershell-${version}-${os}-${arch}.tar.gz`;
-  const sums = await (await get(`${RELEASES}/v${version}/hashes.sha256`)).text();
+  const sums = plainText(Buffer.from(await (await get(`${RELEASES}/v${version}/hashes.sha256`)).arrayBuffer()));
   const want = sums.split(/\r?\n/).map((l) => l.trim().split(/\s+\*?/)).find((x) => x[1] === name)?.[0]?.toLowerCase();
   if (!want || !/^[0-9a-f]{64}$/.test(want)) throw new Error('The checksum of the PowerShell package is missing. Try again later.');
 
