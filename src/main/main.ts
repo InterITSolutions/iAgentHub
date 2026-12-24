@@ -10,6 +10,8 @@ import { WorkflowTriggerManager } from './workflowTriggers';
 import type { WebhookSettings, WorkflowTriggers } from '../shared/workflowTriggers';
 import type { Workflow, RemoteChatAction, RemoteChatStart, AccessState, CreateOptions, DataChunk, HooksState, HubSession, NewChatOptions, Prefs, ResumeOptions, SoundKind } from '../shared/types';
 import { git, gitCommit, gitDiff, gitInit, gitPush, gitState } from './git';
+import { gitCommitDetails, gitCommitDiff, gitHistory } from './gitHistory';
+import { checkFolder, makeFolder } from './newFolder';
 import { localDay } from '../shared/activityDate';
 import type { AccessChoice, AccessMode, AccessRequest, FileContent, GoogleKey, MailSignature, OwnLlmInput, SavedWindow, TermSize, WindowInfo, WindowKind } from '../shared/types';
 
@@ -69,6 +71,7 @@ import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './ho
 import { defaultDataDir, defaultProjectsRoot } from './paths';
 import { PrefsStore } from './prefs';
 import { listProjects } from './projects';
+import { computerName } from './computerName';
 import { chatFiles, copyFiles, folderNameProblem, inFolder, movedPrompt, moveChatPrompt } from './moveChat';
 import { SessionManager } from './sessions';
 import { onHostGone, recentOutput } from './ptyclient';
@@ -77,7 +80,7 @@ import { StorageManager } from './storage';
 import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, searchTranscripts, warmCodexHistory } from './transcripts';
 import { CLAUDE_DIR, PROJECTS_DIR } from './paths';
 import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, registerMediaScheme, saveForAgent } from './media';
-import { DeviceManager, type Collection, type ControlChat } from './devices/devices';
+import { DeviceManager, LeftClosed, type Collection, type ControlChat } from './devices/devices';
 import { keepOnce } from './devices/syncdata';
 import type { MailSignature as Signature, SyncOptions } from '../shared/types';
 
@@ -1360,6 +1363,8 @@ async function init() {
     }),
     openConversations: () => manager.openConversations(),
     closeConversation: (kind, id) => manager.closeConversation(kind, id),
+    busyConversation: (kind, id) => manager.busyConversation(kind, id),
+    reopenConversation: (kind, id, goOn) => manager.reopenConversation(kind, id, goOn),
     localProjects: () => [...new Set([...manager.list().map((s) => s.cwd), prefs.data.lastCwd ?? ''].filter(Boolean))],
     projectsRoot: () => prefs.data.projectsRoot || defaultProjectsRoot(),
     conversationsChanged: () => {
@@ -2078,13 +2083,33 @@ async function viaMain(what: 'access' | 'imon', s: HubSession, args: Record<stri
 }
 
 /**
- * Switching computers: every chat open on that computer closes there and its latest state comes here. Returns the
- * chats here to start again, in the order that keeps their structure (one that opened others first, a team's manager
- * before its workers), and what did not work, for the user to decide.
+ * Switching computers. The list of what was open there is written down first, so it is never lost; then the chats come
+ * one folder after the other. What does not work for one stays open there, and the others go on.
  */
-async function takeOverAll(where: string): Promise<{ ids: string[]; missing: number; waiting?: string[]; problems?: string }> {
+const takeOverFile = () => path.join(app.getPath('userData'), 'takeover.json');
+interface TakeOverList {
+  where: string;
+  at: number;
+  /**
+   * asked: the other computer was asked to close it and has not answered yet; closed: it is closed there and not started here.
+   * With closed: the commit its work is, whether it was in the middle of it, and ready: its state and its work are here.
+   */
+  items: { id: string; name: string; state: 'there' | 'asked' | 'closed' | 'started' | 'stayed'; error?: string; work?: import('./devices/handover').WorkAt; busy?: boolean; ready?: boolean }[];
+}
+/** Being taken over right now, so not left over from an earlier time. */
+const takingOver = new Set<string>();
+let takeOverList: TakeOverList | undefined;
+function saveTakeOver() {
+  try {
+    if (takeOverList) fs.writeFileSync(takeOverFile(), JSON.stringify(takeOverList, null, 1), 'utf8');
+  } catch (e) {
+    console.error('[takeover] list not saved', e);
+  }
+}
+
+function takeOverPlan(where: string): import('../shared/types').TakeOverPlan {
   const there = devices.openElsewhere().find((p) => p.name === where);
-  if (!there) return { ids: [], missing: 0 };
+  if (!there) return { groups: [], missing: 0 };
   const keys = new Set(there.keys.map((k) => k.toLowerCase()));
   const all = manager.list();
   const key = (s: HubSession) => `${asAgent(s.agent)}:${String(s.claudeSessionId ?? '').toLowerCase()}`;
@@ -2097,20 +2122,114 @@ async function takeOverAll(where: string): Promise<{ ids: string[]; missing: num
     }
     return d;
   };
+  // Keeps their structure: one that opened others first, a team's manager before its workers.
   mine.sort((a, b) => depth(a) - depth(b) || (a.team?.role === 'manager' ? 0 : 1) - (b.team?.role === 'manager' ? 0 : 1) || a.createdAt - b.createdAt);
-  let problems: string | undefined;
-  try {
-    await devices.takeOverMany(
-      mine.map((s) => ({ kind: asAgent(s.agent), id: s.claudeSessionId })),
-      (text) => send('hub:takeOverProgress', { where, text }),
-    );
-  } catch (e) {
-    problems = (e as Error).message;
+  // Chats that share a folder with Git or synced files come together: one still working there would change its files
+  // while the other works here.
+  const groups = new Map<string, HubSession[]>();
+  for (const s of mine) {
+    const dir = s.worktreePath || s.cwd;
+    const shared = !!s.worktreePath || fs.existsSync(path.join(dir, '.git')) || devices.sharesFiles(there.peerId, dir);
+    const k = shared ? dir.toLowerCase() : s.id;
+    groups.set(k, [...(groups.get(k) ?? []), s]);
   }
   const missing = keys.size - mine.length;
   // Chats not in the list here yet: mostly because their project has no folder on this computer.
   const waiting = missing ? devices.waitingProjects(where) : [];
-  return { ids: mine.map((s) => s.id), missing, ...(waiting.length ? { waiting } : {}), ...(problems ? { problems } : {}) };
+  const working = new Set(devices.remoteChats().filter((c) => c.peerId === there.peerId && c.status === 'working').map((c) => `${c.agent}:${c.name}`));
+  const chat = (s: HubSession) => ({
+    id: s.id,
+    name: displayName(s),
+    agent: asAgent(s.agent),
+    project: path.basename(s.cwd.replace(/[\\/]\.claude[\\/]worktrees[\\/].*$/, '')) || s.cwd,
+    ...(s.group ? { group: s.group } : {}),
+    ...(working.has(`${asAgent(s.agent)}:${displayName(s)}`) ? { working: true } : {}),
+  });
+  return { groups: [...groups.values()].map((g) => g.map(chat)), missing, ...(waiting.length ? { waiting } : {}) };
+}
+
+function takeOverBegin(where: string, ids: string[]) {
+  const pick = new Set(ids);
+  const items = takeOverPlan(where).groups.flat();
+  takeOverList = { where, at: Date.now(), items: items.map((x) => ({ id: x.id, name: x.name, state: pick.has(x.id) ? 'there' : 'stayed' })) };
+  saveTakeOver();
+}
+
+function markTakeOver(ids: string[], state: TakeOverList['items'][number]['state'], error?: string) {
+  for (const x of takeOverList?.items ?? []) if (ids.includes(x.id)) Object.assign(x, { state, error });
+  saveTakeOver();
+}
+
+/** The chats of one folder: closed there when their work is on Git, and brought here. Returns the ones to tell to go on. */
+async function takeOverGroup(where: string, ids: string[]): Promise<string[]> {
+  const there = devices.openElsewhere().find((p) => p.name === where);
+  const list = manager.list().filter((s) => ids.includes(s.id) && s.claudeSessionId);
+  const key = (s: HubSession) => `${asAgent(s.agent)}:${s.claudeSessionId.toLowerCase()}`;
+  const item = (s: HubSession) => takeOverList?.items.find((x) => x.id === s.id);
+  for (const id of ids) takingOver.add(id);
+  try {
+    if (!there) throw new Error(`${where} is not connected.`);
+    markTakeOver(ids, 'asked');
+    const busy = new Set(
+      await devices.takeOverFolder(
+        there.peerId,
+        list.map((s) => ({ kind: asAgent(s.agent), id: s.claudeSessionId })),
+        (text) => send('hub:takeOverProgress', { where, text }),
+        // Written down at once: if iAgentHub ends now, they are offered when it starts again.
+        (busyThere, at) => {
+          for (const s of list) Object.assign(item(s) ?? {}, { work: at[key(s)], busy: busyThere.includes(key(s)), ready: false });
+          markTakeOver(ids, 'closed');
+        },
+      ),
+    );
+    for (const s of list) Object.assign(item(s) ?? {}, { ready: true });
+    markTakeOver(ids, 'closed');
+    return list.filter((s) => busy.has(key(s))).map((s) => s.id);
+  } catch (e) {
+    markTakeOver(ids, e instanceof LeftClosed && e.closed ? 'closed' : 'stayed', (e as Error).message);
+    throw e;
+  } finally {
+    for (const id of ids) takingOver.delete(id);
+  }
+}
+
+/** Chats of the last take-over that closed there and did not start here, for example because iAgentHub was closed meanwhile. */
+function takeOverLeft(): { where: string; items: { id: string; name: string; error: string }[] } | null {
+  try {
+    takeOverList ??= JSON.parse(fs.readFileSync(takeOverFile(), 'utf8')) as TakeOverList;
+  } catch {
+    return null;
+  }
+  const { where } = takeOverList;
+  const closed = new Map(manager.list().filter((s) => !s.alive && !takingOver.has(s.id)).map((s) => [s.id, s]));
+  const items = (takeOverList.items ?? [])
+    .filter((x) => (x.state === 'closed' || x.state === 'asked') && closed.has(x.id) && !devices?.openOn(closed.get(x.id)!.claudeSessionId))
+    .map((x) => ({
+      id: x.id,
+      name: x.name,
+      error: x.error || (x.state === 'closed' ? 'It closed on the other computer and was not started here yet.' : `iAgentHub ended here before ${where} answered, so it may be closed there.`),
+    }));
+  return items.length ? { where, items } : null;
+}
+
+/** Starts such a chat here, after what was still missing of the take-over is done. */
+async function takeOverAgain(id: string, cols: number, rows: number) {
+  const s = manager.list().find((x) => x.id === id);
+  const x = takeOverList?.items.find((i) => i.id === id);
+  if (!s || !x) throw new Error('This chat is not in the list any more.');
+  if (takingOver.has(id)) throw new Error('It is being brought here already.');
+  if (s.alive) return markTakeOver([id], 'started');
+  const { where } = takeOverList!;
+  takingOver.add(id);
+  try {
+    if (!x.ready && s.claudeSessionId) await devices.finishTakeOver(where, { kind: asAgent(s.agent), id: s.claudeSessionId }, x.work, (text) => send('hub:takeOverProgress', { where, text }));
+    x.ready = true;
+    manager.restart(id, cols, rows);
+    markTakeOver([id], 'started');
+    if (x.busy) manager.goOnFrom(id, where.slice(0, 80));
+  } finally {
+    takingOver.delete(id);
+  }
 }
 
 /** Claude asking to use a server. Only instances this app started may ask. */
@@ -2472,7 +2591,7 @@ function chatAlive(id: string) {
 
 function waitingOnDesktop(kind: string) {
   if (!worker || runtime.attached()) return;
-  const text = kind + ' waits for approval on ' + os.hostname() + '. Open iAgentHub there to answer.';
+  const text = kind + ' waits for approval on ' + (devices?.name ?? computerName()) + '. Open iAgentHub there to answer.';
   console.info('[worker]', kind, 'waits for local approval');
   void telegram.workflowMessage(text).catch(() => console.warn('[worker] Could not send the approval notice.'));
 }
@@ -2570,7 +2689,7 @@ async function handleNotes(c: AccessCall & { method: string }): Promise<{ status
   const pin = String(c.headers['x-pin'] ?? '').trim() === '1';
   let n;
   try {
-    n = notes.add(me.cwd, c.body, { agent: asAgent(me.agent), chat: displayName(me), device: devices?.name ?? os.hostname(), pinned: pin });
+    n = notes.add(me.cwd, c.body, { agent: asAgent(me.agent), chat: displayName(me), device: devices?.name ?? computerName(), pinned: pin });
   } catch (e) {
     return { status: 409, text: (e as Error).message };
   }
@@ -2728,40 +2847,47 @@ async function projectTarget(to: { project?: string; newProject?: string }, crea
   return { dir: hit.path, creates: false };
 }
 
-/** A chat of this computer in No project that may be moved now. */
+/** A chat of this computer that may be moved into a project now. */
 function movable(id: string): HubSession {
   const s = manager.list().find((x) => x.id === id);
   if (!s || controlId(id) || !s.managed) throw new Error('That chat is not on this computer’s list.');
-  if (!inFolder(s.cwd, noProjectDir())) throw new Error('Only a chat in No project can be moved into a project.');
   // Their limits (a role that only reads, a Cross-check, a team, a chat another one opened) would not go with it.
   if (s.team || s.reviewerOf || s.role?.readOnly || (s.openedBy && !s.openedBy.byUser)) throw new Error('This chat can not be moved: it is a team, Cross-check or read-only chat, or another chat opened it.');
   if (s.alive && s.status === 'working') throw new Error('It is working. Wait until it is done, then move it.');
   return s;
 }
 
-/** The files a No project chat made, leaving out the ones other chats there edited. */
-function movableFiles(s: HubSession) {
+/** The files a No project chat made, leaving out the ones other chats there edited. Any other folder is not searched: it can be the whole user folder. */
+function movableFiles(s: HubSession): { files: string[]; bytes: number; more: boolean } {
   const scratch = noProjectDir();
+  if (!inFolder(s.cwd, scratch)) return { files: [], bytes: 0, more: false };
   const others = manager.list().filter((x) => x.id !== s.id && inFolder(x.cwd, scratch)).flatMap((x) => undo.files(x.id));
   return chatFiles(scratch, s.createdAt, undo.files(s.id), others);
+}
+
+function notThere(s: HubSession, dir: string) {
+  if (inFolder(s.cwd, dir) && inFolder(dir, s.cwd)) throw new Error('It is in this project already.');
 }
 
 async function movePreview(id: string, to: { project?: string; newProject?: string }): Promise<MovePreview> {
   const s = movable(id);
   const { dir, creates } = await projectTarget(to, false);
+  notThere(s, dir);
   const f = movableFiles(s);
-  return { chat: displayName(s), folder: path.basename(dir), path: dir, creates, files: f.files, more: f.more, bytes: f.bytes };
+  return { chat: displayName(s), from: inFolder(s.cwd, noProjectDir()) ? undefined : s.cwd, folder: path.basename(dir), path: dir, creates, files: f.files, more: f.more, bytes: f.bytes };
 }
 
 /**
- * Moves a No project chat into a project: its files are copied there (never over a file that is there), a chat with
- * the same agent and model goes on there with what was said, and this one is closed. only: the files to take, from
+ * Moves a chat into a project: the files of a No project chat are copied there (never over a file that is there; those
+ * of any other chat stay in its folder), a chat with the same agent and model goes on there with what was said, and this one is closed. only: the files to take, from
  * the preview's list; all of them when left out.
  */
 async function moveChat(id: string, to: { project?: string; newProject?: string }, only?: string[]): Promise<MoveResult> {
   const s = movable(id);
   const { dir } = await projectTarget(to, true);
+  notThere(s, dir);
   const scratch = noProjectDir();
+  const outside = !inFolder(s.cwd, scratch);
   const found = movableFiles(s).files;
   const pick = Array.isArray(only) ? found.filter((f) => only.includes(f)) : found;
   const { copied, skipped } = copyFiles(scratch, dir, pick);
@@ -2780,7 +2906,7 @@ async function moveChat(id: string, to: { project?: string; newProject?: string 
     // Its role and who opened it go with it.
     role: s.role,
     openedBy: s.openedBy,
-    prompt: movedPrompt({ from: label, folder: dir, oldFolder: scratch, copied, skipped, said, file }),
+    prompt: movedPrompt({ from: label, folder: dir, oldFolder: outside ? s.cwd : scratch, outside, copied, skipped, said, file }),
     cols: 140,
     rows: 38,
   });
@@ -2790,7 +2916,7 @@ async function moveChat(id: string, to: { project?: string; newProject?: string 
 }
 
 /**
- * The agent of a No project chat asks to move it into a project, because the user told it to: Move to a project opens
+ * The agent of a chat (one in No project is told how) asks to move it into a project, because the user told it to: Move to a project opens
  * in the window with that project chosen, and the user confirms there.
  */
 async function moveAsked(hubId: string, token: string, method: string, body: string): Promise<{ status: number; text: string }> {
@@ -3006,6 +3132,9 @@ function registerIpc() {
   );
   ipcMain.handle('hub:gitPush', (_e, cwd: string) => gitPush(String(cwd)));
   ipcMain.handle('hub:gitDiff', (_e, cwd: string, file: string, code: string) => gitDiff(String(cwd), String(file), String(code)));
+  ipcMain.handle('hub:gitHistory', (_e, cwd: string, all: boolean, limit: number) => gitHistory(String(cwd), !!all, Number(limit)));
+  ipcMain.handle('hub:gitCommitDetails', (_e, cwd: string, hash: string) => gitCommitDetails(String(cwd), String(hash)));
+  ipcMain.handle('hub:gitCommitDiff', (_e, cwd: string, hash: string, file: string, from?: string) => gitCommitDiff(String(cwd), String(hash), String(file), from ? String(from) : undefined));
   ipcMain.handle('hub:readFile', (_e, p: string) => readFileFor(String(p)));
   ipcMain.handle('hub:fileMtime', (_e, p: string) => {
     if (isNetworkPath(p)) return 0;
@@ -3133,11 +3262,11 @@ function registerIpc() {
   });
   ipcMain.handle('hub:projectNotes', () => notes.groups());
   ipcMain.handle('hub:addProjectNote', (_e, project: string, name: string, text: string) => {
-    notes.addTo(String(project ?? ''), String(name ?? ''), String(text ?? ''), { device: devices?.name ?? os.hostname() });
+    notes.addTo(String(project ?? ''), String(name ?? ''), String(text ?? ''), { device: devices?.name ?? computerName() });
     return notes.groups();
   });
   ipcMain.handle('hub:addProjectNoteFor', (_e, cwd: string, text: string) => {
-    notes.add(path.resolve(String(cwd ?? '')), String(text ?? ''), { device: devices?.name ?? os.hostname() });
+    notes.add(path.resolve(String(cwd ?? '')), String(text ?? ''), { device: devices?.name ?? computerName() });
     return notes.groups();
   });
   ipcMain.handle('hub:editProjectNote', (_e, id: string, text: string) => {
@@ -3528,7 +3657,20 @@ function registerIpc() {
   );
   ipcMain.handle('hub:resume', (_e, o: ResumeOptions) => manager.resume(o));
   ipcMain.handle('hub:restart', (_e, id: string, cols: number, rows: number) => manager.restart(id, cols, rows));
-  ipcMain.handle('hub:takeOverAll', (_e, where: string) => takeOverAll(String(where ?? '')));
+  ipcMain.handle('hub:takeOverPlan', (_e, where: string) => takeOverPlan(String(where ?? '')));
+  ipcMain.handle('hub:takeOverBegin', (_e, where: string, ids: string[]) => takeOverBegin(String(where ?? ''), Array.isArray(ids) ? ids.map(String) : []));
+  ipcMain.handle('hub:takeOverGroup', (_e, where: string, ids: string[]) => takeOverGroup(String(where ?? ''), Array.isArray(ids) ? ids.map(String) : []));
+  ipcMain.handle('hub:takeOverStarted', (_e, id: string, goOnFrom?: string, error?: string) => {
+    markTakeOver([String(id)], error ? 'closed' : 'started', error ? String(error).slice(0, 2000) : undefined);
+    if (!error && goOnFrom) manager.goOnFrom(String(id), String(goOnFrom).slice(0, 80));
+  });
+  ipcMain.handle('hub:takeOverLeft', () => takeOverLeft());
+  ipcMain.handle('hub:takeOverAgain', (_e, id: string, cols: number, rows: number) => takeOverAgain(String(id), Number(cols), Number(rows)));
+  ipcMain.handle('hub:takeOverForget', () => {
+    takeOverLeft();
+    for (const x of takeOverList?.items ?? []) if ((x.state === 'closed' || x.state === 'asked') && !takingOver.has(x.id)) x.state = 'stayed';
+    saveTakeOver();
+  });
   ipcMain.handle('hub:kill', (_e, id: string) => manager.kill(id));
   ipcMain.handle('hub:remove', (_e, id: string) => {
     const r = manager.remove(id);
@@ -3588,6 +3730,8 @@ function registerIpc() {
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   });
+  ipcMain.handle('hub:checkFolder', (_e, folder: string) => checkFolder(String(folder ?? ''), fullPrefs().projectsRoot!));
+  ipcMain.handle('hub:makeFolder', (_e, folder: string) => makeFolder(String(folder ?? ''), fullPrefs().projectsRoot!));
   ipcMain.handle('hub:newProject', (_e, raw: string, where?: string) => {
     const name = String(raw ?? '').trim();
     if (!name) throw new Error('Give the project a name.');

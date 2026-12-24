@@ -117,11 +117,11 @@ export function copyFiles(from: string, to: string, files: string[]): { copied: 
 }
 
 /** The first message of the chat that goes on in the project. */
-export function movedPrompt(o: { from: string; folder: string; oldFolder: string; copied: string[]; skipped: string[]; said: string; file?: string }): string {
+export function movedPrompt(o: { from: string; folder: string; oldFolder: string; /** It was not in No project: its files stay there. */ outside?: boolean; copied: string[]; skipped: string[]; said: string; file?: string }): string {
   const list = (l: string[]) => l.slice(0, 60).map((f) => `- ${f}`).join('\n') + (l.length > 60 ? `\n- … and ${l.length - 60} more` : '');
   return (
-    `The user moved the chat "${o.from}" from iAgentHub's No project folder into the project folder ${o.folder}, so the work goes on here.` +
-    (o.copied.length ? ` These files were copied here from ${o.oldFolder} (the originals stay there):\n${list(o.copied)}\n` : ' No files were copied.\n') +
+    `The user moved the chat "${o.from}" from ${o.outside ? `the folder ${o.oldFolder}` : "iAgentHub's No project folder"} into the project folder ${o.folder}, so the work goes on here.` +
+    (o.outside ? ` Its files were not copied: they are still in ${o.oldFolder}. Read them there when you need them, and ask the user before you copy, change or move any of them.\n` : o.copied.length ? ` These files were copied here from ${o.oldFolder} (the originals stay there):\n${list(o.copied)}\n` : ' No files were copied.\n') +
     (o.skipped.length ? `These were not copied, because a file with that name is already here or it could not be read:\n${list(o.skipped)}\n` : '') +
     (o.said
       ? `\nWhat was said there at the end (the user and the agent, oldest first, long messages shortened):\n\n---\n${o.said}\n---\n`

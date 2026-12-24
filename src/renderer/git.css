@@ -1,0 +1,104 @@
+/* Git window, History: the branches as lines on the left, the chosen commit on the right. */
+.g0 { --g: #56c2e6; } .g1 { --g: #b79cff; } .g2 { --g: #74d39a; } .g3 { --g: #f08fb8; }
+.g4 { --g: #e3a765; } .g5 { --g: #8fa2ff; } .g6 { --g: #62d0c3; } .g7 { --g: #c9cf6d; }
+
+.gh { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.gh-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.gh-head .segmented button { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-legend { display: flex; gap: 16px; font-size: 11.5px; color: var(--text-3); }
+.gh-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.gh-legend .k { width: 10px; height: 10px; border-radius: 50%; background: var(--text-2); }
+.gh-legend .k.k-merge { background: radial-gradient(circle, var(--text-2) 0 2px, transparent 2.5px); border: 2px solid var(--text-2); width: 12px; height: 12px; }
+.gh-legend .k.k-head { box-shadow: 0 0 0 3px rgba(165, 168, 174, 0.28); margin: 0 3px; }
+
+.gh-split { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); height: min(60vh, 660px); min-height: 320px; border: 1px solid var(--line); border-radius: var(--radius-m); overflow: hidden; background: var(--ink-0); }
+.gh-list { overflow-y: auto; min-height: 0; padding-bottom: 10px; }
+.gh-side { overflow-y: auto; min-height: 0; border-left: 1px solid var(--line); background: var(--ink-1); }
+
+.gh-day { display: flex; align-items: center; height: 26px; font-size: 11.5px; font-weight: 600; color: var(--text-3); }
+.gh-row { display: flex; align-items: center; width: 100%; padding: 0 12px 0 0; border: 0; background: none; text-align: left; cursor: pointer; }
+.gh-row:hover { background: var(--ink-2); }
+.gh-row.on { background: var(--ink-3); }
+.gh-row:focus-visible { outline-offset: -2px; }
+.gg { flex: none; display: block; }
+.gl { fill: none; stroke: var(--g); stroke-width: 2; opacity: 0.8; }
+.gl.dashed { stroke-dasharray: 3 4; opacity: 0.6; }
+.dot { fill: var(--g); }
+.dot.merge { fill: var(--ink-0); stroke: var(--g); stroke-width: 2; }
+.gh-row.on .dot.merge, .gh-row.on .dot.work { fill: var(--ink-3); }
+.dot.work { fill: var(--ink-0); stroke: var(--text-3); stroke-width: 2; stroke-dasharray: 2.5 2.5; }
+.core { fill: var(--g); }
+.halo { fill: var(--g); opacity: 0.25; }
+
+.gh-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.gh-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.gh-subject { font-weight: 500; font-size: 13px; }
+.gh-subject.merge { font-weight: 400; color: var(--text-2); }
+.gh-subject.merge b { font-weight: 500; color: var(--text); }
+.gh-subject .arrow { color: var(--text-3); }
+.gh-row .gh-subject { flex: 0 1 auto; min-width: 90px; }
+.gh-row.work .gh-subject { color: var(--waiting); }
+.gh-meta { display: flex; gap: 12px; font-size: 11.5px; color: var(--text-3); white-space: nowrap; min-width: 0; }
+.unpushed { color: var(--waiting); }
+.gh-more { margin: 10px 14px 0; }
+
+.merge-icon { fill: none; stroke: currentColor; stroke-width: 1.5; flex: none; }
+.merge-tag { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 0 7px 0 5px; height: 19px; border-radius: 4px; font-size: 11px; font-weight: 600; background: rgba(183, 156, 255, 0.15); color: #cdbbff; }
+
+.ref { flex: 0 1 auto; min-width: 34px; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 17px; padding: 0 7px; border-radius: 9px; color: var(--g, var(--text-2)); border: 1px solid color-mix(in srgb, var(--g, var(--text-3)) 50%, transparent); }
+.ref.current { background: var(--g, var(--working)); border-color: var(--g, var(--working)); color: #0b0c0e; font-weight: 600; }
+.ref.remote { border-style: dashed; }
+.ref.tag { border-radius: 3px; color: var(--text-2); border-color: var(--ink-4); background: var(--ink-3); }
+.ref i { font-style: normal; font-weight: 400; opacity: 0.7; margin-left: 5px; }
+
+.gd { padding: 14px 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+.gd-top { display: flex; align-items: center; gap: 10px; font-size: 12px; min-width: 0; }
+.gd-kind { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 4px; background: var(--ink-4); }
+.gd-kind.merge { background: rgba(183, 156, 255, 0.15); color: #cdbbff; }
+.gd-hash { margin-left: auto; border: 0; background: none; padding: 2px 4px; border-radius: 4px; color: var(--text-3); font-family: 'JetBrains Mono', Consolas, monospace; font-size: 11.5px; cursor: pointer; }
+.gd-hash:hover { background: var(--ink-3); color: var(--text); }
+.gd h3 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.gd h4 { margin: 6px 0 6px; font-size: 12px; font-weight: 600; color: var(--text-2); display: flex; align-items: center; gap: 10px; }
+.gd-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); line-height: 1.5; }
+.gd-note { margin: 0; font-size: 12px; color: var(--waiting); }
+.gh-side > .gd-note { padding: 12px 16px 0; }
+.gd-flow { display: flex; align-items: center; gap: 8px; }
+.gd-flow .ref { max-width: 45%; font-size: 12px; line-height: 21px; padding: 0 10px; border-radius: 11px; }
+.gd-flow .ref:first-child { --g: #b79cff; }
+.gd-arrow { flex: none; position: relative; width: 26px; height: 2px; background: var(--text-3); }
+.gd-arrow::after { content: ''; position: absolute; right: 0; top: -3px; width: 7px; height: 7px; border-top: 2px solid var(--text-3); border-right: 2px solid var(--text-3); transform: rotate(45deg); }
+.gd-sum { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
+.gd .add { color: var(--idle); font-weight: 500; }
+.gd .del { color: var(--error); font-weight: 500; }
+.gd-bar { display: inline-block; width: 64px; height: 5px; border-radius: 3px; background: var(--error); overflow: hidden; }
+.gd-bar > i { display: block; height: 100%; background: var(--idle); }
+.gd ul { list-style: none; margin: 0 -8px; padding: 0; }
+.gd li > button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 8px; border: 0; background: none; border-radius: var(--radius-s); text-align: left; cursor: pointer; min-width: 0; }
+.gd li > button:hover, .gd li.open > button { background: var(--ink-3); }
+.gd-path { flex: 1; font-size: 12.5px; }
+.gd-path small, .gd-brought small { color: var(--text-3); margin-left: 8px; font-size: 11px; }
+.gd-num { flex: none; display: inline-flex; gap: 6px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.gd-brought { border-left: 2px solid rgba(183, 156, 255, 0.4); margin-left: 4px !important; padding-left: 4px !important; }
+.gd-brought li > button { justify-content: space-between; font-size: 12.5px; }
+.gd-brought small { flex: none; }
+/* Here DiffView's colours are for whole lines. */
+.gd-files .diff { max-height: 340px; margin: 4px 8px 8px; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--ink-0); }
+.gd-files .diff .add { color: #a9e8c2; font-weight: 400; }
+.gd-files .diff .del { color: #f6a7ab; font-weight: 400; }
+
+/* A merge that is not finished. */
+.git-op { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: var(--radius-m); border: 1px solid rgba(183, 156, 255, 0.35); background: rgba(183, 156, 255, 0.09); font-size: 12.5px; }
+.git-op .merge-icon { width: 18px; height: 18px; color: #cdbbff; }
+.git-op strong { font-weight: 600; }
+.git-op span { color: var(--text-2); }
+
+@media (max-width: 900px) {
+  .gh-split { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+  .gh-side { border-left: 0; border-top: 1px solid var(--line); }
+}
+
+/* New instance: the folder that is made when it starts. */
+.folder-new { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: var(--radius-m); border: 1px dashed rgba(116, 211, 154, 0.5); background: rgba(116, 211, 154, 0.07); font-size: 12.5px; }
+.folder-new > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.folder-new small { display: block; color: var(--text-2); margin-top: 1px; }
+.folder-new .btn { flex: none; }

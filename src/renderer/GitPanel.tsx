@@ -1,30 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { GitFile, GitState } from '../shared/types';
 import { errorText, hub, isMac } from './api';
+import { DiffView } from './DiffView';
+import { GitHistoryView, MergeIcon } from './GitHistory';
 import { GithubSection } from './GithubPublish';
 import { Modal } from './Modals';
-import { dateLabel, folderName } from './util';
+import { folderName } from './util';
 
-function DiffView({ text }: { text: string }) {
-  const lines = text.split('\n');
-  return (
-    <pre className="diff">
-      {lines.map((l, i) => {
-        let cls = '';
-        if (l.startsWith('+++') || l.startsWith('---') || l.startsWith('diff ') || l.startsWith('index ')) cls = 'meta';
-        else if (l.startsWith('@@')) cls = 'hunk';
-        else if (l.startsWith('+')) cls = 'add';
-        else if (l.startsWith('-')) cls = 'del';
-        return (
-          <span key={i} className={cls}>
-            {l || ' '}
-            {'\n'}
-          </span>
-        );
-      })}
-    </pre>
-  );
-}
+const OPERATION = { merge: 'Merge', rebase: 'Rebase', 'cherry-pick': 'Cherry-pick', revert: 'Revert' } as const;
 
 export function GitModal({ cwd, onClose, onAskClaude, onAsk, onSetup }: { cwd: string; onClose: () => void; onAskClaude?: () => void; onAsk?: (text: string) => void; onSetup: () => void }) {
   const [st, setSt] = useState<GitState | null>(null);
@@ -33,7 +16,8 @@ export function GitModal({ cwd, onClose, onAskClaude, onAsk, onSetup }: { cwd: s
   const [message, setMessage] = useState('');
   const [unchecked, setUnchecked] = useState<Set<string>>(new Set());
   const [view, setView] = useState<{ file: GitFile; text: string } | null>(null);
-  const [tab, setTab] = useState<'changes' | 'history'>('changes');
+  /** Until one is clicked: Changes when there are any, otherwise History. */
+  const [picked, setTab] = useState<'changes' | 'history' | null>(null);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
 
@@ -66,6 +50,14 @@ export function GitModal({ cwd, onClose, onAskClaude, onAsk, onSetup }: { cwd: s
   };
 
   const files = st?.files ?? [];
+  // Decided once, so a commit made meanwhile does not move the window under the hand.
+  const [first, setFirst] = useState<'changes' | 'history' | null>(null);
+  useEffect(() => {
+    if (st?.isRepo) setFirst((f) => f ?? (st.files.length || !st.commits.length ? 'changes' : 'history'));
+  }, [st]);
+  const tab = picked ?? first ?? 'changes';
+  const conflicts = files.filter((f) => f.label === 'Conflict').length;
+  const op = st?.operation;
   const chosen = useMemo(() => files.filter((f) => !unchecked.has(f.path)), [files, unchecked]);
   const needsIdentity = st?.isRepo && (!st.userName || !st.userEmail);
 
@@ -147,6 +139,23 @@ export function GitModal({ cwd, onClose, onAskClaude, onAsk, onSetup }: { cwd: s
                 </>
               ) : null}
             </div>
+            {op && (
+              <div className="git-op" role="status">
+                <MergeIcon />
+                <div>
+                  <strong>{OPERATION[op.kind]} in progress</strong>
+                  {op.subject && <span>: {op.subject}</span>}
+                  <br />
+                  <span>
+                    {conflicts
+                      ? `${conflicts} ${conflicts === 1 ? 'file has' : 'files have'} a conflict: both sides changed the same lines. Choose what stays in ${conflicts === 1 ? 'it' : 'them'}, then commit.`
+                      : op.kind === 'rebase'
+                        ? 'It is finished in the terminal, with git rebase --continue.'
+                        : 'No conflicts are left. Commit to finish it.'}
+                  </span>
+                </div>
+              </div>
+            )}
             <GithubSection cwd={cwd} st={st} onState={setSt} onAsk={onAsk} onSetup={onSetup} />
 
             <div className="tabs">
@@ -154,7 +163,7 @@ export function GitModal({ cwd, onClose, onAskClaude, onAsk, onSetup }: { cwd: s
                 Changes {files.length > 0 && <span className="tab-count">{files.length}</span>}
               </button>
               <button className={tab === 'history' ? 'on' : ''} onClick={() => setTab('history')}>
-                History {st.commits.length > 0 && <span className="tab-count">{st.commits.length}</span>}
+                History
               </button>
             </div>
 
@@ -241,26 +250,7 @@ export function GitModal({ cwd, onClose, onAskClaude, onAsk, onSetup }: { cwd: s
               </div>
             )}
 
-            {tab === 'history' && (
-              <div className="commits">
-                {st.commits.length === 0 && <p className="muted pad">No commits yet. Your first commit saves the current state of the project.</p>}
-                {st.commits.map((c) => (
-                  <div key={c.hash} className="commit">
-                    <span className="commit-subject">{c.subject}</span>
-                    <span className="commit-meta">
-                      <code>{c.short}</code>
-                      <span>{c.author}</span>
-                      <span>{dateLabel(c.date)}</span>
-                      {c.files !== undefined && (
-                        <span>
-                          {c.files} {c.files === 1 ? 'file' : 'files'}
-                        </span>
-                      )}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
+            {tab === 'history' && <GitHistoryView cwd={cwd} st={st} onChanges={() => setTab('changes')} />}
           </>
         )}
         {error && <p className="form-error">{error}</p>}

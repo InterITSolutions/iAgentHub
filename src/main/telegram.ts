@@ -995,7 +995,7 @@ export class TelegramManager extends EventEmitter {
     if (/^(today|danas|heute)$/.test(word)) return this.send(await this.h.today().catch(() => 'Today could not be put together.'));
     if (/^\/today\b/i.test(text)) return this.send(await this.h.today().catch(() => 'Today could not be put together.'));
     if (/^\/help\b/i.test(text))
-      return this.send('Reply to a notification to type into that instance.\n/list (or just "list") shows the instances with numbers.\n/today shows what was done today.\n"chat 2 your text" or "chat <its name> your text" types into that one; in a voice message the number alone works too ("Two, your text"). "chat 2" alone sends your next messages there. /send 2 text and /2 text work too.\n"new chat, Codex, project <name>: your text" (or /new) starts a chat: Claude, Codex, Gemini or an own LLM by its name, in a project, a "new project <name>" or No project. "projects" lists them. "move chat 3 to project <name>" (or /move 3 <name>) moves a No project chat into a project.');
+      return this.send('Reply to a notification to type into that instance.\n/list (or just "list") shows the instances with numbers.\n/today shows what was done today.\n"chat 2 your text" or "chat <its name> your text" types into that one; in a voice message the number alone works too ("Two, your text"). "chat 2" alone sends your next messages there. /send 2 text and /2 text work too.\n"new chat, Codex, project <name>: your text" (or /new) starts a chat: Claude, Codex, Gemini or an own LLM by its name, in a project, a "new project <name>" or No project. "projects" lists them. "move chat 3 to project <name>" (or /move 3 <name>) moves a chat into a project.');
     if (this.data.allowReplies === false) return this.send('Answering from Telegram is turned off in iAgentHub → Settings → Telegram.');
     if (await this.chatsAndProjects(m, text)) return;
     let target: string | undefined;
@@ -1106,10 +1106,12 @@ export class TelegramManager extends EventEmitter {
       await this.send(`It can not be moved: ${(e as Error).message}`);
       return true;
     }
-    const files = p.files.length
-      ? `It copies ${p.files.length === 1 ? '1 file' : `${p.files.length} files`} there: ${p.files.slice(0, 15).join(', ')}${p.files.length > 15 ? ` and ${p.files.length - 15} more (see them with Move to a project in iAgentHub)` : ''}.${p.more ? ' More were left out: too many or too large.' : ''}`
-      : 'It made no files there to copy.';
-    const body = `Move ${p.chat} into ${p.creates ? `a new project "${p.folder}" (the folder is made in your projects folder)` : `the project ${p.folder}`}?\n\n${files} The originals stay in No project. A new chat goes on there with what was said, and this one is closed.`;
+    const files = p.from
+      ? `Its files are not copied: they stay in ${p.from}.`
+      : p.files.length
+        ? `It copies ${p.files.length === 1 ? '1 file' : `${p.files.length} files`} there: ${p.files.slice(0, 15).join(', ')}${p.files.length > 15 ? ` and ${p.files.length - 15} more (see them with Move to a project in iAgentHub)` : ''}.${p.more ? ' More were left out: too many or too large.' : ''}`
+        : 'It made no files there to copy.';
+    const body = `Move ${p.chat} into ${p.creates ? `a new project "${p.folder}" (the folder is made in your projects folder)` : `the project ${p.folder}`}?\n\n${files}${p.from ? '' : ' The originals stay in No project.'} A new chat goes on there with what was said, and this one is closed.`;
     for (const [k, o] of this.moves) if (Date.now() - o.at > HEARD_TTL) this.moves.delete(k);
     const key = randomBytes(6).toString('hex');
     const entry: { id: string; to: { project?: string; newProject?: string }; files: string[]; at: number; messageId?: number; text: string } = { id, to, files: p.files, at: Date.now(), text: body };

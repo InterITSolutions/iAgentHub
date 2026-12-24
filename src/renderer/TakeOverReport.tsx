@@ -7,14 +7,14 @@ export interface TakeOverFailure {
   id: string;
   name: string;
   error: string;
+  /** Still open on the other computer: nothing to start here. */
+  there?: boolean;
 }
 
 /**
- * What Take over all has to say: before the chats start, what the other computer has not pushed (the user decides);
- * after, every chat that did not start and every project still waiting, grouped by why, each with how to fix it.
+ * What Take over has to say at the end: every chat that did not start and every project still waiting, grouped by why, each with how to fix it.
  */
 export type TakeOverReportData =
-  | { kind: 'ask'; where: string; problems: string; answer: (start: boolean) => void }
   | { kind: 'done'; where: string; started: number; failed: TakeOverFailure[]; waiting?: string[]; notListed?: number };
 
 /** The project folder named by "The project folder here (…) is empty", for Get from Git. */
@@ -31,43 +31,6 @@ export function TakeOverReport({
   restart: (id: string) => Promise<void>;
   openDevices: () => void;
 }) {
-  if (data.kind === 'ask') {
-    const close = () => {
-      data.answer(false);
-      onClose();
-    };
-    return (
-      <Modal title={`Before the chats start here`} onClose={close} wide>
-        <div className="takeover">
-          <p className="takeover-lead">Some work on {data.where} is not on the Git server, so it would not be here. Fix it there, or start the chats here without it.</p>
-          <div className="takeover-list">
-            {data.problems
-              .split(/\n{2,}/)
-              .filter((p) => p.trim())
-              .map((p, i) => (
-                <div key={i} className="takeover-group">
-                  <p className="takeover-why">{p}</p>
-                </div>
-              ))}
-          </div>
-          <div className="takeover-actions">
-            <button className="btn" onClick={close}>
-              Not now
-            </button>
-            <button
-              className="btn primary"
-              onClick={() => {
-                data.answer(true);
-                onClose();
-              }}
-            >
-              Start them anyway
-            </button>
-          </div>
-        </div>
-      </Modal>
-    );
-  }
   return <DoneReport data={data} onClose={onClose} restart={restart} openDevices={openDevices} />;
 }
 
@@ -125,15 +88,16 @@ function DoneReport({
           {groups.map(({ error, list }) => {
             const st = state[error] ?? {};
             const dir = emptyFolder(error);
+            const there = list.every((f) => f.there);
             return (
               <div key={error} className={`takeover-group ${st.done ? 'done' : ''}`}>
                 <p className="takeover-why">{error}</p>
                 <p className="takeover-chats">
-                  {list.length === 1 ? 'Chat' : `${list.length} chats`}: {list.map((f) => f.name).join(', ')}
+                  {there ? `Not taken over from ${data.where}. ` : ''}{list.length === 1 ? 'Chat' : `${list.length} chats`}: {list.map((f) => f.name).join(', ')}
                 </p>
                 {st.note && <p className="takeover-note">{st.note}</p>}
                 {st.err && <p className="takeover-note err-text">{st.err}</p>}
-                {!st.done && (
+                {!st.done && !there && (
                   <div className="takeover-row">
                     {dir && !st.fixed && (
                       <button className="btn small primary" disabled={!!st.busy} onClick={() => void getFromGit(error, dir)}>
@@ -151,7 +115,7 @@ function DoneReport({
           {!!data.waiting?.length && (
             <div className="takeover-group">
               <p className="takeover-why">
-                Their project has no folder on this computer yet: {data.waiting.join(', ')}. To fix it: in Settings → Devices → Projects not found on this computer, choose Get from Git for a project with Git (Create here only makes an empty folder), or choose its folder. Then Take over all again.
+                Their project has no folder on this computer yet: {data.waiting.join(', ')}. To fix it: in Settings → Devices → Projects not found on this computer, choose Get from Git for a project with Git (Create here only makes an empty folder), or choose its folder. Then Take over again.
               </p>
               <div className="takeover-row">
                 <button className="btn small primary" onClick={openDevices}>
@@ -163,7 +127,7 @@ function DoneReport({
           {!data.waiting?.length && !!data.notListed && (
             <div className="takeover-group">
               <p className="takeover-why">
-                {data.notListed} open there {data.notListed === 1 ? 'is' : 'are'} not in the list here yet: their conversation has not come here. To fix it: Sync now in Settings → Devices, then Take over all again.
+                {data.notListed} open there {data.notListed === 1 ? 'is' : 'are'} not in the list here yet: their conversation has not come here. To fix it: Sync now in Settings → Devices, then Take over again.
               </p>
               <div className="takeover-row">
                 <button className="btn small primary" onClick={openDevices}>

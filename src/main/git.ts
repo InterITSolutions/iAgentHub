@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { GitCommit, GitFile, GitState } from '../shared/types';
+import { gitOperation } from './gitHistory';
 
 export function git(cwd: string, args: string[], timeout = 20_000): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -134,6 +135,7 @@ export async function gitState(cwd: string): Promise<GitState> {
       st.commits.push(c);
     }
   }
+  st.operation = await gitOperation(root);
   st.remote = await optional(cwd, ['remote', 'get-url', 'origin']);
   const counts = await optional(cwd, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}']);
   if (counts) {

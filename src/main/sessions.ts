@@ -17,7 +17,8 @@ import { codexCommand } from './setup';
 import { findGeminiTranscript, geminiBrainDir, geminiCommand, geminiFirstMessage, geminiPersonText, geminiTurns, readGeminiInfo, rememberGeminiFolder, writeGeminiSessionSettings, type GeminiApprovals } from './gemini';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 import { withCompact } from './compact';
-import { GO_ON, hasOpenTasks } from './cutoff';
+import { healCodexRoots } from './codexRoots';
+import { GO_ON, hasOpenTasks, movedOn } from './cutoff';
 import { notesPrompt } from './notes';
 import { rolePrompt } from './roles';
 import { findTranscript, readTranscriptInfo, UsageTracker } from './transcripts';
@@ -60,6 +61,8 @@ interface Entry {
   /** A hook arrived since the process started. */
   sawHook?: boolean;
   trustWaiting?: boolean;
+  /** Its question began to show and the choice below it is not there yet. */
+  trustPart?: NodeJS.Timeout;
   remoteScreen?: AgentQuestionScreen;
   /** The trust question of this run was answered, by iAgentHub or by the user. */
   trustAnswered?: boolean;
@@ -1034,7 +1037,14 @@ export class SessionManager extends EventEmitter {
       if (!UUID_RE.test(sessionId)) throw new Error('Invalid conversation id.');
       const model = m.model && MODEL_RE.test(m.model) ? ['-m', m.model] : [];
       if (m.reviewerOf || m.role?.readOnly) model.push('-s', 'read-only');
-      return findCodexRollout(sessionId) ? ['resume', sessionId, ...model] : model;
+      const rollout = findCodexRollout(sessionId);
+      if (!rollout) return model;
+      try {
+        healCodexRoots(rollout, this.runDir(m));
+      } catch (err) {
+        console.error('[codex] folder of the conversation', sessionId, (err as Error).message);
+      }
+      return ['resume', sessionId, ...model];
     }
     if (!UUID_RE.test(sessionId)) throw new Error('Invalid conversation id.');
     const model = m.model && MODEL_RE.test(m.model) ? ['--model', m.model] : [];
@@ -1160,6 +1170,8 @@ export class SessionManager extends EventEmitter {
     e.sawHook = false;
     e.trustWaiting = false;
     e.trustAnswered = false;
+    clearTimeout(e.trustPart);
+    e.trustPart = undefined;
     e.spawnedAt = Date.now();
     e.draft = false;
     e.hubDraft = false;
@@ -1508,9 +1520,22 @@ export class SessionManager extends EventEmitter {
       const forThisFolder = !gemini || sameFolderShown(screen, this.runDir(e.meta));
       if (this.claudeTrust() && Date.now() - (e.spawnedAt ?? 0) < TRUST_AUTO_MS && head >= 0 && choice > head && forThisFolder) {
         e.trustAnswered = true;
+        clearTimeout(e.trustPart);
+        e.trustPart = undefined;
         this.answerTrust(e);
         return;
       }
+      // A Mac or Linux terminal gives the question in pieces of about 1 KB: "Yes" can come after the first one.
+      if (this.claudeTrust() && !e.trustPart && head >= 0 && choice < head) {
+        const proc = e.proc;
+        e.trustPart = setTimeout(() => {
+          e.trustPart = undefined;
+          if (e.proc !== proc || e.trustWaiting || e.trustAnswered || e.sawHook) return;
+          e.trustWaiting = true;
+          this.setStatus(e, 'waiting', { waitingReason: 'Asks whether you trust this folder' });
+        }, 3000);
+      }
+      if (e.trustPart) return;
       e.trustWaiting = true;
       this.setStatus(e, 'waiting', { waitingReason: 'Asks whether you trust this folder' });
     }
@@ -2169,7 +2194,7 @@ export class SessionManager extends EventEmitter {
    * Tells a chat that was opened again to go on, once its agent is ready: after the question whether to trust the
    * folder, however long that stays open. Not when the user was first; messages lined up for it are sent before.
    */
-  private async goOn(id: string) {
+  private async goOn(id: string, text = GO_ON) {
     const e = this.entries.get(id);
     const proc = e?.proc;
     if (!e || !proc) return;
@@ -2195,9 +2220,33 @@ export class SessionManager extends EventEmitter {
       }
       if (lined || e.trustWaiting || e.meta.status !== 'idle' || Date.now() - e.meta.statusSince < 2500 || Date.now() - quietSince < 1500) continue;
       if (!this.running(id) || this.hasDraft(id)) continue;
-      if (await this.say(id, GO_ON)) return;
+      if (await this.say(id, text)) return;
       tries++;
       await new Promise((r) => setTimeout(r, 20_000));
+    }
+  }
+
+  /** A chat taken over from another computer runs here now; one that was in the middle of its work there goes on. */
+  goOnFrom(id: string, from: string) {
+    const e = this.entries.get(id);
+    if (!e?.proc) return;
+    e.meta.cutOff = true;
+    void this.goOn(id, movedOn(from));
+  }
+
+  /** In the middle of something right now. */
+  busyConversation(agent: AgentKind, conversationId: string): boolean {
+    return [...this.entries.values()].some((e) => e.proc && agentOf(e.meta) === agent && e.meta.claudeSessionId.toLowerCase() === conversationId.toLowerCase() && !!e.meta.cutOff && !e.meta.limit);
+  }
+
+  /** Opens it again after another computer could not take it over. */
+  reopenConversation(agent: AgentKind, conversationId: string, goOn: boolean) {
+    const e = [...this.entries.values()].find((x) => x.meta.managed && agentOf(x.meta) === agent && x.meta.claudeSessionId.toLowerCase() === conversationId.toLowerCase());
+    if (!e || e.proc) return;
+    this.restart(e.meta.id, e.size?.cols ?? 120, e.size?.rows ?? 34);
+    if (goOn) {
+      e.meta.cutOff = true;
+      void this.goOn(e.meta.id);
     }
   }
 

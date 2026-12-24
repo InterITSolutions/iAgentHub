@@ -21,6 +21,8 @@ import { SetupModal } from './Setup';
 import { DeleteConversationModal, HistoryModal, NewSessionModal, type DeleteTarget } from './Modals';
 import { NewFromModal } from './NewFrom';
 import { MoveProjectModal } from './MoveProject';
+import { DeleteManyModal, PickBar, PickBox, type DeleteItem } from './Picks';
+import { pickRow, shownPicks } from './pickRows';
 import { SECTIONS, SettingsModal } from './Settings';
 import { BoardModal } from './Board';
 import { OverviewModal } from './Overview';
@@ -31,6 +33,7 @@ import { Palette, type Command } from './Palette';
 import { CodexUpdateBanner, MissedTasksBar, PromptMenu, UpdateBanner } from './Extras';
 import { clock, QueueMenu } from './Queue';
 import { ReviewModal } from './Review';
+import { TakeOverPick, type TakeOverPickData } from './TakeOverPick';
 import { TakeOverReport, type TakeOverFailure, type TakeOverReportData } from './TakeOverReport';
 import { focusTerminalSoon, TerminalPane } from './TerminalPane';
 import { ConfirmButton, MenuButton } from './ui';
@@ -101,6 +104,8 @@ function SessionRow({
   snippet,
   nest,
   onNewFrom,
+  picks,
+  onPick,
 }: {
   s: HubSession;
   selected: boolean;
@@ -113,13 +118,22 @@ function SessionRow({
   nest?: RowNest;
   /** New chat from here, from the + on the row. */
   onNewFrom?: (s: HubSession) => void;
+  /** The selected chats while several are being selected, else null. */
+  picks?: ReadonlySet<string> | null;
+  onPick?: (s: HubSession, shift: boolean) => void;
 }) {
+  const picked = !!picks?.has(s.id);
   const branch = s.gitBranch && s.gitBranch !== 'HEAD' ? s.gitBranch : '';
   const row = (
     <button
       title={s.openedBy ? (s.openedBy.byUser ? `Opened by you from "${s.openedBy.name}"` : `Opened by another chat as "${s.openedBy.name}"`) : undefined}
-      className={`row s-${s.status} ${selected ? 'selected' : ''} ${(s.unread && !selected) || s.markedUnread ? 'unread' : ''} ${s.todo ? 'todo' : ''} ${side ? 'side' : ''} ${s.managed && s.alive && s.status === 'ended' ? 'shell-only' : ''}`}
-      onClick={onClick}
+      className={`row s-${s.status} ${selected ? 'selected' : ''} ${(s.unread && !selected) || s.markedUnread ? 'unread' : ''} ${s.todo ? 'todo' : ''} ${side ? 'side' : ''} ${s.managed && s.alive && s.status === 'ended' ? 'shell-only' : ''} ${picked ? 'picked' : ''}`}
+      aria-pressed={picks && onPick ? picked : undefined}
+      onClick={(e) => {
+        // Ctrl or Shift with a click starts selecting; from then on every click selects.
+        if (onPick && s.managed && (picks || e.ctrlKey || e.metaKey || e.shiftKey)) onPick(s, e.shiftKey);
+        else onClick();
+      }}
       onContextMenu={
         onMenu && s.managed
           ? (e) => {
@@ -132,6 +146,7 @@ function SessionRow({
       <span className="signal" aria-hidden="true" />
       <span className="row-body">
         <span className="row-top">
+          {picks && onPick && <PickBox on={picked} />}
           <AgentBadge agent={s.agent} compact />
           <span className="row-title">{displayName(s)}</span>
           {s.todo && <span className="todo-mark" title="To do: you marked that something is still to be done here. Right-click to take the mark off.">To do</span>}
@@ -156,7 +171,7 @@ function SessionRow({
     </button>
   );
   const withPlus =
-    onNewFrom && s.managed ? (
+    onNewFrom && s.managed && !picks ? (
       <div className="row-wrap">
         {row}
         <button
@@ -295,15 +310,18 @@ function GroupMenu({
   onNewFrom,
   onMove,
   onMark,
+  onSelect,
 }: {
   s: HubSession;
   x: number;
   y: number;
   groups: string[];
   onNewFrom?: () => void;
-  /** Move to a project: only for a chat in No project. */
+  /** Move to a project: not for a team, Cross-check or read-only chat, or one another chat opened. */
   onMove?: () => void;
   onMark: (mark: { unread?: boolean; todo?: boolean }) => void;
+  /** Starts selecting several chats, with this one. */
+  onSelect: () => void;
   onPick: (group: string) => void;
   onClose: () => void;
   onStop: () => void;
@@ -337,7 +355,7 @@ function GroupMenu({
     if (v) onPick(v);
   };
   return (
-    <div ref={ref} className="group-menu" style={{ left: Math.min(x, window.innerWidth - 250), top: Math.max(8, Math.min(y, window.innerHeight - 90 - (others.length + 9) * 32)) }} role="menu">
+    <div ref={ref} className="group-menu" style={{ left: Math.min(x, window.innerWidth - 250), top: Math.max(8, Math.min(y, window.innerHeight - 90 - (others.length + 10) * 32)) }} role="menu">
       <div className="group-menu-title truncate">{displayName(s)}</div>
       {onNewFrom && (
         <button className="group-menu-item" role="menuitem" onClick={onNewFrom} title="A new chat in the same folder, shown under this one, that knows what was said here">
@@ -350,8 +368,11 @@ function GroupMenu({
       <button className="group-menu-item" role="menuitem" onClick={() => onMark({ todo: !s.todo })} title="A mark that something is still to be done here. It stays until you take it off.">
         {s.todo ? 'Done: take the To do mark off' : 'Mark To do'}
       </button>
+      <button className="group-menu-item" role="menuitem" onClick={onSelect} title={`Select several chats to close, remove or delete them together. Also with ${MOD}+click or Shift+click.`}>
+        Select chats…
+      </button>
       {onMove && (
-        <button className="group-menu-item" role="menuitem" onClick={onMove} disabled={working} title={working ? 'Wait until it is done' : 'Copies its files into a project; a new chat goes on there with what was said'}>
+        <button className="group-menu-item" role="menuitem" onClick={onMove} disabled={working} title={working ? 'Wait until it is done' : 'A new chat goes on in a project with what was said'}>
           Move to a project…
         </button>
       )}
@@ -1111,43 +1132,73 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
     return [...m.entries()];
   }, [sessions]);
   const [moving, setMoving] = useState<{ where: string; text: string } | null>(null);
+  /** Which one is being taken over, in front of what happens to it. */
+  const step = useRef('');
+  const [takeOverPick, setTakeOverPick] = useState<TakeOverPickData | null>(null);
   const [takeOverReport, setTakeOverReport] = useState<TakeOverReportData | null>(null);
-  useEffect(() => hub.onTakeOverProgress((p) => setMoving((m) => (m && m.where === p.where ? { ...m, text: p.text } : m))), []);
-  const takeAll = async (where: string, n: number) => {
+  useEffect(() => hub.onTakeOverProgress((p) => setMoving((m) => (m && m.where === p.where ? { ...m, text: step.current ? `${step.current}, ${p.text}` : p.text } : m))), []);
+  const takeAll = async (where: string) => {
     if (moving) return;
-    if (!window.confirm(`Take over all ${n} chat${n === 1 ? '' : 's'} from ${where}?\n\nThey close on ${where} and continue here where they stopped, as they were: groups, teams and the chats one opened.`)) return;
-    setMoving({ where, text: `Closing them on ${where}…` });
+    setMoving({ where, text: 'Looking at what is open there…' });
     try {
-      const r = await hub.takeOverAll(where);
-      if (r.problems) {
-        const problems = r.problems;
-        const go = await new Promise<boolean>((answer) => setTakeOverReport({ kind: 'ask', where, problems, answer }));
-        if (!go) return;
+      const plan = await hub.takeOverPlan(where);
+      let all = plan.groups.flat();
+      if (all.length) {
+        const ids = await new Promise<string[] | null>((answer) => setTakeOverPick({ where, plan, answer }));
+        setTakeOverPick(null);
+        if (!ids) return;
+        // The ones left out stay open there.
+        plan.groups = plan.groups.map((g) => g.filter((x) => ids.includes(x.id))).filter((g) => g.length);
+        all = plan.groups.flat();
+        await hub.takeOverBegin(where, ids);
       }
-      let i = 0;
-      // What did not start, each with why and what to do: shown together at the end, not one toast over the other.
+      // What did not come over, each with why and what to do: the others go on, and it is shown together at the end.
       const failed: TakeOverFailure[] = [];
-      for (const id of r.ids) {
-        const name = sessions.find((x) => x.id === id);
-        setMoving({ where, text: `Starting ${++i} of ${r.ids.length}${name ? ': ' + displayName(name) : ''}` });
+      let n = 0;
+      let first = '';
+      for (const g of plan.groups) {
+        const label = g.length === 1 ? g[0].name : `${g[0].name} and ${g.length - 1} more`;
+        step.current = `${n + 1} of ${all.length}: ${label}`;
+        setMoving({ where, text: step.current });
+        let busy: string[] = [];
         try {
-          await hub.restart(id, sizeRef.current.cols, sizeRef.current.rows);
+          busy = await hub.takeOverGroup(where, g.map((x) => x.id));
         } catch (e) {
-          failed.push({ id, name: name ? displayName(name) : 'A chat', error: errorText(e) });
+          for (const x of g) failed.push({ ...x, error: errorText(e), there: true });
+          n += g.length;
+          continue;
+        }
+        for (const x of g) {
+          step.current = `${++n} of ${all.length}: ${x.name}`;
+          setMoving({ where, text: `${step.current}, starting` });
+          try {
+            await hub.restart(x.id, sizeRef.current.cols, sizeRef.current.rows);
+            await hub.takeOverStarted(x.id, busy.includes(x.id) ? where : undefined);
+            first ||= x.id;
+          } catch (e) {
+            failed.push({ ...x, error: errorText(e) });
+            await hub.takeOverStarted(x.id, undefined, errorText(e)).catch(() => {});
+          }
         }
       }
-      if (r.ids[0]) select(r.ids[0]);
-      const started = r.ids.length - failed.length;
-      const head = `${started} chat${started === 1 ? '' : 's'} taken over from ${where}.`;
-      // Everything that did not come over in one window that scrolls, grouped by why, with what fixes it.
-      if (failed.length || r.missing) setTakeOverReport({ kind: 'done', where, started, failed, waiting: r.waiting, notListed: r.missing });
-      else setToast(head);
+      // One that is closed there although it did not come here can be started here from the window.
+      const left = failed.length ? await hub.takeOverLeft().catch(() => null) : null;
+      for (const f of failed) if (left?.items.some((x) => x.id === f.id)) f.there = false;
+      if (first) select(first);
+      const started = all.length - failed.length;
+      if (failed.length || (plan.missing && !all.length)) setTakeOverReport({ kind: 'done', where, started, failed, waiting: plan.waiting, notListed: plan.missing });
+      else setToast(`${started} chat${started === 1 ? '' : 's'} taken over from ${where}.`);
     } catch (e) {
       setToast(errorText(e));
     } finally {
+      step.current = '';
       setMoving(null);
     }
   };
+  // Closed there, and iAgentHub ended before they started here: they are offered again.
+  useEffect(() => {
+    void hub.takeOverLeft().then((l) => l && setTakeOverReport({ kind: 'done', where: l.where, started: 0, failed: l.items })).catch(() => {});
+  }, []);
   const [groupMenu, setGroupMenu] = useState<{ s: HubSession; x: number; y: number } | null>(null);
   const [newFrom, setNewFrom] = useState<HubSession | null>(null);
   const [moveChat, setMoveChat] = useState<HubSession | null>(null);
@@ -1163,13 +1214,17 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
     setMoveTo(moveAsk.to);
     setMoveChat(s);
   }, [moveAsk, sessions]);
-  // The No project folder, so Move to a project shows only for chats there.
+  // The No project folder: Move to a project copies files only from there.
   const [scratch, setScratch] = useState('');
   useEffect(() => {
     void hub.chatFolder().then(setScratch).catch(() => {});
   }, []);
   const inScratch = (s: HubSession) => !!scratch && s.cwd.replace(/[\\/]+$/, '').toLowerCase() === scratch.replace(/[\\/]+$/, '').toLowerCase();
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
+  /** Several chats being selected in the list; null while not. */
+  const [picks, setPicks] = useState<ReadonlySet<string> | null>(null);
+  const lastPick = useRef<string | null>(null);
+  const [deletingMany, setDeletingMany] = useState<DeleteItem[] | null>(null);
   const selected = sessions.find((s) => s.id === selectedId) ?? null;
   const attention = [...active, ...external, ...closed].filter((s) => s.status === 'waiting' || s.status === 'error');
   const workingCount = sessions.filter((s) => s.status === 'working').length;
@@ -1263,6 +1318,26 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
     },
     [],
   );
+
+  // In the order on the screen, so Shift takes what is seen in between. Chats on other computers are not among them.
+  const pickable = useMemo(
+    () => [...seenGroups.flatMap((g) => (collapsed.has(g.name) ? [] : g.items)), ...seenActiveGroups.flatMap((g) => g.items), ...seenClosed].filter((s) => s.managed),
+    [seenGroups, collapsed, seenActiveGroups, seenClosed],
+  );
+  const pickIds = useMemo(() => pickable.map((s) => s.id), [pickable]);
+  const pickedIds = shownPicks(pickIds, picks);
+  const pickedChats = pickable.filter((s) => picks?.has(s.id));
+  const onPick = (s: HubSession, shift: boolean) => {
+    // Shift on the first click: from the open chat up to this one.
+    setPicks(pickRow(pickIds, new Set(pickedIds), s.id, picks ? lastPick.current : selectedId, shift));
+    lastPick.current = s.id;
+  };
+  const forPicked = async (what: 'kill' | 'remove') => {
+    const r = await Promise.allSettled(pickedChats.filter((s) => what === 'remove' || s.alive).map((s) => hub[what](s.id)));
+    const bad = r.find((x): x is PromiseRejectedResult => x.status === 'rejected');
+    if (bad) setToast(errorText(bad.reason));
+    setPicks(null);
+  };
 
   const jumpToAttention = () => {
     if (!attention.length) return;
@@ -1623,7 +1698,15 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
               )}
             </div>
           )}
-          <div className="groups">
+          <div
+            className="groups"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && picks) {
+                e.stopPropagation();
+                setPicks(null);
+              }
+            }}
+          >
             {q && (
               <p className="search-note">
                 {found === 0 ? (searching ? 'Searching…' : 'Nothing found here.') : `${found} found${searching ? ', still looking in conversations…' : ''}`}
@@ -1645,8 +1728,8 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                   ) : (
                     <span className="tb-text">{n} chat{n === 1 ? '' : 's'} open on {where}</span>
                   )}
-                  <button className="btn small primary" disabled={!!moving} onClick={() => void takeAll(where, n)} title={`Close them on ${where} and continue them here, as they were`}>
-                    Take over all
+                  <button className="btn small primary" disabled={!!moving} onClick={() => void takeAll(where)} title={`Choose which chats open on ${where} continue here`}>
+                    Take over…
                   </button>
                 </div>
               ))}
@@ -1688,6 +1771,8 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                     side={gridOn && s.id !== selectedId && view.includes(s.id)}
                     onClick={() => select(s.id)}
                     onMenu={(x, mx, my) => setGroupMenu({ s: x, x: mx, y: my })}
+                    picks={picks}
+                    onPick={onPick}
                     onNewFrom={(x) => setNewFrom(x)}
                     snippet={q ? said.get(s.id) : undefined}
                     nest={nestInfo(s, g.items, sessions)}
@@ -1715,6 +1800,8 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                       side={gridOn && s.id !== selectedId && view.includes(s.id)}
                       onClick={() => select(s.id)}
                       onMenu={(x, mx, my) => setGroupMenu({ s: x, x: mx, y: my })}
+                      picks={picks}
+                      onPick={onPick}
                     onNewFrom={(x) => setNewFrom(x)}
                       snippet={q ? said.get(s.id) : undefined}
                       nest={nestInfo(s, g.items, sessions)}
@@ -1736,6 +1823,8 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                   selected={s.id === selectedId}
                   onClick={() => select(s.id)}
                   onMenu={(x, mx, my) => setGroupMenu({ s: x, x: mx, y: my })}
+                  picks={picks}
+                  onPick={onPick}
                     onNewFrom={(x) => setNewFrom(x)}
                   snippet={q ? said.get(s.id) : undefined}
                   nest={nestInfo(s, seenClosed, sessions)}
@@ -1753,6 +1842,36 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
             {sessions.length === 0 && !remoteChats.length && <p className="sidebar-empty">Instances you start show up here.</p>}
             {!q && sessions.length > 0 && userGroups.length === 0 && <p className="sidebar-hint">Right-click an instance to put it in a group.</p>}
           </div>
+          {picks && (
+            <PickBar count={pickedChats.length} total={pickIds.length} onAll={() => setPicks(new Set(pickIds))} onNone={() => setPicks(new Set())} onCancel={() => setPicks(null)}>
+              {pickedChats.some((s) => s.alive) && (
+                <ConfirmButton
+                  label="Close"
+                  confirmLabel={pickedChats.some((s) => s.alive && s.status === 'working') ? 'Some are working! Close?' : 'Close them?'}
+                  title="Ends their agents. The conversations stay saved and can be continued."
+                  danger
+                  onConfirm={() => void forPicked('kill')}
+                />
+              )}
+              <ConfirmButton
+                label="Remove from list"
+                confirmLabel={pickedChats.some((s) => s.alive && s.status === 'working') ? 'Some are working! Remove?' : 'Remove them?'}
+                title="Nothing is deleted: the conversations stay saved and can be continued from Past conversations."
+                danger
+                disabled={!pickedChats.length}
+                onConfirm={() => void forPicked('remove')}
+              />
+              <button
+                className="btn small danger"
+                disabled={!pickedChats.length}
+                onClick={() =>
+                  setDeletingMany(pickedChats.map((s) => ({ id: s.id, sessionId: s.claudeSessionId || undefined, agent: s.agent, title: displayName(s), open: s.alive, working: s.alive && s.status === 'working' })))
+                }
+              >
+                Delete for good…
+              </button>
+            </PickBar>
+          )}
           </>
           )}
           {groupTools && (
@@ -1797,8 +1916,13 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                 void hub.markChat(groupMenu.s.id, mark).catch(() => {});
                 setGroupMenu(null);
               }}
+              onSelect={() => {
+                lastPick.current = groupMenu.s.id;
+                setPicks(new Set([...pickedIds, groupMenu.s.id]));
+                setGroupMenu(null);
+              }}
               onMove={
-                groupMenu.s.managed && inScratch(groupMenu.s)
+                groupMenu.s.managed && !groupMenu.s.team && !groupMenu.s.reviewerOf && !groupMenu.s.role?.readOnly && !(groupMenu.s.openedBy && !groupMenu.s.openedBy.byUser)
                   ? () => {
                       setMoveTo(undefined);
                       setMoveChat(groupMenu.s);
@@ -1831,8 +1955,9 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
             />
           )}
           {deleting && <DeleteConversationModal target={deleting} onClose={() => setDeleting(null)} />}
+          {deletingMany && <DeleteManyModal items={deletingMany} onClose={() => setDeletingMany(null)} onDeleted={() => setPicks(null)} />}
           {newFrom && <NewFromModal from={newFrom} onClose={() => setNewFrom(null)} onOpened={(id) => select(id)} />}
-          {moveChat && <MoveProjectModal key={moveChat.id + JSON.stringify(moveTo ?? {})} chat={moveChat} initial={moveTo} onClose={() => setMoveChat(null)} onMoved={(id) => select(id)} />}
+          {moveChat && <MoveProjectModal key={moveChat.id + JSON.stringify(moveTo ?? {})} chat={moveChat} scratch={inScratch(moveChat)} initial={moveTo} onClose={() => setMoveChat(null)} onMoved={(id) => select(id)} />}
           <StatusFooter hooks={hooks} onSettings={() => setModal('settings')} />
         </aside>
         <SideResizer />
@@ -2078,11 +2203,17 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
         </main>
       </div>
 
+      {takeOverPick && <TakeOverPick data={takeOverPick} />}
       {takeOverReport && (
         <TakeOverReport
           data={takeOverReport}
-          onClose={() => setTakeOverReport(null)}
-          restart={(id) => hub.restart(id, sizeRef.current.cols, sizeRef.current.rows)}
+          onClose={() => {
+            setTakeOverReport(null);
+            void hub.takeOverForget();
+          }}
+          restart={async (id) => {
+            await hub.takeOverAgain(id, sizeRef.current.cols, sizeRef.current.rows);
+          }}
           openDevices={() => {
             setTakeOverReport(null);
             setSettingsSection('devices');

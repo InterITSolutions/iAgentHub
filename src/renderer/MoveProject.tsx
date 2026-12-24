@@ -5,10 +5,10 @@ import { Modal } from './Modals';
 import { displayName } from './util';
 
 /**
- * Move to a project: a No project chat goes on in a project. Its files are copied there (the originals stay), a new
- * chat with the same agent and model gets what was said, and this one is closed.
+ * Move to a project: a chat goes on in a project. The files of a No project chat are copied there (the originals stay),
+ * those of any other chat stay in its folder. A new chat with the same agent and model gets what was said, and this one is closed.
  */
-export function MoveProjectModal({ chat, onClose, onMoved, initial }: { chat: HubSession; onClose: () => void; onMoved: (id: string) => void; initial?: { project?: string; newProject?: string } }) {
+export function MoveProjectModal({ chat, onClose, onMoved, initial, scratch }: { chat: HubSession; /** It is in No project, so its files can go along. */ scratch: boolean; onClose: () => void; onMoved: (id: string) => void; initial?: { project?: string; newProject?: string } }) {
   const [projects, setProjects] = useState<ProjectInfo[] | null>(null);
   const [kind, setKind] = useState<'project' | 'new'>(initial?.newProject ? 'new' : 'project');
   const [project, setProject] = useState(initial?.project ?? '');
@@ -85,8 +85,8 @@ export function MoveProjectModal({ chat, onClose, onMoved, initial }: { chat: Hu
     <Modal title="Move to a project" onClose={() => !busy && onClose()} className="move-project">
       <div className="form">
         <p className="set-desc">
-          {initial && <>Its agent asked to move it, as you told it. Check the project and the files, then press Move.<br /></>}
-          <b>{label}</b> goes on in a project: the files it made in No project are copied there, and a new chat with the same agent gets what was said. This one is closed. The originals stay in No project.
+          {initial && <>Its agent asked to move it, as you told it. Check the project{scratch ? ' and the files' : ''}, then press Move.<br /></>}
+          <b>{label}</b> goes on in a project: {scratch ? 'the files it made in No project are copied there, and a' : 'a'} new chat with the same agent gets what was said. This one is closed. {scratch ? 'The originals stay in No project.' : <>Its files are not copied: they stay in <code>{chat.cwd}</code>.</>}
         </p>
         <div className="field">
           <span>Into</span>
@@ -122,7 +122,8 @@ export function MoveProjectModal({ chat, onClose, onMoved, initial }: { chat: Hu
             <small className="muted">A folder with this name is made in your projects folder.</small>
           </label>
         )}
-        {preview && (
+        {preview?.from && preview.creates && <p className="muted small">The project "{preview.folder}" is new: its folder is made when you move.</p>}
+        {preview && !preview.from && (
           <div className="field">
             <span>Files to copy</span>
             {preview.files.length ? (

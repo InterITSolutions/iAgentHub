@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.6.114 (24 Dec 2026)
+
+- Mark several chats and close them, remove them from the list or delete them for good together: Ctrl+click (⌘+click on a Mac) or Shift+click in the list, or right-click a chat and choose Select chats…
+- Past conversations has a Select button to remove or delete several conversations together
+- Before deleting for good, iAgentHub shows every chat by name and says which ones are still working; a chat that can not be deleted stays, with the reason and Try again
+- Take over… shows every chat open on the other computer and you tick the ones that come here; the others stay open there. It warns when chats that share one folder would end up on both computers
+- Take over goes one chat after the other. A chat whose project has work that is not committed and pushed to Git stays open on the other computer, and the window at the end says which one and what to do there; it does not hold back the others. iAgentHub commits and pushes nothing by itself. A chat also stays there when its project here has changes that are not committed. It goes on here only when the work it had there is in the project folder here. Both computers need this version
+- The list of chats is written down before anything closes, so a chat that closed there and did not start here is offered again when iAgentHub starts
+- Codex chats from a Windows computer open on a Mac again (Codex refused them because of the Windows folder saved in them)
+- The question whether to trust a folder is also answered when it reaches iAgentHub in pieces, as on a Mac or in a small window; before, the chat could stay waiting
+- A Mac shows the name from its System Settings to your other computers, not the one its router gave it
+- Git window, History: the branches as lines, with where they part and where they are merged, what is not pushed yet, and for each commit its files and what changed in them. A merge or rebase that is not finished is shown at the top
+- New instance: write a folder that does not exist yet and iAgentHub creates it, after it has shown you where. Just a name goes into your projects folder
+- Move to a project works for any normal chat, not only one in No project. Only files of a No project chat are copied; those of any other chat stay in its folder, and the new chat knows where
+
 ## 1.6.113 (24 Dec 2026)
 
 - Server access installs what this computer needs: Install all brings every missing part, each in the version for Windows or for a Mac with Apple silicon or Intel

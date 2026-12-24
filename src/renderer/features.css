@@ -116,7 +116,7 @@ code { font-family: 'JetBrains Mono', Consolas, monospace; font-size: 11.5px; }
 .ended-bar.half { right: calc(50% + 16px); }
 
 /* ---------- new instance ---------- */
-.modal.wide.git-modal { width: min(1000px, calc(100vw - 48px)); }
+.modal.wide.git-modal { width: min(1180px, calc(100vw - 48px)); }
 .modal.wide.settings-modal { width: min(1280px, calc(100vw - 48px)); }
 .field-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .field-head > span { font-size: 12px; color: var(--text-2); }
@@ -364,3 +364,17 @@ button.side-card-main:hover { background: var(--ink-2); }
 .missed-row > span { flex: 1; min-width: 0; }
 .missed-row b { color: var(--text); font-weight: 600; }
 .sound-volume { width: 160px; accent-color: var(--accent, #6ea8fe); }
+
+/* ---------- selecting several chats ---------- */
+.pick-box { flex: none; display: inline-grid; place-items: center; width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid var(--text-3); color: var(--ink-1); }
+.pick-box.on { background: var(--focus); border-color: var(--focus); }
+.row-top .pick-box { align-self: center; }
+.row.picked, .history-row.picked > .history-item { background: color-mix(in srgb, var(--focus) 15%, transparent); }
+.row.picked { border-color: color-mix(in srgb, var(--focus) 45%, transparent); }
+.pick-bar { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--ink-3); }
+.pick-count { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
+.pick-count .pick-cancel { margin-left: auto; }
+.pick-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.history .pick-bar { border: 1px solid var(--line); border-radius: var(--radius-m); }
+.del-list { list-style: none; margin: 0; padding: 0; max-height: 32vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.del-working { flex: none; font-size: 11.5px; color: var(--error); }

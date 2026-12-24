@@ -319,9 +319,11 @@ export interface QueuedMessage {
 }
 
 /** The files one request changed, and how to take that back. */
-/** What moving a No project chat into a project would do. */
+/** What moving a chat into a project would do. */
 export interface MovePreview {
   chat: string;
+  /** The folder it works in, when that is not No project: its files stay there. */
+  from?: string;
   /** The project folder's name and path. */
   folder: string;
   path: string;
@@ -701,6 +703,25 @@ export interface ProjectInfo {
   mtime: number;
 }
 
+export interface TakeOverChat {
+  id: string;
+  name: string;
+  agent: AgentKind;
+  project: string;
+  /** The user's group in the list. */
+  group?: string;
+  /** In the middle of its work there, when that computer tells. */
+  working?: boolean;
+}
+
+export interface TakeOverPlan {
+  /** The chats of one group share a folder. */
+  groups: TakeOverChat[][];
+  /** Open there and not in the list here. */
+  missing: number;
+  waiting?: string[];
+}
+
 export interface GitFile {
   path: string;
   /** Two-letter git status code, e.g. " M", "??". */
@@ -717,7 +738,82 @@ export interface GitCommit {
   files?: number;
 }
 
+/** A name on a commit: a branch here, a branch of the server, or a tag. */
+export interface GitRef {
+  kind: 'branch' | 'remote' | 'tag';
+  name: string;
+  /** The branch this folder is on. */
+  current?: boolean;
+}
+
+export interface GitHistoryCommit extends GitCommit {
+  /** Two or more: a merge. The first is the branch it went into. */
+  parents: string[];
+  refs: GitRef[];
+  /** Where this folder stands. */
+  head?: boolean;
+  /** Not on any server yet. */
+  unpushed?: boolean;
+}
+
+export interface GitHistory {
+  /** Stays the same while nothing changed. */
+  key: string;
+  commits: GitHistoryCommit[];
+  head?: string;
+  /** There are older ones. */
+  more: boolean;
+}
+
+export interface GitCommitFile {
+  path: string;
+  /** Its name before, when it was renamed. */
+  from?: string;
+  label: string;
+  add?: number;
+  del?: number;
+  binary?: boolean;
+}
+
+export interface GitCommitDetails {
+  hash: string;
+  short: string;
+  author: string;
+  date: number;
+  subject: string;
+  body: string;
+  parents: string[];
+  files: GitCommitFile[];
+  /** All of them, also those left out of the list. */
+  fileCount: number;
+  add: number;
+  del: number;
+  /** For a merge: the commits it brought in. */
+  brought: { hash: string; short: string; author: string; subject: string }[];
+  broughtMore: boolean;
+}
+
+/** Something started in Git and not finished yet. */
+export interface GitOperation {
+  kind: 'merge' | 'rebase' | 'cherry-pick' | 'revert';
+  subject?: string;
+}
+
+/** The folder written in New instance. */
+export interface FolderCheck {
+  /** The whole path. */
+  path: string;
+  exists: boolean;
+  /** Why it can not be used or made. */
+  problem?: string;
+  /** The folder that is there, and the ones that would be made in it. */
+  inside?: string;
+  missing?: string[];
+}
+
 export interface GitState {
+  /** A merge or the like in progress. */
+  operation?: GitOperation;
   /** The folder is too broad to be a project, e.g. "your user folder". */
   notProject?: string;
   /** A repository was found, but it covers the whole user folder or a drive, so it is ignored. */
@@ -1567,6 +1663,9 @@ export interface HubApi extends TriggerApi {
   chatFolder(): Promise<string>;
   /** Makes a new project folder, in the projects folder or in the given one, and gives its path. */
   newProject(name: string, parent?: string): Promise<string>;
+  /** Is this folder there, and if not, can it be made. */
+  checkFolder(folder: string): Promise<FolderCheck>;
+  makeFolder(folder: string): Promise<FolderCheck>;
   snapshot(id: string): Promise<Snapshot>;
   write(id: string, data: string): void;
   resize(id: string, cols: number, rows: number): void;
@@ -1610,6 +1709,9 @@ export interface HubApi extends TriggerApi {
   gitCommit(cwd: string, message: string, files?: string[], identity?: { name: string; email: string }): Promise<GitState>;
   gitPush(cwd: string): Promise<GitState>;
   gitDiff(cwd: string, file: string, code: string): Promise<string>;
+  gitHistory(cwd: string, all: boolean, limit: number): Promise<GitHistory>;
+  gitCommitDetails(cwd: string, hash: string): Promise<GitCommitDetails>;
+  gitCommitDiff(cwd: string, hash: string, file: string, from?: string): Promise<string>;
   search(query: string): Promise<SearchHit[]>;
   /** Which instances in the list said these words, with a piece of the text. */
   searchInstances(query: string): Promise<{ id: string; snippet: string }[]>;
@@ -1736,8 +1838,19 @@ export interface HubApi extends TriggerApi {
   onProjectNotes(cb: (g: ProjectNotesGroup[]) => void): () => void;
   /** Closes the conversation on the other computer where it is open, and brings it here. */
   takeOver(agent: AgentKind, id: string): Promise<void>;
-  /** Switching computers: everything open on that computer closes there; the chats here to start again, in order. */
-  takeOverAll(where: string): Promise<{ ids: string[]; missing: number; waiting?: string[]; problems?: string }>;
+  /** Switching computers: what is open on that computer, in the order it comes here; one group works in one folder. */
+  takeOverPlan(where: string): Promise<TakeOverPlan>;
+  /** Writes down which ones come here, before anything closes. */
+  takeOverBegin(where: string, ids: string[]): Promise<void>;
+  /** Closes them there, with their work committed and pushed, and brings them here. Returns the ones that were working. */
+  takeOverGroup(where: string, ids: string[]): Promise<string[]>;
+  /** It runs here now (`goOnFrom`: it was working there and goes on), or did not start (`error`). */
+  takeOverStarted(id: string, goOnFrom?: string, error?: string): Promise<void>;
+  /** Closed there and never started here. */
+  takeOverLeft(): Promise<{ where: string; items: { id: string; name: string; error: string }[] } | null>;
+  /** Starts one of them here, after what was still missing of the take-over is done. */
+  takeOverAgain(id: string, cols: number, rows: number): Promise<void>;
+  takeOverForget(): Promise<void>;
   onTakeOverProgress(cb: (p: { where: string; text: string }) => void): () => void;
   /** Name of the other computer where this conversation is open now. */
   openOn(id: string): Promise<string | null>;

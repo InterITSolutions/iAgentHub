@@ -11,6 +11,7 @@ import { safeStorage } from 'electron';
 import { chatFolder, chatInput, chatView, localPath, message, type ChatHost } from './remoteChats';
 import type { AccessRequest, AgentKind, DevicePeer, DevicesState, HubSession, RemoteChat, RemoteChatAction, RemoteChatStart, RemoteChatView, SyncOptions } from '../../shared/types';
 import { CODEX_HOME } from '../codex';
+import { computerName } from '../computerName';
 import { accept, connect, type Channel, type Hello, type Me } from './channel';
 import {
   appendLines,
@@ -43,6 +44,7 @@ import {
   type ConvKind,
   type FileTreeSpec,
 } from './syncdata';
+import { checkWorkHere, folderLabel, noEditsHere, topOf, workReady, type WorkAt } from './handover';
 import { gitState, hasGit, hasRemote, onServer, pullRepo } from './gitsync';
 import { dropEmptyParents, fileIn, folderProblem, hashFile, PART, readPiece, scanFolder, sizeLabel, stash, stateKey, type FolderState, type FState } from './filesync';
 
@@ -100,6 +102,10 @@ export interface DevicesHost {
   openConversations(): string[];
   /** Closes the instance that has this conversation open here (another computer takes it over). */
   closeConversation(kind: ConvKind, id: string): Promise<boolean>;
+  /** In the middle of its work here. */
+  busyConversation(kind: ConvKind, id: string): boolean;
+  /** Opens it here again, when the other computer could not take it over. */
+  reopenConversation(kind: ConvKind, id: string, goOn: boolean): void;
   /** Folders of projects on this computer (to find the same project). */
   localProjects(): string[];
   projectsRoot(): string;
@@ -238,6 +244,26 @@ const DEFAULT_OPTIONS: SyncOptions = { interval: 5, conversations: true, instanc
 
 const groupOn = (o: SyncOptions, g: Group) => o[g] !== false;
 
+const convItems = (v: unknown): { kind: ConvKind; id: string }[] =>
+  (Array.isArray(v) ? (v as Record<string, unknown>[]) : [])
+    .map((x) => ({ kind: (x?.kind === 'codex' || x?.kind === 'gemini' ? x.kind : 'claude') as ConvKind, id: String(x?.id ?? '').toLowerCase() }))
+    .filter((x) => UUID_RE.test(x.id))
+    .slice(0, 200);
+
+/** A request the other computer did not answer: it may still be doing it. */
+class NoAnswer extends Error {}
+
+/** A take-over that did not work; `closed`: the chats are, or may be, closed on the other computer. */
+export class LeftClosed extends Error {
+  constructor(message: string, readonly closed: boolean) {
+    super(message);
+  }
+}
+
+type ConvRef = { kind: ConvKind; id: string };
+/** off: called off; closed: at its end, the chats that were in the middle of their work when they were left closed, or undefined when they are open. */
+type HandOver = { off: boolean; closed: Promise<ConvRef[] | undefined> };
+
 function within<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error(msg)), ms);
@@ -358,6 +384,8 @@ export class DeviceManager extends EventEmitter {
   private syncTimer?: NodeJS.Timeout;
   private lastOpen = '';
   private rid = 1;
+  /** Hand-overs of the last minutes, by the number the other computer gave them: it can call one off when it gave up waiting. */
+  private handing?: Map<string, HandOver>;
   private handshakes = 0;
   private folders = new Map<string, FolderState>();
   private folderLocks = new Map<string, Promise<unknown>>();
@@ -408,7 +436,7 @@ export class DeviceManager extends EventEmitter {
   }
 
   get name() {
-    return this.data.name?.trim() || os.hostname();
+    return this.data.name?.trim() || computerName();
   }
 
   private get file() {
@@ -1144,7 +1172,7 @@ export class DeviceManager extends EventEmitter {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         l.pending.delete(rid);
-        reject(new Error('The other computer did not answer in time.'));
+        reject(new NoAnswer('The other computer did not answer in time.'));
       }, timeout);
       l.pending.set(rid, { resolve: resolve as (v: unknown) => void, reject, timer });
       if (!l.ch.send({ t: 'req', rid, op, args })) {
@@ -1395,6 +1423,71 @@ export class DeviceManager extends EventEmitter {
         const ok = await this.host.closeConversation(kind, id);
         this.sendPresence(true);
         return { ok };
+      }
+      case 'hand-over': {
+        // Chats that work in one folder go to the other computer: only when their work is on the Git server.
+        const items = convItems(a.items);
+        const list = await this.index.list();
+        const cwds = [...new Set(items.map((x) => list.find((c) => c.kind === x.kind && c.id === x.id)?.cwd).filter((c): c is string => !!c && isDir(c)))];
+        const run = `${peerId}:${String(a.run ?? '')}`;
+        // Done before the other computer stops waiting for it, or not at all.
+        const end = Date.now() + Math.min(Math.max(Number(a.ms) || 390_000, 1000), 390_000);
+        const line = this.live.get(peerId);
+        let ended: (busy?: ConvRef[]) => void = () => {};
+        const h: HandOver = { off: false, closed: new Promise((r) => (ended = r)) };
+        const handing = (this.handing ??= new Map());
+        handing.set(run, h);
+        setTimeout(() => handing.get(run) === h && handing.delete(run), 15 * 60_000).unref();
+        const left = (ms: number) => {
+          const rest = end - Date.now();
+          if (h.off || line?.ch.isClosed) throw new Error('The other computer did not wait for it.');
+          if (rest <= 0) throw new Error('It took too long.');
+          return Math.min(ms, rest);
+        };
+        // Work that is not on the Git server is said before anything is closed: these chats then stay as they are.
+        try {
+          for (const cwd of cwds) await workReady(cwd, this.name, left);
+          left(1);
+        } catch (e) {
+          ended();
+          throw e;
+        }
+        const busy = items.filter((x) => this.host.busyConversation(x.kind, x.id));
+        const at: Record<string, WorkAt> = {};
+        try {
+          for (const x of items) if (!(await this.host.closeConversation(x.kind, x.id))) throw new Error('A chat did not close.');
+          for (const cwd of cwds) {
+            // Once more: they may have changed something until they closed.
+            const work = await workReady(cwd, this.name, left);
+            if (work) for (const x of items) if (list.some((c) => c.kind === x.kind && c.id === x.id && c.cwd === cwd)) at[`${x.kind}:${x.id}`] = work;
+          }
+          left(1);
+          ended(busy);
+        } catch (e) {
+          this.reopen(items, busy);
+          ended();
+          throw e;
+        } finally {
+          this.sendPresence(true);
+        }
+        return { busy: busy.map((x) => `${x.kind}:${x.id}`), at };
+      }
+      case 'hand-off': {
+        // The other computer gave up waiting: what is going on stops, and what was closed is opened again.
+        const run = `${peerId}:${String(a.run ?? '')}`;
+        const h = this.handing?.get(run);
+        if (!h) return { ok: false };
+        h.off = true;
+        const busy = await h.closed;
+        if (busy && this.handing?.delete(run)) this.reopen(convItems(a.items), busy);
+        this.sendPresence(true);
+        return { ok: true };
+      }
+      case 'hand-back': {
+        this.handing?.delete(`${peerId}:${String(a.run ?? '')}`);
+        this.reopen(convItems(a.items), convItems(a.busy));
+        this.sendPresence(true);
+        return { ok: true };
       }
       case 'git-state': {
         // Where the project of a conversation stands here: commits not pushed and changes not committed do not reach the other computer.
@@ -2358,6 +2451,123 @@ export class DeviceManager extends EventEmitter {
     return this.takeOverMany([{ kind, id }]);
   }
 
+  private reopen(items: { kind: ConvKind; id: string }[], busy: { kind: ConvKind; id: string }[]) {
+    for (const x of items) {
+      try {
+        this.host.reopenConversation(x.kind, x.id, busy.some((b) => b.kind === x.kind && b.id === x.id));
+      } catch (e) {
+        console.error('[devices] open again', x.id, (e as Error).message);
+      }
+    }
+  }
+
+  /** Whether the files of this folder are kept the same with that computer. */
+  sharesFiles(peerId: string, cwd: string): boolean {
+    return Object.keys(this.data.files[peerId] ?? {}).some((fo) => under(cwd, fo));
+  }
+
+  /** Brings the state of these chats here after they closed there, and makes sure their work is here. */
+  private async bring(peerId: string, name: string, items: ConvRef[], at: Record<string, WorkAt>, progress: (text: string) => void): Promise<void> {
+    progress('bringing it here');
+    await within(this.syncWith(peerId, true), 180_000, 'The latest state did not come here in time.');
+    const fresh = await this.index.list();
+    const works = new Map<string, WorkAt | undefined>();
+    for (const x of items) {
+      const cwd = fresh.find((c) => c.kind === x.kind && c.id === x.id)?.cwd;
+      const work = at[`${x.kind}:${x.id}`];
+      if (cwd) works.set(cwd, works.get(cwd) ?? work);
+      else if (work) throw new Error('Its conversation did not come here. Sync now in Settings → Devices, then Take over again.');
+    }
+    for (const [cwd, work] of works) {
+      if (this.sharesFiles(peerId, cwd)) {
+        progress('bringing its files here');
+        await within(this.syncFiles(peerId, true), 600_000, 'Its files did not come here in time.');
+      }
+      // A chat can also be in a subfolder of its project.
+      const top = isDir(cwd) ? await topOf(cwd) : undefined;
+      if (this.data.options.git !== false && top && (work || hasGit(cwd))) {
+        progress(`Git: ${path.basename(top)}`);
+        if (this.gitRunning) await within(this.gitRunning, 60_000, '').catch(() => {});
+        const r = await within(pullRepo(top, true), 150_000, 'Git took too long');
+        this.noteGit(top, r);
+        if (!r.ok) throw new Error(`Git here (${folderLabel(cwd)}): ${r.result}.`);
+      }
+      // It goes on only with the work it had there. Without Git here, the files that are synced are that work.
+      if (work && !(!top && isDir(cwd) && this.sharesFiles(peerId, cwd))) await checkWorkHere(cwd, work, name);
+    }
+  }
+
+  /**
+   * A chat of a take-over that this computer did not finish (iAgentHub ended meanwhile): what is still missing is done
+   * before it starts here. Throws when it is open there or its state can not be brought now.
+   */
+  async finishTakeOver(name: string, x: ConvRef, work: WorkAt | undefined, progress: (text: string) => void): Promise<void> {
+    const item = { kind: x.kind, id: x.id.toLowerCase() };
+    const peerId = this.data.peers.find((p) => p.name === name && this.live.has(p.id) && !this.live.get(p.id)!.ch.isClosed)?.id;
+    if (!peerId) throw new Error(`${name} is not connected, so the latest state of this chat can not be brought here now. Try again when it is connected.`);
+    if (this.live.get(peerId)!.open.has(`${item.kind}:${item.id}`)) throw new Error(`It is open on ${name}. Use Take over to bring it here.`);
+    await this.bring(peerId, name, [item], work ? { [`${item.kind}:${item.id}`]: work } : {}, progress);
+  }
+
+  /**
+   * Switching computers, for the chats of one folder: that computer closes them when all their work is on the Git server, and
+   * it comes here. When any of it does not work, they are opened there again and the reason is thrown. Returns the ones that
+   * were in the middle of their work ("claude:<id>"). `closed` is called as soon as they are closed there, before anything
+   * else, so that it can be written down.
+   */
+  async takeOverFolder(
+    peerId: string,
+    list: { kind: ConvKind; id: string }[],
+    progress: (text: string) => void,
+    closed: (busy: string[], at: Record<string, WorkAt>) => void = () => {},
+  ): Promise<string[]> {
+    const items = list.map((x) => ({ kind: x.kind, id: x.id.toLowerCase() }));
+    const l = this.live.get(peerId);
+    const name = this.peer(peerId)?.name ?? 'the other computer';
+    if (!l || l.ch.isClosed) throw new Error(`${name} is not connected.`);
+    let busy: string[] = [];
+    let at: Record<string, WorkAt> = {};
+    let old = false;
+    const run = randomUUID();
+    // Changes here that are in the way are said before anything is closed there.
+    const known = await this.index.list();
+    for (const cwd of new Set(items.map((x) => known.find((c) => c.kind === x.kind && c.id === x.id)?.cwd))) if (cwd && isDir(cwd)) await noEditsHere(cwd, name);
+    progress(`closing on ${name}`);
+    try {
+      const r = await this.request<{ busy: string[]; at?: Record<string, WorkAt> }>(l, 'hand-over', { items, run, ms: 390_000 }, 420_000);
+      busy = r.busy ?? [];
+      at = r.at ?? {};
+    } catch (e) {
+      if (e instanceof NoAnswer) {
+        const back = await this.request<{ ok: boolean }>(l, 'hand-off', { items, run }, 60_000).then((r) => r.ok, () => false);
+        throw new LeftClosed(`${e.message} ${back ? `It is open on ${name}.` : `Look on ${name} whether it is still open there.`}`, !back);
+      }
+      if ((e as Error).message !== 'Unknown request.') throw e;
+      old = true;
+    }
+    if (old) {
+      // An older version there can only close them: first look whether everything is on the Git server.
+      const st = await this.request<{ branch: string; ahead: number; changed: number; upstream: boolean; folder: string } | null>(l, 'git-state', items[0] as unknown as Record<string, unknown>, 20_000).catch(() => null);
+      if (st && (st.ahead || st.changed || !st.upstream))
+        throw new Error(`On ${name}, ${st.folder} has work that is not on the Git server (${st.changed} changed files, ${st.ahead} commits not pushed). Commit and push everything to Git there first, then Take over again.`);
+      for (const x of items) {
+        const ok = await this.request<{ ok: boolean }>(l, 'takeover', x, 30_000).then((r) => r.ok, () => false);
+        if (!ok) throw new LeftClosed(`${name} could not close it.${items.length > 1 ? ` Look on ${name} which of these chats are still open there.` : ''}`, items.length > 1);
+      }
+    }
+    closed(busy, at);
+    for (const x of items) l.open.delete(`${x.kind}:${x.id}`);
+    this.emit('presence');
+    try {
+      await this.bring(peerId, name, items, at, progress);
+    } catch (e) {
+      const parts = busy.map((k) => ({ kind: k.slice(0, k.indexOf(':')), id: k.slice(k.indexOf(':') + 1) }));
+      const back = old ? false : await this.request(l, 'hand-back', { items, busy: parts, run }, 60_000).then(() => true, () => false);
+      throw new LeftClosed(`${(e as Error).message} ${back ? `It is open on ${name} again.` : `It is closed on ${name}: open it there, or start it again here when this is solved.`}`, !back);
+    }
+    return busy;
+  }
+
   /**
    * The same for several conversations at once (switching computers): each closes where it is open, then the latest
    * state comes here once from every connected computer, the files and Git of each project once.
@@ -2439,7 +2649,7 @@ export class DeviceManager extends EventEmitter {
               if (st.changed) what.push(`${st.changed} changed file${st.changed === 1 ? '' : 's'} not committed`);
               const push = st.branch ? `git push -u origin ${st.branch}` : 'git push';
               problems.push(
-                `On ${name}, ${st.folder} has ${what.join(' and ')}: that is not here. To fix it: on ${name}, commit and push it (${st.changed ? 'git add -A, git commit, then ' : ''}${push}, or ask the chat there to do it), then Take over all again.`,
+                `On ${name}, ${st.folder} has ${what.join(' and ')}: that is not here. To fix it: on ${name}, commit and push it (${st.changed ? 'git add -A, git commit, then ' : ''}${push}, or ask the chat there to do it), then Take over again.`,
               );
             }),
         );

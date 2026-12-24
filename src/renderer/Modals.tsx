@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { AgentChoice, AgentKind, DevicePeer, GitState, HistoryItem, HubSession, NewChatOptions, ProjectInfo, RoutePreview, SearchHit } from '../shared/types';
+import type { AgentChoice, AgentKind, DevicePeer, FolderCheck, GitState, HistoryItem, HubSession, NewChatOptions, ProjectInfo, RoutePreview, SearchHit } from '../shared/types';
 import { AgentBadge, AgentPicker, AGENT_LABEL, useCodexState, useGeminiState } from './Agents';
 import { useRoles } from './Roles';
 import { llmModel, OwnLlmFacts, ownLlmOf, useLlms } from './OwnLlm';
 import { chatAgent } from '../shared/router';
 import { errorText, hub, isMac } from './api';
+import { DeleteManyModal, PickBar, PickBox, type DeleteItem } from './Picks';
+import { pickRow, shownPicks } from './pickRows';
 import { ConfirmButton } from './ui';
 import { dateLabel, displayName, firstLine, folderName } from './util';
 
@@ -193,6 +195,9 @@ export function NewSessionModal({
   const [used, setUsed] = useState<Map<string, number>>(new Map());
   const [find, setFind] = useState('');
   const [git, setGit] = useState<GitState | null>(null);
+  /** What the folder in the field is, once looked at; `of` is the text it was looked up for. */
+  const [folder, setFolder] = useState<(FolderCheck & { of: string }) | null>(null);
+  const [making, setMaking] = useState(false);
   const [worktree, setWorktree] = useState(false);
   const [worktreeTouched, setWorktreeTouched] = useState(false);
   const [gitBusy, setGitBusy] = useState(false);
@@ -247,15 +252,44 @@ export function NewSessionModal({
     promptRef.current?.focus();
   }, []);
 
+  // Is the folder there? One on another computer is that computer's business.
+  useEffect(() => {
+    const of = cwd.trim();
+    if (peerId || !of) return setFolder(null);
+    let live = true;
+    const t = setTimeout(() => void hub.checkFolder(of).then((r) => live && setFolder({ ...r, of }), () => live && setFolder(null)), 200);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [cwd, peerId]);
+  const looked = kind === 'project' && !peerId && folder?.of === cwd.trim() ? folder : null;
+  const toMake = !!looked && !looked.exists && !looked.problem;
+  // Just a name written there means the folder in the projects folder.
+  const place = looked?.exists ? looked.path : cwd.trim();
+
   // Git status of the chosen folder decides whether a separate working copy is possible.
   useEffect(() => {
     setGit(null);
-    if (!cwd.trim()) return;
-    const t = setTimeout(() => void hub.git(cwd.trim()).then(setGit).catch(() => setGit(null)), 250);
+    if (!place) return;
+    const t = setTimeout(() => void hub.git(place).then(setGit).catch(() => setGit(null)), 250);
     return () => clearTimeout(t);
-  }, [cwd]);
+  }, [place]);
 
-  const running = useMemo(() => sessions.filter((s) => s.managed && s.alive && cwd.trim() && sameFolder(s.cwd, cwd.trim())), [sessions, cwd]);
+  const makeNow = async () => {
+    setMaking(true);
+    setError('');
+    try {
+      setCwd((await hub.makeFolder(cwd.trim())).path);
+      setFolder(null);
+      void hub.projects().then(setProjects);
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setMaking(false);
+  };
+
+  const running = useMemo(() => sessions.filter((s) => s.managed && s.alive && place && sameFolder(s.cwd, place)), [sessions, place]);
 
   useEffect(() => {
     if (!worktreeTouched) setWorktree(!!git?.isRepo && running.length > 0);
@@ -294,7 +328,7 @@ export function NewSessionModal({
     setGitBusy(true);
     setError('');
     try {
-      setGit(await hub.gitInit(cwd.trim()));
+      setGit(await hub.gitInit(place));
       void hub.projects().then(setProjects);
     } catch (e) {
       setError(errorText(e));
@@ -317,7 +351,19 @@ export function NewSessionModal({
       }
       if (!auto && agent === 'gemini' && gemini && !gemini.installed) throw new Error('Gemini (the Antigravity CLI) is not installed yet. Install it in Settings → Claude, Codex and Gemini, then start the instance.');
       if (!auto && agent === 'codex' && codex && !codex.installed) throw new Error('Codex is not installed yet. Install it in Settings → Claude, Codex and Gemini, then start the instance.');
-      const dir = kind === 'none' ? await hub.chatFolder() : kind === 'new' ? await hub.newProject(newName, newIn.trim() || undefined) : cwd.trim();
+      let dir = kind === 'none' ? await hub.chatFolder() : kind === 'new' ? await hub.newProject(newName, newIn.trim() || undefined) : cwd.trim();
+      if (kind === 'project') {
+        const f = await hub.checkFolder(dir);
+        if (f.problem) throw new Error(f.problem);
+        // A folder is only made after the window said so: a typing mistake must not become a folder.
+        if (!f.exists && !toMake) {
+          setFolder({ ...f, of: dir });
+          setBusy(false);
+          return;
+        }
+        dir = f.exists ? f.path : (await hub.makeFolder(dir)).path;
+        if (!f.exists) setCwd(dir);
+      }
       // Made now: if starting fails, the next try uses the same folder.
       if (kind === 'new') {
         setCwd(dir);
@@ -455,7 +501,7 @@ export function NewSessionModal({
               No projects in {root || 'the projects folder'}. Pick a folder below, or change the projects folder in Settings.
             </p>
           )}
-          {!peerId && projects !== null && projects.length > 0 && shown.length === 0 && (
+          {!peerId && projects !== null && find.trim() && !projects.some((p) => p.name.toLowerCase() === find.trim().toLowerCase()) && (
             <div className="folder-row">
               <button
                 type="button"
@@ -495,7 +541,20 @@ export function NewSessionModal({
               Browse…
             </button>
           </div>
+          {!peerId && <small className="muted">Write a new folder here and iAgentHub creates it. Just a name goes into {root || 'the projects folder'}.</small>}
         </label>
+        {looked?.problem && <p className="form-error">{looked.problem}</p>}
+        {looked && toMake && (
+          <div className="folder-new" role="status">
+            <span>
+              <strong>This folder does not exist yet.</strong>
+              <small>{looked.path} is created when the instance starts, and it works there.</small>
+            </span>
+            <button type="button" className="btn small" disabled={making || busy} onClick={() => void makeNow()}>
+              {making ? 'Creating…' : 'Create folder now'}
+            </button>
+          </div>
+        )}
 
         {!peerId && running.length > 0 && (
           <div className="warn">
@@ -523,7 +582,9 @@ export function NewSessionModal({
                 {git?.isRepo
                   ? `${AGENT_LABEL[agent]} works on its own branch in .claude/worktrees, so parallel instances don’t touch each other’s files.`
                   : git?.available === false
-                    ? 'Needs Git, which is not installed on this computer.'
+                    ? looked && !looked.exists
+                      ? 'For a folder that exists and has Git.'
+                      : 'Needs Git, which is not installed on this computer.'
                     : 'Needs Git in this project.'}
               </small>
             </span>
@@ -565,7 +626,7 @@ export function NewSessionModal({
             Cancel
           </button>
           <button type="submit" className="btn primary" disabled={!ready || busy || (!!peerId && !target) || (auto && !route?.agent)}>
-            {busy ? 'Starting…' : 'Start instance'}
+            {busy ? 'Starting…' : toMake ? 'Create folder and start' : 'Start instance'}
           </button>
         </div>
       </form>
@@ -594,6 +655,10 @@ export function HistoryModal({
   const [showRemoved, setShowRemoved] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number; item: { sessionId: string; agent?: AgentKind; hidden?: boolean; title: string } } | null>(null);
   const [deleting, setDeleting] = useState<DeleteTarget | null>(null);
+  /** Several being selected; null while not. */
+  const [picks, setPicks] = useState<ReadonlySet<string> | null>(null);
+  const lastPick = useRef<string | null>(null);
+  const [deletingMany, setDeletingMany] = useState<DeleteItem[] | null>(null);
 
   useEffect(() => {
     void loadHistory(true).then(setItems);
@@ -645,6 +710,30 @@ export function HistoryModal({
     const shownIds = new Set(filtered.map((f) => f.sessionId));
     return hits.filter((h) => !shownIds.has(h.sessionId) && !!h.hidden === showRemoved && (agentFilter === 'all' || (h.agent ?? 'claude') === agentFilter));
   }, [hits, filtered, agentFilter, showRemoved]);
+
+  // Open ones are closed or deleted from the list of chats, not here.
+  const pickable = [...filtered, ...(q.trim().length >= 2 ? textHits : [])].filter((i) => !openIn.has(i.sessionId.toLowerCase()));
+  const pickIds = pickable.map((i) => i.sessionId);
+  const pickedIds = shownPicks(pickIds, picks);
+  const click = (e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }, i: { sessionId: string; cwd: string; agent?: AgentKind }) => {
+    if (!picks && !e.shiftKey && !e.ctrlKey && !e.metaKey) return void choose(i);
+    if (!pickIds.includes(i.sessionId)) return;
+    setPicks(pickRow(pickIds, new Set(pickedIds), i.sessionId, picks ? lastPick.current : null, e.shiftKey));
+    lastPick.current = i.sessionId;
+  };
+  const hidePicked = async () => {
+    setError('');
+    const chosen = pickable.filter((i) => picks?.has(i.sessionId));
+    const r = await Promise.allSettled(chosen.map((i) => hub.historyHide(i.sessionId, i.agent, !showRemoved)));
+    const done = new Set(chosen.filter((_, k) => r[k].status === 'fulfilled').map((i) => i.sessionId));
+    const flip = <T extends { sessionId: string; hidden?: boolean }>(x: T[] | null) => (x ? x.map((i) => (done.has(i.sessionId) ? { ...i, hidden: !showRemoved || undefined } : i)) : x);
+    setItems(flip);
+    setHits(flip);
+    setPicks(null);
+    void loadHistory(true);
+    const bad = r.find((x): x is PromiseRejectedResult => x.status === 'rejected');
+    if (bad) setError(errorText(bad.reason));
+  };
 
   const choose = async (i: { sessionId: string; cwd: string; agent?: AgentKind }) => {
     const open = openIn.get(i.sessionId.toLowerCase());
@@ -708,7 +797,17 @@ export function HistoryModal({
 
   return (
     <>
-    <Modal title="Past conversations" onClose={onClose} wide>
+    <Modal
+      title="Past conversations"
+      onClose={onClose}
+      wide
+      onEscape={(e) => {
+        if (!picks) return false;
+        e.stopPropagation();
+        setPicks(null);
+        return true;
+      }}
+    >
       <div className="history">
         <div className="history-top">
           <input className="search" autoFocus placeholder="Search titles, tasks, folders and everything you and the agents wrote" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -731,6 +830,11 @@ export function HistoryModal({
               {showRemoved ? 'Back to the list' : `Show removed (${removedCount})`}
             </button>
           )}
+          {!picks && pickIds.length > 0 && (
+            <button className="btn small ghost" onClick={() => setPicks(new Set())} title={`Select several to remove or delete them together. Also with ${isMac ? '⌘' : 'Ctrl'}+click.`}>
+              Select
+            </button>
+          )}
         </div>
         {error && <p className="form-error">{error}</p>}
         <div className="history-list">
@@ -741,9 +845,10 @@ export function HistoryModal({
             const detail = i.title ? firstLine(i.lastPrompt || i.firstPrompt, 140) : firstLine(i.lastPrompt, 140);
             const it = { sessionId: i.sessionId, agent: i.agent, hidden: i.hidden, title };
             return (
-              <div key={i.sessionId} className="history-row" onContextMenu={(e) => !openIn.has(i.sessionId.toLowerCase()) && openMenu(e, it)}>
-              <button className="history-item" onClick={() => void choose(i)} disabled={busy !== null}>
+              <div key={i.sessionId} className={`history-row ${pickedIds.includes(i.sessionId) ? 'picked' : ''}`} onContextMenu={(e) => !openIn.has(i.sessionId.toLowerCase()) && openMenu(e, it)}>
+              <button className="history-item" onClick={(e) => click(e, i)} disabled={busy !== null || (!!picks && openIn.has(i.sessionId.toLowerCase()))} aria-pressed={picks ? pickedIds.includes(i.sessionId) : undefined}>
                 <span className="hi-title">
+                  {picks && !openIn.has(i.sessionId.toLowerCase()) && <PickBox on={pickedIds.includes(i.sessionId)} />}
                   <AgentBadge agent={i.agent} />
                   {title}
                 </span>
@@ -752,9 +857,9 @@ export function HistoryModal({
                   <span title={i.cwd}>{folderName(i.cwd)}</span>
                   <span>{dateLabel(i.mtime)}</span>
                 </span>
-                {action(i.sessionId)}
+                {(!picks || openIn.has(i.sessionId.toLowerCase())) && action(i.sessionId)}
               </button>
-              {!openIn.has(i.sessionId.toLowerCase()) && del(it)}
+              {!picks && !openIn.has(i.sessionId.toLowerCase()) && del(it)}
               </div>
             );
           })}
@@ -766,9 +871,10 @@ export function HistoryModal({
               </h4>
               {!searching && hits && textHits.length === 0 && <p className="muted pad">{filtered.length ? 'Nothing else found.' : 'Nothing found.'}</p>}
               {textHits.map((h) => (
-                <div key={h.sessionId} className="history-row" onContextMenu={(e) => !openIn.has(h.sessionId.toLowerCase()) && openMenu(e, { sessionId: h.sessionId, agent: h.agent, hidden: h.hidden, title: h.title || 'Untitled' })}>
-                <button className="history-item" onClick={() => void choose(h)} disabled={busy !== null}>
+                <div key={h.sessionId} className={`history-row ${pickedIds.includes(h.sessionId) ? 'picked' : ''}`} onContextMenu={(e) => !openIn.has(h.sessionId.toLowerCase()) && openMenu(e, { sessionId: h.sessionId, agent: h.agent, hidden: h.hidden, title: h.title || 'Untitled' })}>
+                <button className="history-item" onClick={(e) => click(e, h)} disabled={busy !== null || (!!picks && openIn.has(h.sessionId.toLowerCase()))} aria-pressed={picks ? pickedIds.includes(h.sessionId) : undefined}>
                   <span className="hi-title">
+                    {picks && !openIn.has(h.sessionId.toLowerCase()) && <PickBox on={pickedIds.includes(h.sessionId)} />}
                     <AgentBadge agent={h.agent} />
                     {h.title || 'Untitled'}
                   </span>
@@ -780,14 +886,34 @@ export function HistoryModal({
                       {h.matches} {h.matches === 1 ? 'match' : 'matches'}
                     </span>
                   </span>
-                  {action(h.sessionId)}
+                  {(!picks || openIn.has(h.sessionId.toLowerCase())) && action(h.sessionId)}
                 </button>
-                {!openIn.has(h.sessionId.toLowerCase()) && del({ sessionId: h.sessionId, agent: h.agent, hidden: h.hidden, title: h.title || 'Untitled' })}
+                {!picks && !openIn.has(h.sessionId.toLowerCase()) && del({ sessionId: h.sessionId, agent: h.agent, hidden: h.hidden, title: h.title || 'Untitled' })}
                 </div>
               ))}
             </>
           )}
         </div>
+        {picks && (
+          <PickBar count={pickedIds.length} total={pickIds.length} onAll={() => setPicks(new Set(pickIds))} onNone={() => setPicks(new Set())} onCancel={() => setPicks(null)}>
+            <button className="btn small ghost" disabled={!pickedIds.length} onClick={() => void hidePicked()} title={showRemoved ? undefined : 'Hides them here. Nothing is deleted; they come back when you continue them, or under Show removed.'}>
+              {showRemoved ? 'Put back in the list' : 'Remove from list'}
+            </button>
+            <button
+              className="btn small danger"
+              disabled={!pickedIds.length}
+              onClick={() =>
+                setDeletingMany(
+                  pickable
+                    .filter((i) => picks.has(i.sessionId))
+                    .map((i) => ({ sessionId: i.sessionId, agent: i.agent, title: i.title || firstLine('firstPrompt' in i ? i.firstPrompt : '', 90) || 'Untitled' })),
+                )
+              }
+            >
+              Delete for good…
+            </button>
+          </PickBar>
+        )}
       </div>
     </Modal>
     {menu && (
@@ -806,6 +932,16 @@ export function HistoryModal({
       />
     )}
     {deleting && <DeleteConversationModal target={deleting} onClose={() => setDeleting(null)} onDeleted={() => gone(deleting.sessionId)} />}
+    {deletingMany && (
+      <DeleteManyModal
+        items={deletingMany}
+        onClose={() => setDeletingMany(null)}
+        onDeleted={(list) => {
+          for (const i of list) if (i.sessionId) gone(i.sessionId);
+          setPicks(null);
+        }}
+      />
+    )}
     </>
   );
 }
