@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.111 (24 Dec 2026)
+
+- Chats go on by themselves after a restart: Reopen all and continue opens the chats that were open when iAgentHub closed and tells the ones that were in the middle of their work, or had a command running in the background, to go on where they left off, once the question whether to trust the folder is answered. They check first what is already done, and ask again for a permission or an answer that was open
+- Only reopen opens them without telling them anything, and Settings, Terminal and alerts, Continue the work turns it off
+
 ## 1.6.110 (24 Dec 2026)
 
 - Voice dictation, While you speak: a single word followed by silence now shows up as soon as the speech server has it. Before, a quiet voice, a short word like "yes" or a room with some noise was often not noticed until you pressed Done, and a slow server was asked twice for the same word

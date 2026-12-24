@@ -638,6 +638,7 @@ const SYNCED_PREFS: (keyof Prefs)[] = [
   'notifications',
   'fontSize',
   'restoreMode',
+  'restoreContinue',
   'defaultAgent',
   'checkUpdates',
   // Since 1.6.78.
@@ -669,7 +670,7 @@ const LOCAL_PREFS = new Set(['accessAgents']);
 function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Prefs> {
   const c: Record<string, unknown> = {};
   for (const k of allowed) if (k in patch) c[k] = patch[k];
-  for (const k of ['notifications', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
+  for (const k of ['notifications', 'restoreContinue', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
   if ('projectsRoot' in c && c.projectsRoot !== undefined && typeof c.projectsRoot !== 'string') delete c.projectsRoot;
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
   if ('geminiApprovals' in c && !['ask', 'read', 'all'].includes(String(c.geminiApprovals))) delete c.geminiApprovals;
@@ -1216,6 +1217,8 @@ async function init() {
   const localRuns = path.join(userData, 'workflow-runs.json');
   workflows = new WorkflowStore(path.join(hubDir, 'workflows.json'), localRuns);
   workflows.on('changed', (state) => send('hub:workflows', state));
+  // A restart stops a workflow; the chat of one of its steps does not go on alone.
+  manager.mayGoOn = (id) => !workflows.state().runs.some((r) => r.reason === 'Stopped by a restart.' && r.steps.some((x) => x.chatId === id));
   runner = new WorkflowRunner(workflows, {
     devices: () => devices,
     sessions: manager,
@@ -1735,7 +1738,7 @@ async function init() {
       if (accessWaiting.size || guardAsks.size) waitingOnDesktop('An iAgentHub request');
     });
     hooks.ready = true;
-    if (prefs.data.restoreMode === 'auto' && manager.restoreList().length) manager.restoreAll(140, 38);
+    if (prefs.data.restoreMode === 'auto' && manager.restoreList().length) manager.restoreAll(140, 38, prefs.data.restoreContinue !== false);
     service.recordStart();
     return;
   }
@@ -1745,7 +1748,7 @@ async function init() {
   createWindow();
   app.on('activate', focusWindow);
   if (prefs.data.restoreMode === 'auto' && manager.restoreList().length) {
-    win?.webContents.once('did-finish-load', () => setTimeout(() => manager.restoreAll(140, 38), 400));
+    win?.webContents.once('did-finish-load', () => setTimeout(() => manager.restoreAll(140, 38, prefs.data.restoreContinue !== false), 400));
   }
 
   // Development aid: start an instance on launch, e.g. IAGENTHUB_TEST_CREATE='{"cwd":"C:/x","prompt":"..."}'
@@ -2966,7 +2969,7 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'notifyEvents', 'notifyWhen', 'sounds', 'fontSize', 'restoreMode', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'limitHandover', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background', 'autoStart', 'routerPreferences'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'notifyEvents', 'notifyWhen', 'sounds', 'fontSize', 'restoreMode', 'restoreContinue', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'limitHandover', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background', 'autoStart', 'routerPreferences'];
     const clean = cleanPrefs(patch ?? {}, allowed);
     if (worker) delete clean.openAtLogin;
     prefs.set(clean);
@@ -3415,8 +3418,9 @@ function registerIpc() {
   });
   ipcMain.handle('hub:accessOpenInRdm', (_e, id: string) => access.openInRdm(String(id)));
   ipcMain.handle('hub:restoreList', () => manager.restoreList());
-  ipcMain.handle('hub:restoreAll', (_e, cols: number, rows: number) => {
-    const failed = manager.restoreAll(cols, rows);
+  ipcMain.handle('hub:cutOffList', () => manager.cutOffList());
+  ipcMain.handle('hub:restoreAll', (_e, cols: number, rows: number, goOn: boolean) => {
+    const failed = manager.restoreAll(cols, rows, goOn === true);
     if (failed.length) throw new Error(`Could not reopen: ${failed.join('; ')}`);
   });
   ipcMain.handle('hub:restoreDismiss', () => manager.restoreDismiss());

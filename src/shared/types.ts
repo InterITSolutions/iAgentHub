@@ -119,6 +119,8 @@ export interface HubSession {
   worktreePath?: string;
   /** It was running when the hub last closed, so it can be reopened. */
   openAtExit?: boolean;
+  /** It was in the middle of its work when its program ended (or iAgentHub closed). */
+  cutOff?: boolean;
   /** Files Claude created or edited in this instance, newest first. */
   changedFiles?: ChangedFile[];
   /** Messages sent one after the other whenever it is ready. */
@@ -575,6 +577,8 @@ export interface Prefs {
   fontSize?: number;
   /** What to do with instances that were open when the hub closed. */
   restoreMode?: 'ask' | 'auto' | 'off';
+  /** Chats that were in the middle of their work go on by themselves when they are reopened (on unless turned off). */
+  restoreContinue?: boolean;
   /** The first-start setup window was shown and closed. */
   setupSeen?: boolean;
   /** Agent picked first for a new instance. */
@@ -1605,7 +1609,10 @@ export interface HubApi extends TriggerApi {
   /** Removes a conversation from Past conversations, or puts it back. Nothing is deleted. */
   historyHide(sessionId: string, agent: AgentKind | undefined, hidden: boolean): Promise<void>;
   restoreList(): Promise<string[]>;
-  restoreAll(cols: number, rows: number): Promise<void>;
+  /** Those of restoreList that were cut off in the middle of their work. */
+  cutOffList(): Promise<string[]>;
+  /** `goOn`: those are told to continue where they left off. */
+  restoreAll(cols: number, rows: number, goOn: boolean): Promise<void>;
   restoreDismiss(): Promise<void>;
   readFile(p: string): Promise<FileContent>;
   writeFile(p: string, content: string, expectedMtime?: number): Promise<FileContent>;

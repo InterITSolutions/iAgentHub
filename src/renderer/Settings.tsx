@@ -581,6 +581,11 @@ function TerminalSection({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partia
           ))}
         </div>
       </Row>
+      {mode !== 'off' && (
+        <Row title="Continue the work" desc="A chat that was in the middle of its work, or had a command running in the background, is told to go on where it left off when it is reopened. Questions and permissions that were open are asked again.">
+          <Toggle checked={prefs.restoreContinue !== false} onChange={(v) => onPrefs({ restoreContinue: v })} label="Continue the work" />
+        </Row>
+      )}
     </>
   );
 }

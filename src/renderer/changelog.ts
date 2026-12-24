@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.111',
+    date: '24 Dec 2026',
+    items: [
+      "Chats go on by themselves after a restart: Reopen all and continue opens the chats that were open when iAgentHub closed and tells the ones that were in the middle of their work, or had a command running in the background, to go on where they left off, once the question whether to trust the folder is answered. They check first what is already done, and ask again for a permission or an answer that was open",
+      "Only reopen opens them without telling them anything, and Settings, Terminal and alerts, Continue the work turns it off",
+    ],
+  },
+  {
     version: '1.6.110',
     date: '24 Dec 2026',
     items: [

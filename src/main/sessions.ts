@@ -17,6 +17,7 @@ import { codexCommand } from './setup';
 import { findGeminiTranscript, geminiBrainDir, geminiCommand, geminiFirstMessage, geminiPersonText, geminiTurns, readGeminiInfo, rememberGeminiFolder, writeGeminiSessionSettings, type GeminiApprovals } from './gemini';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 import { withCompact } from './compact';
+import { GO_ON, hasOpenTasks } from './cutoff';
 import { notesPrompt } from './notes';
 import { rolePrompt } from './roles';
 import { findTranscript, readTranscriptInfo, UsageTracker } from './transcripts';
@@ -732,10 +733,15 @@ export class SessionManager extends EventEmitter {
   crossCheckPrompt: (agent: AgentKind) => string = () => '';
   /** Lines a message up for an instance (set by main); used to bring a continued Codex chat's instructions up to date. */
   lineUp: (id: string, text: string, from: string) => void = () => {};
+  /** Whether a chat may go on by itself after a restart; set by the app. */
+  mayGoOn: (id: string) => boolean = () => true;
+  /** Done once the conversations of the last run were looked at for work left open in the background. */
+  private cutOffKnown: Promise<void> = Promise.resolve();
 
   constructor(private storeFile: string) {
     super();
     this.load();
+    this.cutOffKnown = this.findCutOff();
     setInterval(() => this.pruneExternal(), 60_000).unref();
     setTimeout(() => this.pruneGeminiRules(), 60_000).unref();
   }
@@ -819,6 +825,10 @@ export class SessionManager extends EventEmitter {
     const prev = e.meta.status;
     if (prev !== status || (status === 'waiting' && extra.waitingReason !== e.meta.waitingReason)) this.clearQuestion(e.meta.id);
     if (prev !== status) e.meta.statusSince = Date.now();
+    // In the middle of something: kept when its program ends, so it can go on after a restart. Opened again, it stays
+    // so until it really works again.
+    if (status === 'working' || status === 'waiting') e.meta.cutOff = true;
+    else if (status !== 'ended' && status !== 'starting' && prev !== 'starting') e.meta.cutOff = undefined;
     Object.assign(e.meta, extra, { status, updatedAt: Date.now() });
     if (status === 'working') e.meta.limit = undefined;
     if (status === 'error') this.chatResult(e, 'stopped');
@@ -2128,7 +2138,71 @@ export class SessionManager extends EventEmitter {
     return [...this.entries.values()].filter((e) => e.meta.managed && e.meta.openAtExit && !e.proc).map((e) => e.meta.id);
   }
 
-  restoreAll(cols: number, rows: number): string[] {
+  /**
+   * Claude can have ended its turn while a command or an agent still ran in the background, to go on when that ends.
+   * That work stopped with the app, so such a chat was cut off too.
+   */
+  private async findCutOff() {
+    for (const id of this.restoreList()) {
+      const e = this.entries.get(id);
+      if (!e || e.meta.cutOff || agentOf(e.meta) !== 'claude') continue;
+      const file = findTranscript(e.meta.claudeSessionId);
+      if (file && (await hasOpenTasks(file))) {
+        e.meta.cutOff = true;
+        this.changed();
+      }
+    }
+  }
+
+  /** The chats of restoreList that were cut off in the middle of their work and go on by themselves. */
+  async cutOffList(): Promise<string[]> {
+    await this.cutOffKnown;
+    return this.restoreList().filter((id) => this.goesOn(this.entries.get(id)!));
+  }
+
+  private goesOn(e: Entry): boolean {
+    // A usage limit has its own way to go on, and a Cross-check is asked for again by the chat it checks.
+    return !!e.meta.cutOff && !e.meta.limit && !e.meta.handedTo && !e.meta.reviewerOf && this.mayGoOn(e.meta.id);
+  }
+
+  /**
+   * Tells a chat that was opened again to go on, once its agent is ready: after the question whether to trust the
+   * folder, however long that stays open. Not when the user was first; messages lined up for it are sent before.
+   */
+  private async goOn(id: string) {
+    const e = this.entries.get(id);
+    const proc = e?.proc;
+    if (!e || !proc) return;
+    await this.cutOffKnown;
+    // It starts with its first task again: nothing to go on with.
+    if (!this.goesOn(e) || e.startPrompt) return;
+    const said = () => (e.claudePrompts ?? 0) + (e.codexPrompts ?? 0) + (e.geminiPrompts ?? 0);
+    let before = said();
+    let lined = false;
+    let seen = e.offset;
+    let quietSince = Date.now();
+    for (let tries = 0; tries < 3; ) {
+      await new Promise((r) => setTimeout(r, 500));
+      if (e.proc !== proc || e.agentEnded) return;
+      if (said() !== before) {
+        if (!lined) return;
+        before = said();
+      }
+      lined = !!e.meta.queue?.length && !e.meta.queuePaused;
+      if (e.offset !== seen) {
+        seen = e.offset;
+        quietSince = Date.now();
+      }
+      if (lined || e.trustWaiting || e.meta.status !== 'idle' || Date.now() - e.meta.statusSince < 2500 || Date.now() - quietSince < 1500) continue;
+      if (!this.running(id) || this.hasDraft(id)) continue;
+      if (await this.say(id, GO_ON)) return;
+      tries++;
+      await new Promise((r) => setTimeout(r, 20_000));
+    }
+  }
+
+  /** `goOn`: chats that were cut off in the middle of their work are told to continue. */
+  restoreAll(cols: number, rows: number, goOn = false): string[] {
     const failed: string[] = [];
     for (const id of this.restoreList()) {
       const e = this.entries.get(id);
@@ -2136,6 +2210,8 @@ export class SessionManager extends EventEmitter {
       e.meta.openAtExit = false;
       try {
         this.restart(id, cols, rows);
+        if (goOn) void this.goOn(id);
+        else e.meta.cutOff = undefined;
       } catch (err) {
         failed.push(`${e.meta.name || e.meta.aiTitle || path.basename(e.meta.cwd)}: ${(err as Error).message}`);
       }

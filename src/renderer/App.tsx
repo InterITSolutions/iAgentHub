@@ -853,6 +853,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   const [prefs, setPrefs] = useState<Prefs | null>(null);
   const [version, setVersion] = useState('');
   const [restore, setRestore] = useState<string[]>([]);
+  const [cutOff, setCutOff] = useState<string[]>([]);
   const [toast, setToast] = useState('');
   const [filesOn, setFilesOn] = useState(false);
   const [openFiles, setOpenFiles] = useState<Record<string, string>>({});
@@ -980,7 +981,10 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
     if (!prefs || restoreChecked.current) return;
     restoreChecked.current = true;
     if (secondary) return;
-    if (prefs.restoreMode === 'ask') void hub.restoreList().then(setRestore);
+    if (prefs.restoreMode === 'ask') {
+      void hub.restoreList().then(setRestore);
+      void hub.cutOffList().then(setCutOff);
+    }
   }, [prefs]);
 
   useEffect(() => {
@@ -1445,6 +1449,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
     hub.write(selected.id, asPaste(text));
     focusTerminalSoon();
   } : undefined;
+  const restoreBusy = restore.filter((id) => cutOff.includes(id)).length;
   const restoreItems = restore.map((id) => sessions.find((s) => s.id === id)).filter((s): s is HubSession => !!s && !s.alive);
 
   return (
@@ -1931,16 +1936,33 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                 {restoreItems.length === 1
                   ? `"${displayName(restoreItems[0])}" was open when iAgentHub closed.`
                   : `${restoreItems.length} instances were open when iAgentHub closed.`}
+                {restoreBusy > 0 &&
+                  (restoreItems.length === 1
+                    ? ' It was in the middle of its work.'
+                    : ` ${restoreBusy} ${restoreBusy === 1 ? 'was' : 'were'} in the middle of ${restoreBusy === 1 ? 'its' : 'their'} work.`)}
               </span>
               <button
                 className="btn small primary"
                 onClick={() => {
                   setRestore([]);
-                  void hub.restoreAll(sizeRef.current.cols, sizeRef.current.rows).catch((e) => setToast(errorText(e)));
+                  void hub.restoreAll(sizeRef.current.cols, sizeRef.current.rows, prefs?.restoreContinue !== false).catch((e) => setToast(errorText(e)));
                 }}
               >
                 Reopen {restoreItems.length === 1 ? 'it' : 'all'}
+                {restoreBusy > 0 && prefs?.restoreContinue !== false ? ' and continue' : ''}
               </button>
+              {restoreBusy > 0 && prefs?.restoreContinue !== false && (
+                <button
+                  className="btn small ghost"
+                  title="Opens them without telling them to go on with their work"
+                  onClick={() => {
+                    setRestore([]);
+                    void hub.restoreAll(sizeRef.current.cols, sizeRef.current.rows, false).catch((e) => setToast(errorText(e)));
+                  }}
+                >
+                  Only reopen
+                </button>
+              )}
               <button
                 className="btn small ghost"
                 onClick={() => {
