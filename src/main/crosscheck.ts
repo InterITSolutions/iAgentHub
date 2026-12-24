@@ -5,6 +5,7 @@ import type { AgentKind, CreateOptions, CrossCheck, HubSession } from '../shared
 import { git } from './git';
 import { HOOK_PORT } from './hooks';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
+import { ownRequest } from './ownRequest';
 import { readOnlyReason } from './readonly';
 
 /**
@@ -215,10 +216,17 @@ function dynamicGit(command: string): boolean {
  */
 const WRAPPERS = new Set(['env', 'command', 'exec', 'sudo', 'doas', 'nohup', 'time', 'nice', 'ionice', 'stdbuf', 'timeout', 'xargs', 'builtin', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '&']);
 
+/** Programs that never run what they are given as another command: variables and patterns among their words are only text. */
+const PLAIN_PROGRAMS = new Set(['curl', 'wget', 'echo', 'printf', 'cat', 'ls', 'mkdir', 'cp', 'mv', 'rm', 'rmdir', 'touch', 'head', 'tail', 'wc', 'sort', 'uniq', 'cut', 'tr', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'sed', 'cd', 'pwd', 'sleep', 'test', '[', '[[', 'diff', 'cmp', 'stat', 'du', 'df', 'basename', 'dirname', 'realpath', 'readlink', 'tee', 'date', 'write-output', 'write-host', 'get-content', 'set-content', 'add-content', 'out-file', 'get-childitem', 'test-path', 'join-path', 'copy-item', 'select-string', 'start-sleep']);
+/** These too, when they run a file and not code given on the command line (-e, -c, -p, -m…). */
+const INTERPRETERS = new Set(['node', 'python', 'python3', 'tsc']);
+
 function mayBeHiddenGit(text: string): boolean {
   const pattern = (w: string) => /[*?[{]/.test(w) && globMayBeGit(w);
   const changing = (w: string) => GIT_CHANGES.has(w.replace(/[\\^`]/g, '').toLowerCase()) || /[$`*?[{]/.test(w);
   for (const part of text.split(/[;&|()\r\n]+/)) {
+    // PowerShell: $name = "text" or $name = $other keeps a value; a command there needs & or ( ), read on their own.
+    if (/^\s*\$(\w+:)?\w+\s*\+?=\s*(["'$\d@]|$)/.test(part)) continue;
     // Two readings of quotes: removed (g""?t is g?t) and as word breaks (bash -c "g?t push").
     for (const reading of [part.replace(/["']/g, ''), part.replace(/["']/g, ' ')]) {
       const words = reading.trim().split(/\s+/).filter(Boolean);
@@ -226,7 +234,8 @@ function mayBeHiddenGit(text: string): boolean {
       const program = words.find((x) => !/^\w+=/.test(x) && !/^-/.test(x) && !WRAPPERS.has(x.toLowerCase())) ?? '';
       const base = program.split(/[\\/]/).pop() ?? '';
       // The program itself: a variable, a substitution, a brace expansion or a pattern that may be git.
-      if (/[$`]|\{[^}]*(,|\.\.)/.test(base) || pattern(program)) return true;
+      const test = program === '[' || program === '[[';
+      if (!test && (/[$`]|\{[^}]*(,|\.\.)/.test(base) || pattern(program))) return true;
       // After a wrapper (sudo, env, timeout…), any later word that may be git counts, whatever follows it.
       const first = words.findIndex((x) => !/^\w+=/.test(x));
       if (first >= 0 && WRAPPERS.has(words[first].toLowerCase()))
@@ -237,6 +246,10 @@ function mayBeHiddenGit(text: string): boolean {
           if (/^-/.test(w) || /^\w+=/.test(w) || /^[\d.]+[smhd]?$/.test(w) || WRAPPERS.has(w.toLowerCase()) || /^-/.test(words[i - 1])) continue;
           break;
         }
+      const name = base.toLowerCase().replace(/\.exe$/, '');
+      // sed can run a command (1e …, s/…/…/e): then its words are read like any others.
+      const runs = name === 'sed' && /(^|[^\w-]|\d)[gip]*e(?=[\s"']|$)/.test(part);
+      if ((PLAIN_PROGRAMS.has(name) && !runs) || (INTERPRETERS.has(name) && !words.some((w) => /^-/.test(w)))) continue;
       // Any other word that may be git (env $G$H push, bash -c "g?t push"), with a changing or dynamic word after it.
       for (let i = 0; i < words.length; i++) {
         if (!(/[$`]/.test(words[i]) || pattern(words[i]))) continue;
@@ -280,6 +293,8 @@ function globNameMayBeGit(name: string): boolean {
 /** Commands that send work out. Returns what it is ('git push', 'a deploy'…), or '' for anything else. */
 export function goesOut(command: string): string {
   if (command.length > MAX_COMMAND) return 'a command too long to check';
+  // A message to a worker or another chat may say "git push"; sending it pushes nothing.
+  if (ownRequest(command)) return '';
   try {
     return readOut(command);
   } catch {
@@ -462,6 +477,7 @@ export class CrossChecks extends EventEmitter {
       return null;
     }
     if (!command || !goesOut(command) || !this.d.enabled()) return null;
+    if (tool === 'PowerShell' && ownRequest(command, 'powershell')) return null;
     // Stopped when the answer would come too late or fails: Claude Code runs a command whose hook did not answer.
     const late = new Promise<{ ok: boolean; reason: string }>((r) =>
       setTimeout(() => r({ ok: false, reason: 'iAgentHub Cross-check is still reading the Git state of this folder, so it stopped this. Run the same command again in a few seconds.' }), HOOK_BUDGET_MS),

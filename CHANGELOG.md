@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.112 (24 Dec 2026)
+
+- Cross-check no longer stops messages to team workers and other chats, or ordinary commands with variables in them (such as sed, grep or cp): it took them for a hidden git push. Pushes, releases and deploys wait for the check as before, also when they are hidden
+
 ## 1.6.111 (24 Dec 2026)
 
 - Chats go on by themselves after a restart: Reopen all and continue opens the chats that were open when iAgentHub closed and tells the ones that were in the middle of their work, or had a command running in the background, to go on where they left off, once the question whether to trust the folder is answered. They check first what is already done, and ask again for a permission or an answer that was open

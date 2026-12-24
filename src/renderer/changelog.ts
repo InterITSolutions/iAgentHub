@@ -1,6 +1,13 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.112',
+    date: '24 Dec 2026',
+    items: [
+      "Cross-check no longer stops messages to team workers and other chats, or ordinary commands with variables in them (such as sed, grep or cp): it took them for a hidden git push. Pushes, releases and deploys wait for the check as before, also when they are hidden",
+    ],
+  },
+  {
     version: '1.6.111',
     date: '24 Dec 2026',
     items: [
