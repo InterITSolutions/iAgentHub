@@ -1446,7 +1446,7 @@ export class DeviceManager extends EventEmitter {
         };
         // Work that is not on the Git server is said before anything is closed: these chats then stay as they are.
         try {
-          for (const cwd of cwds) await workReady(cwd, this.name, left);
+          for (const cwd of cwds) await workReady(cwd, this.name, left, this.syncsFiles(peerId, cwd));
           left(1);
         } catch (e) {
           ended();
@@ -1458,7 +1458,7 @@ export class DeviceManager extends EventEmitter {
           for (const x of items) if (!(await this.host.closeConversation(x.kind, x.id))) throw new Error('A chat did not close.');
           for (const cwd of cwds) {
             // Once more: they may have changed something until they closed.
-            const work = await workReady(cwd, this.name, left);
+            const work = await workReady(cwd, this.name, left, this.syncsFiles(peerId, cwd));
             if (work) for (const x of items) if (list.some((c) => c.kind === x.kind && c.id === x.id && c.cwd === cwd)) at[`${x.kind}:${x.id}`] = work;
           }
           left(1);
@@ -1471,6 +1471,12 @@ export class DeviceManager extends EventEmitter {
           this.sendPresence(true);
         }
         return { busy: busy.map((x) => `${x.kind}:${x.id}`), at };
+      }
+      case 'work-at': {
+        // A take-over the other computer did not finish: where the work of this chat, closed here meanwhile, is.
+        const [x] = convItems([a]);
+        const cwd = x && (await this.index.list()).find((c) => c.kind === x.kind && c.id === x.id)?.cwd;
+        return { work: cwd && isDir(cwd) ? ((await workReady(cwd, this.name, (ms) => ms, this.syncsFiles(peerId, cwd))) ?? null) : null };
       }
       case 'hand-off': {
         // The other computer gave up waiting: what is going on stops, and what was closed is opened again.
@@ -2466,6 +2472,18 @@ export class DeviceManager extends EventEmitter {
     return Object.keys(this.data.files[peerId] ?? {}).some((fo) => under(cwd, fo));
   }
 
+  /** The same, and nothing stands in the way of it: a folder with Git is never synced as files. */
+  private syncsFiles(peerId: string, cwd: string): boolean {
+    return Object.keys(this.data.files[peerId] ?? {}).some((fo) => under(cwd, fo) && !hasGit(fo));
+  }
+
+  /** An older version there can only close them: first look whether everything is on the Git server. */
+  private async oldWorkReady(l: Live, name: string, x: ConvRef): Promise<void> {
+    const st = await this.request<{ branch: string; ahead: number; changed: number; upstream: boolean; folder: string } | null>(l, 'git-state', x as unknown as Record<string, unknown>, 20_000).catch(() => null);
+    if (st && (st.ahead || st.changed || !st.upstream))
+      throw new Error(`On ${name}, ${st.folder} has work that is not on the Git server (${st.changed} changed files, ${st.ahead} commits not pushed). Commit and push everything to Git there first, then Take over again.`);
+  }
+
   /** Brings the state of these chats here after they closed there, and makes sure their work is here. */
   private async bring(peerId: string, name: string, items: ConvRef[], at: Record<string, WorkAt>, progress: (text: string) => void): Promise<void> {
     progress('bringing it here');
@@ -2479,9 +2497,16 @@ export class DeviceManager extends EventEmitter {
       else if (work) throw new Error('Its conversation did not come here. Sync now in Settings → Devices, then Take over again.');
     }
     for (const [cwd, work] of works) {
+      const synced = this.syncsFiles(peerId, cwd);
       if (this.sharesFiles(peerId, cwd)) {
         progress('bringing its files here');
         await within(this.syncFiles(peerId, true), 600_000, 'Its files did not come here in time.');
+      }
+      // Looked at again: syncing turns itself off when it finds Git, or when it is off on the other computer.
+      const came = synced && this.syncsFiles(peerId, cwd);
+      if (work?.files) {
+        if (!came) throw new Error(`The files of ${folderLabel(cwd)} did not come here: Sync files is off for it, and it has no Git server.`);
+        continue;
       }
       // A chat can also be in a subfolder of its project.
       const top = isDir(cwd) ? await topOf(cwd) : undefined;
@@ -2493,7 +2518,9 @@ export class DeviceManager extends EventEmitter {
         if (!r.ok) throw new Error(`Git here (${folderLabel(cwd)}): ${r.result}.`);
       }
       // It goes on only with the work it had there. Without Git here, the files that are synced are that work.
-      if (work && !(!top && isDir(cwd) && this.sharesFiles(peerId, cwd))) await checkWorkHere(cwd, work, name);
+      if (work && !(!top && isDir(cwd) && came)) await checkWorkHere(cwd, work, name);
+      // An ordinary folder: nothing to commit, so the chat comes, but its files are the ones that are here.
+      if (!work && !top && !came && isDir(cwd)) this.emit('notice', `${folderLabel(cwd)} has no Git and Sync files is off for it, so its files were not brought from ${name}. The chat goes on with the files that are here.`);
     }
   }
 
@@ -2506,6 +2533,16 @@ export class DeviceManager extends EventEmitter {
     const peerId = this.data.peers.find((p) => p.name === name && this.live.has(p.id) && !this.live.get(p.id)!.ch.isClosed)?.id;
     if (!peerId) throw new Error(`${name} is not connected, so the latest state of this chat can not be brought here now. Try again when it is connected.`);
     if (this.live.get(peerId)!.open.has(`${item.kind}:${item.id}`)) throw new Error(`It is open on ${name}. Use Take over to bring it here.`);
+    // iAgentHub ended before the answer came: what the work is, is asked again. Without that it does not start here.
+    if (!work) {
+      const l = this.live.get(peerId)!;
+      try {
+        work = (await this.request<{ work: WorkAt | null }>(l, 'work-at', item, 120_000)).work ?? undefined;
+      } catch (e) {
+        if ((e as Error).message !== 'Unknown request.') throw e;
+        await this.oldWorkReady(l, name, item);
+      }
+    }
     await this.bring(peerId, name, [item], work ? { [`${item.kind}:${item.id}`]: work } : {}, progress);
   }
 
@@ -2546,10 +2583,7 @@ export class DeviceManager extends EventEmitter {
       old = true;
     }
     if (old) {
-      // An older version there can only close them: first look whether everything is on the Git server.
-      const st = await this.request<{ branch: string; ahead: number; changed: number; upstream: boolean; folder: string } | null>(l, 'git-state', items[0] as unknown as Record<string, unknown>, 20_000).catch(() => null);
-      if (st && (st.ahead || st.changed || !st.upstream))
-        throw new Error(`On ${name}, ${st.folder} has work that is not on the Git server (${st.changed} changed files, ${st.ahead} commits not pushed). Commit and push everything to Git there first, then Take over again.`);
+      await this.oldWorkReady(l, name, items[0]);
       for (const x of items) {
         const ok = await this.request<{ ok: boolean }>(l, 'takeover', x, 30_000).then((r) => r.ok, () => false);
         if (!ok) throw new LeftClosed(`${name} could not close it.${items.length > 1 ? ` Look on ${name} which of these chats are still open there.` : ''}`, items.length > 1);

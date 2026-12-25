@@ -60,18 +60,19 @@ export async function gitHistory(cwd: string, all: boolean, limit: number): Prom
   const res: GitHistory = { key, commits: [], head: head || undefined, more: false };
   if (from.length) {
     const [out, local] = await Promise.all([
-      run(root, ['log', ...from, '--date-order', '-n', String(n + 1), '--shortstat', '--decorate=full', '--pretty=format:%x1e%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%ct%x1f%s'], 60_000),
+      run(root, ['log', ...from, '--date-order', '-n', String(n + 1), '--shortstat', '--decorate=full', '--pretty=format:%x00%H%x00%h%x00%P%x00%D%x00%an%x00%ct%x00%s%x00'], 60_000),
       // Commits no server has yet; without a server there is nothing to say about that.
       / refs\/remotes\//.test(refs) ? tryRun(root, ['rev-list', '-n', '2000', '--branches', ...(head ? ['HEAD'] : []), '--not', '--remotes']) : '',
     ]);
     const unpushed = new Set(local.split('\n'));
-    for (const rec of out.split('\x1e')) {
-      const [line, ...rest] = rec.trim().split('\n');
-      if (!line) continue;
-      const [hash, short, parents, deco, author, at, ...subject] = line.split('\x1f');
-      const stat = rest.join(' ').match(/(\d+) files? changed/);
+    // A zero byte is the one character that can not be in a name or a message. After the seven fields comes the line with the files.
+    const parts = out.split('\0');
+    for (let i = 1; i + 6 < parts.length; i += 8) {
+      const [hash, short, parents, deco, author, at, subject, files = ''] = parts.slice(i, i + 8);
+      if (!isHash(hash)) throw new Error('Git gave a list of commits that could not be read.');
+      const stat = files.match(/(\d+) files? changed/);
       const r = parseRefs(deco);
-      const c: GitHistoryCommit = { hash, short, subject: subject.join(' '), author, date: Number(at) * 1000, parents: parents.split(' ').filter(Boolean), refs: r.refs };
+      const c: GitHistoryCommit = { hash, short, subject, author, date: Number(at) * 1000, parents: parents.split(' ').filter(Boolean), refs: r.refs };
       if (stat) c.files = Number(stat[1]);
       if (r.head) c.head = true;
       if (unpushed.has(hash)) c.unpushed = true;

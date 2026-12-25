@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { hasRemote, onServer, realStatus, runGit } from './gitsync';
 
@@ -39,20 +40,28 @@ export async function topOf(cwd: string): Promise<string | undefined> {
 export interface WorkAt {
   branch: string;
   commit: string;
+  /** Git without a Git server, in a folder whose files are synced: the synced files are the work, there is no commit to look for. */
+  files?: boolean;
 }
 
 /**
- * Looks whether all work of this folder is on the Git server, and gives the commit it is. Undefined without Git or a Git
- * server: the files come another way. Throws with what to do there when something is missing. `here`: this computer's name.
+ * Looks whether all work of this folder is on the Git server, and gives the commit it is. Undefined without Git: there is
+ * nothing to commit. Throws with what to do there when something is missing. `here`: this computer's name; `synced`: the
+ * files of this folder are synced with the other computer.
  */
-export async function workReady(cwd: string, here: string, left: Left = (ms) => ms): Promise<WorkAt | undefined> {
+export async function workReady(cwd: string, here: string, left: Left = (ms) => ms, synced = false): Promise<WorkAt | undefined> {
   const where = folderLabel(cwd);
   const top = await topOf(cwd);
   if (!top) {
     if (fs.existsSync(path.join(cwd, '.git'))) throw new Error(`Git on ${here} could not read ${where}. Look at it there first.`);
     return undefined;
   }
-  if (!(await hasRemote(cwd))) return undefined;
+  if (!(await hasRemote(cwd))) {
+    // The home folder someone ran git init in is no project.
+    if (top === path.resolve(os.homedir())) return undefined;
+    if (synced) return { branch: '', commit: '', files: true };
+    throw new Error(`${where} on ${here} has Git but no Git server, so its files can not come to the other computer. Connect it to a Git server and push everything there first, then Take over again.`);
+  }
   const st = await realStatus(cwd);
   const s = await runGit(cwd, ['-c', 'core.safecrlf=false', 'status', '--porcelain=v1', '-z', '--untracked-files=all', ...SCOPE], left(60_000));
   if (!st || s.code !== 0) throw new Error(`Git on ${here} could not say what is changed in ${where}: ${last(s.out)}`);
