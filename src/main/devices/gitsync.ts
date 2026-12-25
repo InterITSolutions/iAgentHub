@@ -264,6 +264,14 @@ export async function onServer(cwd: string): Promise<boolean> {
   return r.code === 0 && r.stdout.trim() !== '';
 }
 
+/** Asks the Git server how many commits the folder is behind. Nothing in the folder changes. */
+export async function behindServer(cwd: string): Promise<{ behind: number; error?: string }> {
+  const f = await runGit(cwd, ['fetch', '--quiet'], 90_000);
+  const s = await runGit(cwd, STATUS, 20_000);
+  const behind = s.code === 0 ? parseStatus(s.stdout).behind : 0;
+  return { behind, ...(f.code !== 0 ? { error: `Could not ask the Git server: ${lastLine(f.out) || 'Git did not answer'}` } : {}) };
+}
+
 /**
  * Gets what was pushed, if that is only a fast-forward and nothing here is uncommitted. `fixEol` (when a chat
  * comes here from the other computer): files that differ only in line endings are put back as Git has them first.

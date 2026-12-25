@@ -72,6 +72,9 @@ import { defaultDataDir, defaultProjectsRoot } from './paths';
 import { PrefsStore } from './prefs';
 import { listProjects } from './projects';
 import { computerName } from './computerName';
+import { isHome } from './devices/handover';
+import { chatRepo, inProject, repoAt, sameFolder } from './devices/place';
+import type { ChatPlaceResult } from '../shared/types';
 import { chatFiles, copyFiles, folderNameProblem, inFolder, movedPrompt, moveChatPrompt } from './moveChat';
 import { SessionManager } from './sessions';
 import { onHostGone, recentOutput } from './ptyclient';
@@ -1367,6 +1370,8 @@ async function init() {
     reopenConversation: (kind, id, goOn) => manager.reopenConversation(kind, id, goOn),
     localProjects: () => [...new Set([...manager.list().map((s) => s.cwd), prefs.data.lastCwd ?? ''].filter(Boolean))],
     projectsRoot: () => prefs.data.projectsRoot || defaultProjectsRoot(),
+    changedFiles: (kind, id) => manager.changedFilesOf(kind, id),
+    placesCame: (peerId, name, places, got) => manager.setOrigins(peerId, name, places, got),
     conversationsChanged: () => {
       clearHistoryCache();
       send('hub:sessions', sessionsForWindow());
@@ -1375,6 +1380,7 @@ async function init() {
     collections: syncCollections(hubDir),
   });
   manager.openElsewhere = (id) => devices.openOn(id);
+  manager.computer = () => devices.name;
   schedules.device = devices.id;
   devices.on('changed', (st) => send('hub:devices', st));
   wireMainComputer();
@@ -2117,6 +2123,94 @@ function gitTop(dir: string): string | undefined {
   }
   return undefined;
 }
+
+/**
+ * The folder here of a chat that came from another computer. A project is found by its Git address; the user is asked once
+ * when there are several copies or none, when it has no Git, and before a chat goes on in the home folder.
+ */
+const placeMark = (o: NonNullable<HubSession['origin']>) => `${o.peerId}|${o.cwd}|${o.key ?? ''}`;
+const placing = new Map<string, Promise<ChatPlaceResult>>();
+function chatPlace(id: string): Promise<ChatPlaceResult> {
+  const p = placing.get(id) ?? findPlace(id).finally(() => placing.delete(id));
+  placing.set(id, p);
+  return p;
+}
+async function findPlace(id: string): Promise<ChatPlaceResult> {
+  const s = manager.list().find((x) => x.managed && (x.id === id || x.claudeSessionId === id));
+  // A team worker's worktree and a Cross-check belong to the project of another chat.
+  if (!s || s.alive || s.worktreePath || s.reviewerOf || !(s.origin || s.syncedFrom) || inFolder(s.cwd, noProjectDir())) return {};
+  const o = s.origin;
+  const home = isHome(s.cwd);
+  const base = { id: s.id, name: displayName(s), computer: o?.computer ?? s.syncedFrom ?? 'the other computer', there: o?.cwd ?? s.cwd };
+  if (o ? s.placed === placeMark(o) : s.placed === 'home') return {};
+  if (o?.key) {
+    const here = repoAt(s.cwd);
+    // Started here and continued there: its own folder is the right one.
+    if (here?.key === o.key && !s.syncedFrom) return {};
+    const chosen = devices.repoFolder(o.key);
+    const copies = chosen ? [chosen] : devices.reposHere(o.key);
+    if (copies.length === 1) {
+      const dir = here?.key === o.key && sameFolder(here.top, copies[0]) ? s.cwd : inProject(copies[0], o.sub);
+      const moves = !sameFolder(dir, s.cwd);
+      if (moves) await manager.moveTo(s.id, dir);
+      manager.setPlaced(s.id, placeMark(o));
+      if (moves) clearHistoryCache();
+      return moves ? { opened: dir } : {};
+    }
+    return {
+      ask: {
+        ...base,
+        there: o.guessed && o.top ? o.top : o.cwd,
+        repo: o.key,
+        guessed: o.guessed,
+        why: copies.length ? 'many' : 'none',
+        folders: copies,
+        ...(home && o.guessed ? { keep: s.cwd } : {}),
+        ...(!copies.length && o.url ? { cloneTo: devices.cloneTarget(o.key) } : {}),
+      },
+    };
+  }
+  if (!s.syncedFrom) return {};
+  if (home) {
+    // The project it changed files in here is offered.
+    const known = chatRepo(s.cwd, (s.changedFiles ?? []).map((f) => f.path));
+    return { ask: { ...base, why: 'home', folders: known ? [known.repo.top] : [], keep: s.cwd } };
+  }
+  // An older version on the other computer does not say where it was.
+  if (!o || devices.mapped(o.peerId, o.cwd)) return {};
+  return { ask: { ...base, why: 'nogit', folders: [], keep: fs.existsSync(s.cwd) ? s.cwd : undefined } };
+}
+
+async function setChatPlace(id: string, choice: { folder?: string; clone?: boolean; keep?: boolean }): Promise<string> {
+  const s = manager.list().find((x) => x.managed && x.id === id);
+  if (!s) throw new Error('That chat is not there any more.');
+  const o = s.origin;
+  const mark = o ? placeMark(o) : 'home';
+  if (choice.keep && (isHome(s.cwd) || !o)) {
+    manager.setPlaced(id, mark);
+    return s.cwd;
+  }
+  let folder = choice.keep ? s.cwd : String(choice.folder ?? '');
+  if (choice.clone) {
+    if (!o?.key || !o.url) throw new Error('This project has no Git address to get it from.');
+    folder = await devices.cloneRepo(o.key, o.url, (l) => send('hub:setupLog', l));
+  }
+  if (!folder || !path.isAbsolute(folder) || !fs.existsSync(folder)) throw new Error('Choose a folder.');
+  if (o?.key) {
+    const r = repoAt(folder);
+    if (r?.key !== o.key) throw new Error(`${folder} is ${r ? `another project (${r.key})` : 'not a Git copy of this project'}. Choose a copy of ${o.key}.`);
+    devices.rememberRepo(o.key, r.top);
+    folder = sameFolder(r.top, folder) ? inProject(r.top, o.sub) : folder;
+  }
+  await manager.moveTo(id, folder);
+  manager.setPlaced(id, mark);
+  clearHistoryCache();
+  // All chats of this folder, also the ones that come later.
+  if (o && !o.key && !isHome(folder) && devices.knows(o.peerId) && !isHomeThere(o.cwd)) devices.mapFolder(o.peerId, o.cwd, folder);
+  return folder;
+}
+/** A home folder of another computer: it stands for no project, so it is not linked to one. */
+const isHomeThere = (p: string) => /^([a-z]:[\\/]users[\\/][^\\/]+|\/(users|home)\/[^/]+|\/root)[\\/]?$/i.test(p);
 
 function takeOverPlan(where: string): import('../shared/types').TakeOverPlan {
   const there = devices.openElsewhere().find((p) => p.name === where);
@@ -3682,6 +3776,11 @@ function registerIpc() {
   );
   ipcMain.handle('hub:resume', (_e, o: ResumeOptions) => manager.resume(o));
   ipcMain.handle('hub:restart', (_e, id: string, cols: number, rows: number) => manager.restart(id, cols, rows));
+  ipcMain.handle('hub:chatPlace', (_e, id: string) => chatPlace(String(id ?? '')));
+  ipcMain.handle('hub:setChatPlace', (_e, id: string, c: { folder?: string; clone?: boolean; keep?: boolean }) =>
+    setChatPlace(String(id ?? ''), { folder: typeof c?.folder === 'string' ? c.folder : undefined, clone: c?.clone === true, keep: c?.keep === true }),
+  );
+  ipcMain.handle('hub:devicesPull', (_e, dir: string) => devices.pullHere(String(dir ?? '')));
   ipcMain.handle('hub:takeOverPlan', (_e, where: string) => takeOverPlan(String(where ?? '')));
   ipcMain.handle('hub:takeOverBegin', (_e, where: string, ids: string[]) => takeOverBegin(String(where ?? ''), Array.isArray(ids) ? ids.map(String) : []));
   ipcMain.handle('hub:takeOverGroup', (_e, where: string, ids: string[]) => takeOverGroup(String(where ?? ''), Array.isArray(ids) ? ids.map(String) : []));

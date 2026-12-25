@@ -1,6 +1,17 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.116',
+    date: '25 Dec 2026',
+    items: [
+      "A chat from another computer opens in the folder of its project here, found by its Git address instead of its path or name; https and ssh addresses count as the same project. Terminal, editor, Git window and notes use that folder, and the whole conversation comes along",
+      "A chat that was started in the home folder but worked on a project opens in that project, not in the home folder without Git",
+      "Several copies of a project here: you are asked once which one. None: Clone from GitHub or Choose folder. A project without Git: you choose its folder once. The home folder is only used when you say so",
+      "Continuing a chat and Take over no longer pull by themselves: when the project here is behind its Git server you are told first, with a button to get the new commits",
+      "The agent of a chat that moved is told the new computer and folder, so it does not use the old path",
+    ],
+  },
+  {
     version: '1.6.115',
     date: '25 Dec 2026',
     items: [

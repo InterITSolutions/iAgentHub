@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.116 (25 Dec 2026)
+
+- A chat from another computer opens in the folder of its project here, found by its Git address instead of its path or name; https and ssh addresses count as the same project. Terminal, editor, Git window and notes use that folder, and the whole conversation comes along
+- A chat that was started in the home folder but worked on a project opens in that project, not in the home folder without Git
+- Several copies of a project here: you are asked once which one. None: Clone from GitHub or Choose folder. A project without Git: you choose its folder once. The home folder is only used when you say so
+- Continuing a chat and Take over no longer pull by themselves: when the project here is behind its Git server you are told first, with a button to get the new commits
+- The agent of a chat that moved is told the new computer and folder, so it does not use the old path
+
 ## 1.6.115 (25 Dec 2026)
 
 - Voice dictation: for a chat the words come into a box that grows with them, so you see all of it. Correct a word there, also while you go on speaking, then Send or Enter. The text never goes straight into the agent any more, unless you chose Send right away

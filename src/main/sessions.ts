@@ -21,6 +21,8 @@ import { healCodexRoots } from './codexRoots';
 import { GO_ON, hasOpenTasks, movedOn } from './cutoff';
 import { notesPrompt } from './notes';
 import { rolePrompt } from './roles';
+import { moveConversation, type ChatPlace } from './devices/place';
+import { claudeProjectDir } from './devices/syncdata';
 import { findTranscript, readTranscriptInfo, UsageTracker } from './transcripts';
 import { llmIdOf } from '../shared/llm';
 import type { UndoStore } from './undo';
@@ -1083,7 +1085,7 @@ export class SessionManager extends EventEmitter {
     // A Cross-check and a role that only reads may not start other chats or tasks, which would not be held to reading.
     const readOnly = !!e.meta.reviewerOf || !!e.meta.role?.readOnly;
     const opener = (!e.meta.openedBy || !!e.meta.openedBy.byUser) && !e.meta.team && !readOnly;
-    const opens = (opener ? this.openChatsPrompt() + this.noProjectPrompt(e.meta.cwd) : '') + (readOnly ? '' : this.crossCheckPrompt(agent) + this.schedulesPrompt()) + (this.projectNotes() ? notesPrompt(process.platform === 'win32') : '') + rolePrompt(e.meta.role);
+    const opens = (opener ? this.openChatsPrompt() + this.noProjectPrompt(e.meta.cwd) : '') + (readOnly ? '' : this.crossCheckPrompt(agent) + this.schedulesPrompt()) + (this.projectNotes() ? notesPrompt(process.platform === 'win32') : '') + rolePrompt(e.meta.role) + this.originPrompt(e.meta);
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
     const trustDirs = codex && this.claudeTrust() ? [...new Set([this.runDir(e.meta), path.resolve(e.meta.cwd)])] : [];
     // Gemini: iAgentHub's instructions are in a folder of the chat's own that agy reads at every start, also when a
@@ -2108,6 +2110,74 @@ export class SessionManager extends EventEmitter {
     if (done.length) this.changed();
     return done;
   }
+
+  /** The files the chat with this conversation changed. */
+  changedFilesOf(kind: AgentKind, conv: string): string[] {
+    const e = [...this.entries.values()].find((x) => x.meta.managed && agentOf(x.meta) === kind && x.meta.claudeSessionId?.toLowerCase() === conv);
+    return (e?.meta.changedFiles ?? []).map((f) => f.path);
+  }
+
+  /** Where chats worked on another computer: kept with the ones that came from there, or were last continued there. */
+  setOrigins(peerId: string, computer: string, places: Record<string, ChatPlace>, got: Set<string>) {
+    let any = false;
+    for (const e of this.entries.values()) {
+      const m = e.meta;
+      if (!m.managed || !m.claudeSessionId || e.proc) continue;
+      const key = `${agentOf(m)}:${m.claudeSessionId.toLowerCase()}`;
+      const at = places[key];
+      if (!at || !(got.has(key) || (!m.origin && m.syncedFrom === computer))) continue;
+      m.origin = { computer, peerId, ...at };
+      any = true;
+    }
+    if (any) this.changed();
+  }
+
+  setPlaced(id: string, mark: string) {
+    const e = this.entries.get(id);
+    if (!e) return;
+    e.meta.placed = mark;
+    this.changed();
+  }
+
+  /**
+   * A closed chat goes on in another folder with its whole conversation: Claude Code looks for it by folder, so its file
+   * moves along; Codex keeps it where it is. Terminal, files, Git and notes follow the chat's folder.
+   */
+  async moveTo(id: string, folder: string): Promise<void> {
+    const e = this.entries.get(id);
+    if (!e) throw new Error('That chat is not there any more.');
+    const cwd = this.checkFolder(folder);
+    const m = e.meta;
+    if (samePath(m.cwd, cwd)) return;
+    if (e.proc) throw new Error('Close the chat first.');
+    const agent = agentOf(m);
+    const from = m.cwd;
+    const file = agent === 'gemini' ? undefined : transcriptOf(agent, m.claudeSessionId);
+    if (file && file.endsWith('.jsonl')) {
+      const to = agent === 'claude' ? path.join(claudeProjectDir(cwd), path.basename(file)) : file;
+      await moveConversation(file, to, from, cwd);
+      // What Claude Code keeps next to it (long outputs, helpers).
+      const extra = file.slice(0, -6);
+      if (to !== file && fs.existsSync(extra) && !fs.existsSync(to.slice(0, -6))) fs.renameSync(extra, to.slice(0, -6));
+      m.transcriptPath = to;
+    }
+    m.cwd = cwd;
+    m.gitBranch = undefined;
+    this.changed();
+  }
+
+  /** Tells the agent of a chat that came from another computer where it is now. */
+  private originPrompt(m: HubSession): string {
+    const o = m.origin;
+    if (!o) return '';
+    const was = o.top && o.guessed ? o.top : o.cwd;
+    const here = this.runDir(m);
+    if (was === here) return '';
+    const q = (p: string) => p.replace(/["`$\r\n]/g, '');
+    const memory = agentOf(m) === 'claude' && o.guessed && m.transcriptPath ? ` Notes you kept before may be in ${q(path.join(claudeProjectDir(os.homedir()), 'memory'))}.` : '';
+    return ` This conversation was continued on another computer: it runs on ${q(this.computer())} now. Its project folder here is ${q(here)}; on ${q(o.computer)} it was ${q(was)}. Use the folder here. Paths from ${q(o.computer)} that appear earlier in the conversation do not exist here: find the same file under the folder here.${memory}`;
+  }
+  computer: () => string = () => 'this computer';
 
   rename(id: string, name: string) {
     const e = this.entries.get(id);

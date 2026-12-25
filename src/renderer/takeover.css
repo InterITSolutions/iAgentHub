@@ -24,3 +24,9 @@
 .takeover-item.stays .takeover-name { color: var(--text-3); }
 .takeover-count { margin-right: auto; align-self: center; font-size: 12.5px; color: var(--text-2); }
 .takeover-pick .warn { flex: none; }
+
+/* Where a chat from another computer goes on */
+.chat-place .takeover-note { overflow-wrap: anywhere; user-select: text; }
+.chat-place-folder { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; text-align: left; font: inherit; font-size: 13px; color: var(--text); background: var(--ink-1); border: 1px solid var(--line); border-radius: var(--radius-m); cursor: pointer; overflow-wrap: anywhere; }
+.chat-place-folder:hover:not(:disabled) { background: var(--ink-3); }
+.chat-place-folder small { color: var(--text-3); font-size: 11.5px; }

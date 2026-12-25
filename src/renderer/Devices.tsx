@@ -21,7 +21,7 @@ const GROUPS: { key: keyof Omit<SyncOptions, 'interval'>; title: string; desc: s
   {
     key: 'git',
     title: 'Git projects on the same version',
-    desc: 'For projects with Git on both computers, what was pushed from the other computer is pulled here each time they sync and before a conversation continues. Only when nothing here is uncommitted and nothing has to be merged; otherwise you see why. Before a conversation continues you are also told when the other computer has commits not pushed or changes not committed.',
+    desc: 'For projects with Git on both computers, what was pushed from the other computer is pulled here each time they sync, only when nothing here is uncommitted and nothing has to be merged; otherwise you see why. Continuing a chat or Take over never pulls: you are told when the project here is behind, or when the other computer has commits not pushed or changes not committed.',
   },
 ];
 

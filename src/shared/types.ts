@@ -144,6 +144,10 @@ export interface HubSession {
   openOn?: string;
   /** Came from another computer: its name. */
   syncedFrom?: string;
+  /** Where it worked on the other computer it was last on: the project by its Git address, branch, commit and folder in it. */
+  origin?: { computer: string; peerId: string; cwd: string; top?: string; key?: string; url?: string; sub?: string; branch?: string; commit?: string; guessed?: boolean };
+  /** The folder here is settled for that origin (found by its Git address, or chosen by the user). */
+  placed?: string;
   /** Model it was started with; empty means the agent's own default. */
   model?: string;
   /** Its place in a team led by a manager. */
@@ -713,6 +717,28 @@ export interface TakeOverChat {
   /** In the middle of its work there, when that computer tells. */
   working?: boolean;
 }
+
+/** Which folder here a chat from another computer goes on in. */
+export interface ChatPlaceQuestion {
+  id: string;
+  name: string;
+  computer: string;
+  /** Its folder there. */
+  there: string;
+  /** many: several copies of the project here; none: no copy; nogit: a project without Git; home: it was in the home folder. */
+  why: 'many' | 'none' | 'nogit' | 'home';
+  /** The project's Git address, as "github.com/owner/repo". */
+  repo?: string;
+  /** The project is known from the files the chat changed, not from its folder. */
+  guessed?: boolean;
+  /** Folders to choose from. */
+  folders: string[];
+  /** The folder it is in now, when that can stay. */
+  keep?: string;
+  /** Where Clone would put it. */
+  cloneTo?: string;
+}
+export type ChatPlaceResult = { ask?: ChatPlaceQuestion; opened?: string };
 
 export interface TakeOverPlan {
   /** The chats of one group share a folder. */
@@ -1836,6 +1862,12 @@ export interface HubApi extends TriggerApi {
   editProjectNote(id: string, text: string): Promise<ProjectNotesGroup[]>;
   removeProjectNote(id: string): Promise<ProjectNotesGroup[]>;
   onProjectNotes(cb: (g: ProjectNotesGroup[]) => void): () => void;
+  /** Before a chat from another computer opens: its project's folder here. Asks when it is not clear, or says where it was put. */
+  chatPlace(id: string): Promise<ChatPlaceResult>;
+  /** The user's answer: a folder, a new clone, or its folder as it is. Remembered for this computer. */
+  setChatPlace(id: string, choice: { folder?: string; clone?: boolean; keep?: boolean }): Promise<string>;
+  /** Gets the new commits of the project in this folder (git pull, only when nothing here is in the way). */
+  devicesPull(dir: string): Promise<string>;
   /** Closes the conversation on the other computer where it is open, and brings it here. */
   takeOver(agent: AgentKind, id: string): Promise<void>;
   /** Switching computers: what is open on that computer, in the order it comes here; one group works in one folder. */

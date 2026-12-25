@@ -33,6 +33,7 @@ import { Palette, type Command } from './Palette';
 import { CodexUpdateBanner, MissedTasksBar, PromptMenu, UpdateBanner } from './Extras';
 import { clock, QueueMenu } from './Queue';
 import { ReviewModal } from './Review';
+import { ChatPlaceDialog, placeFirst } from './ChatPlace';
 import { TakeOverPick, type TakeOverPickData } from './TakeOverPick';
 import { TakeOverReport, type TakeOverFailure, type TakeOverReportData } from './TakeOverReport';
 import { focusTerminalSoon, TerminalPane } from './TerminalPane';
@@ -1118,7 +1119,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   const openGroup = async (items: HubSession[]) => {
     for (const s of items) {
       try {
-        if (!(await takeOverIfOpen(s.agent ?? 'claude', s.claudeSessionId, s.openOn))) continue;
+        if (!(await placeFirst(s.id, setToast)) || !(await takeOverIfOpen(s.agent ?? 'claude', s.claudeSessionId, s.openOn))) continue;
         await hub.restart(s.id, sizeRef.current.cols, sizeRef.current.rows);
       } catch (e) {
         setToast(errorText(e));
@@ -1162,6 +1163,8 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
         setMoving({ where, text: step.current });
         let busy: string[] = [];
         try {
+          // Its folder here is settled before anything closes there.
+          for (const x of g) if (!(await placeFirst(x.id, setToast))) throw new Error(`No folder was chosen for ${x.name}, so it stays open on ${where}.`);
           busy = await hub.takeOverGroup(where, g.map((x) => x.id));
         } catch (e) {
           for (const x of g) failed.push({ ...x, error: errorText(e), there: true });
@@ -1348,7 +1351,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
 
   const resumeSelected = async (s: HubSession) => {
     try {
-      if (!(await takeOverIfOpen(s.agent ?? 'claude', s.claudeSessionId, s.openOn))) return;
+      if (!(await placeFirst(s.id, setToast)) || !(await takeOverIfOpen(s.agent ?? 'claude', s.claudeSessionId, s.openOn))) return;
       if (s.managed) await hub.restart(s.id, sizeRef.current.cols, sizeRef.current.rows);
       else {
         const id = await hub.resume({ agent: s.agent, claudeSessionId: s.claudeSessionId, cwd: s.cwd, ...sizeRef.current });
@@ -2204,6 +2207,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
         </main>
       </div>
 
+      <ChatPlaceDialog />
       {takeOverPick && <TakeOverPick data={takeOverPick} />}
       {takeOverReport && (
         <TakeOverReport
@@ -2215,6 +2219,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
             void hub.takeOverForget();
           }}
           restart={async (id) => {
+            if (!(await placeFirst(id, setToast))) throw new Error('No folder was chosen.');
             await hub.takeOverAgain(id, sizeRef.current.cols, sizeRef.current.rows);
           }}
           openDevices={() => {
@@ -2402,7 +2407,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
             select(id);
           }}
           onResume={async (item) => {
-            if (!(await takeOverIfOpen(item.agent ?? 'claude', item.sessionId))) return;
+            if (!(await placeFirst(item.sessionId, setToast)) || !(await takeOverIfOpen(item.agent ?? 'claude', item.sessionId))) return;
             const id = await hub.resume({ agent: item.agent, claudeSessionId: item.sessionId, cwd: item.cwd, ...sizeRef.current });
             const ext = sessions.find((s) => !s.managed && s.claudeSessionId === item.sessionId);
             if (ext) await hub.remove(ext.id);

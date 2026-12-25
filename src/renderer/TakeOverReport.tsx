@@ -20,6 +20,9 @@ export type TakeOverReportData =
 /** The project folder named by "The project folder here (…) is empty", for Get from Git. */
 const emptyFolder = (error: string) => /The project folder here \((.+?)\) is empty/.exec(error)?.[1];
 
+/** The project folder here that is behind its Git server, for Get the new commits. */
+const behindFolder = (error: string) => / here \((.+?)\) is \d+ commits? behind its Git server/.exec(error)?.[1];
+
 export function TakeOverReport({
   data,
   onClose,
@@ -83,6 +86,16 @@ function DoneReport({
     }
   };
 
+  const pull = async (key: string, dir: string) => {
+    set(key, { busy: 'pull', err: undefined, note: 'Getting the new commits…' });
+    try {
+      const r = await hub.devicesPull(dir);
+      set(key, { busy: undefined, fixed: true, note: `${r}. Now Take over again.` });
+    } catch (e) {
+      set(key, { busy: undefined, note: undefined, err: errorText(e) });
+    }
+  };
+
   const total = data.failed.length + (data.notListed ?? 0);
   return (
     <Modal title={`Taken over from ${data.where}`} onClose={onClose} wide>
@@ -95,6 +108,7 @@ function DoneReport({
             const st = state[error] ?? {};
             const dir = emptyFolder(error);
             const there = list.every((f) => f.there);
+            const behind = behindFolder(error);
             return (
               <div key={error} className={`takeover-group ${st.done ? 'done' : ''}`}>
                 <p className="takeover-why">{error}</p>
@@ -103,6 +117,13 @@ function DoneReport({
                 </p>
                 {st.note && <p className="takeover-note">{st.note}</p>}
                 {st.err && <p className="takeover-note err-text">{st.err}</p>}
+                {behind && !st.fixed && (
+                  <div className="takeover-row">
+                    <button className="btn small primary" title="git pull, only when nothing here is in the way" disabled={!!st.busy} onClick={() => void pull(error, behind)}>
+                      {st.busy === 'pull' ? 'Getting them…' : 'Get the new commits'}
+                    </button>
+                  </div>
+                )}
                 {!st.done && !there && (
                   <div className="takeover-row">
                     {dir && !st.fixed && (
