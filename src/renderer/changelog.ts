@@ -9,6 +9,9 @@ export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
       "Several copies of a project here: you are asked once which one. None: Clone from GitHub or Choose folder. A project without Git: you choose its folder once. The home folder is only used when you say so",
       "Continuing a chat and Take over no longer pull by themselves: when the project here is behind its Git server you are told first, with a button to get the new commits",
       "The agent of a chat that moved is told the new computer and folder, so it does not use the old path",
+      "Servers with two computers: each request goes to the computer that has that server, also when this one has servers of its own, and the list an agent gets shows the servers of both",
+      "Read-only server accounts can be shared with your other computer: turn it on in Settings → Devices on the computer that made them, and the other one uses the same accounts without making them again. Keys go over the encrypted connection and are sealed there; turn it off and they are forgotten there",
+      "Continue on a chat that is open on the other computer tells you what Git misses before anything closes there. A project without a folder here can be cloned or given a folder right in the Take over window",
     ],
   },
   {

@@ -10,16 +10,39 @@ import { rewriteLine } from './syncdata';
  * Git server, not by its path or folder name, which are different on each computer.
  */
 
-/** "github.com/owner/repo" for the https and the ssh address alike; without a user name, password, token or port. */
+/** Hosts whose addresses are the same in any case and through any of their ports. */
+const KNOWN_HOST = /^(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)$/;
+const SAME_HOST: Record<string, string> = { 'ssh.github.com': 'github.com', 'altssh.gitlab.com': 'gitlab.com', 'altssh.bitbucket.org': 'bitbucket.org' };
+const OWN_PORT: Record<string, string> = { https: '443', http: '80', ssh: '22', 'git+ssh': '22', git: '9418' };
+
+/**
+ * "github.com/owner/repo" for the https and the ssh address alike; without a user name, password or token. On other
+ * servers a port of its own and upper and lower case stay: they can be two projects there. A key gives itself.
+ */
 export function repoKey(url: string): string {
   let s = String(url ?? '').trim();
   if (!s) return '';
   // A server that is a folder (a network share, a try-out): the path is its name.
   if (/^(file:|[a-z]:[\\/]|[\\/.~])/i.test(s)) return s.replace(/^file:\/\//i, '').replace(/[\\/]+$/, '').replace(/\.git$/i, '');
-  s = s.replace(/^[a-z][a-z+.-]*:\/\//i, '').replace(/^[^/]*@/, '');
-  s = s.replace(/^([^/:]+):(\d+)(?=\/)/, '$1').replace(/^([^/:]+):/, '$1/');
-  s = s.replace(/[?#].*$/, '').replace(/\/{2,}/g, '/').replace(/\/+$/, '').replace(/\.git$/i, '').toLowerCase();
-  return s.replace(/^ssh\.github\.com\//, 'github.com/').replace(/^www\./, '');
+  const scheme = /^([a-z][a-z+.-]*):\/\//i.exec(s)?.[1].toLowerCase() ?? '';
+  if (scheme) s = s.slice(scheme.length + 3);
+  const user = /^[^/]*@/.test(s);
+  s = s.replace(/^[^/]*@/, '').replace(/[?#].*$/, '');
+  // user@host:path has no port; a number after the ":" is a folder there.
+  const m = !scheme && user ? /^([^/:]+)()[:/](.*)$/.exec(s) : /^(\[[^\]]+\]|[^/:]+)(?::(\d+)(?=\/|$))?(?:[:/](.*))?$/.exec(s);
+  if (!m) return '';
+  const name = m[1].toLowerCase();
+  const host = SAME_HOST[name] ?? name.replace(/^www\.(?=(github|gitlab)\.com$)/, '');
+  const known = KNOWN_HOST.test(host);
+  const port = m[2] && !known && m[2] !== OWN_PORT[scheme] ? `:${m[2]}` : '';
+  const at = `/${m[3] ?? ''}`.replace(/\/{2,}/g, '/').replace(/\/+$/, '').replace(/\.git$/i, '');
+  return `${host}${port}${known ? at.toLowerCase() : at}`;
+}
+
+/** Whether two keys can be one project: the same but for a port or upper and lower case. Only the user can say so. */
+export function maybeSame(a: string, b: string): boolean {
+  const loose = (k: string) => k.toLowerCase().replace(/^([^/:]+|\[[^\]]+\]):\d+(?=\/|$)/, '$1');
+  return !!a && loose(a) === loose(b);
 }
 
 /** The address to clone from, without a user name or password in an https address. Empty when there is none to give away. */
@@ -32,6 +55,8 @@ export function cleanUrl(raw: string): string {
     if (/^ssh:\/\//i.test(raw)) {
       const u = new URL(raw);
       u.password = '';
+      u.search = '';
+      u.hash = '';
       return u.toString();
     }
   } catch {
@@ -182,11 +207,16 @@ export function cleanPlace(v: unknown): ChatPlace | undefined {
   };
 }
 
-/** The folder of the project the chat goes on in: the one it was in, when the project has it here. */
+/** The folder of the project the chat goes on in: the one it was in, when the project has it here and it is really in it. */
 export function inProject(top: string, sub?: string): string {
   const dir = sub ? path.join(top, ...sub.split('/')) : top;
   try {
-    if (fs.statSync(dir).isDirectory()) return dir;
+    // Not through a link to somewhere else, and not in another project inside this one.
+    const at = fs.realpathSync.native(dir);
+    const root = fs.realpathSync.native(top);
+    const rel = path.relative(root, at);
+    const out = rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+    if (!out && fs.statSync(at).isDirectory() && sameFolder(repoAt(at)?.top ?? '', root)) return dir;
   } catch {
     /* not here */
   }

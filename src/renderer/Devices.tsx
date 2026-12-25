@@ -465,7 +465,19 @@ function PeerRow({ p, busy, act, prefs, onPrefs }: { p: DevicePeer; busy: string
           <span>Let {p.name} use the server access and iMonitoring of this computer</span>
         </div>
         <div className="set-desc">
-          For a computer without Remote Desktop Manager or an iMonitoring key: its agents ask here, with the servers ticked here for each agent. The password and the key never leave this computer. Each request is approved as always: on {p.name}, here or in Telegram.
+          For a computer without Remote Desktop Manager or an iMonitoring key: its agents ask here, with the servers ticked here for each agent. The passwords in Remote Desktop Manager and the key never leave this computer. Each request is approved as always: on {p.name}, here or in Telegram.
+        </div>
+        <div className="folder-row">
+          <Toggle
+            checked={!!p.shareRo}
+            label={`Share the read-only server accounts made here with ${p.name}`}
+            onChange={(v) => void act('shareRo', () => hub.devicesShareAccounts(p.id, v))}
+          />
+          <span>Share the read-only server accounts made here with {p.name}</span>
+        </div>
+        <div className="set-desc">
+          {p.name} then uses the same accounts, with the same keys, Windows passwords and Proxmox tokens, for the servers ticked there: nothing has to be made again. They go over the encrypted connection and are sealed by the system there. Turn it off, or remove an account here, and {p.name} forgets it.
+          {p.givesRo ? ` ${p.name} shares its accounts with this computer.` : ''}
         </div>
         <div className="folder-row">
           <Toggle
@@ -476,7 +488,7 @@ function PeerRow({ p, busy, act, prefs, onPrefs }: { p: DevicePeer; busy: string
           <span>Use the server access and iMonitoring of {p.name}</span>
         </div>
         <div className="set-desc">
-          When a server or iMonitoring is not set up here for an agent, its requests go to {p.name}{p.online && !p.servesHere?.access && !p.servesHere?.imon ? `, once ${p.name} allows it (the switch above, on ${p.name})` : ''}.
+          Servers that are ticked only on {p.name} run there, also when this computer has servers of its own; one that both have runs from here. iMonitoring that is not set up here is read there{p.online && !p.servesHere?.access && !p.servesHere?.imon ? `, once ${p.name} allows it (the switch above, on ${p.name})` : ''}.
         </div>
         <div className="folder-row">
           <Toggle

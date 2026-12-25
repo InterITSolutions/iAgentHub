@@ -75,8 +75,8 @@ type Saved = {
   source?: { kind: 'dvls' | 'hub'; url: string; key: string; secret: string };
   /**
    * Read-only accounts iAgentHub made, by server. The private key and the Proxmox token secret are sealed with the
-   * system key store and this file is never synced, so they stay on this computer; another computer makes its own key
-   * for the same account.
+   * system key store and this file is never synced. Another computer of the user gets them only when that is turned on
+   * for it in Settings → Devices (roGive, over the encrypted connection), and seals them with its own key store (roTake).
    */
   ro?: Record<string, SavedRo>;
   /** The name a new read-only account gets unless another is entered. */
@@ -95,7 +95,10 @@ const hhmm = (t: number) => new Date(t).toLocaleTimeString('en-GB', { hour: '2-d
 const dayAt = (t: number) => new Date(t).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 /** key: the sealed private key, or on Windows the sealed password. Windows also keeps the computer name and the user's id. */
-type SavedRo = { user: string; system: 'linux' | 'esxi' | 'windows'; key: string; body: string; fp: string; token?: { id: string; secret: string }; domain?: string; sid?: string; at: number };
+type SavedRo = { user: string; system: 'linux' | 'esxi' | 'windows'; key: string; body: string; fp: string; token?: { id: string; secret: string }; domain?: string; sid?: string; at: number; /** Made on another computer, which gave it to this one. */ from?: { id: string; name: string } };
+/** A read-only account on its way to another computer of the user; only ever inside the encrypted connection. */
+export type RoGift = { id: string; user: string; system: SavedRo['system']; secret: string; body: string; fp: string; at: number; domain?: string; sid?: string; token?: { id: string; secret: string }; locked?: boolean };
+export type RoWanted = { id: string; host?: string; port?: number; win?: boolean };
 type RoDraft = AccessRoPlan & { key?: RoKey; secret?: string; computer?: string; tokenName: string; at: number };
 type RoAs = { roUser: string; roKey: string } | { roUser: string; roPass: string; roDomain: string } | { token: string };
 type Kind = 'ssh' | 'api' | 'ps';
@@ -814,7 +817,7 @@ export class AccessManager extends EventEmitter {
       agents: Object.fromEntries((this.saved.allowed ?? []).map((id) => [id, this.agentsFor(id)])),
       modes: Object.fromEntries((this.saved.allowed ?? []).map((id) => [id, this.modeOf(id)])),
       ro: Object.fromEntries(
-        Object.entries(this.saved.ro ?? {}).map(([id, r]): [string, AccessRoAccount] => [id, { user: r.user, system: r.system, fp: r.fp, at: r.at, api: !!r.token }]),
+        Object.entries(this.saved.ro ?? {}).map(([id, r]): [string, AccessRoAccount] => [id, { user: r.user, system: r.system, fp: r.fp, at: r.at, api: !!r.token, ...(r.from ? { from: r.from.name } : {}) }]),
       ),
       roUser: this.saved.roUser ?? RO_DEFAULT_USER,
       timeGrants: (this.saved.timeGrants ?? []).filter((t) => t.end > Date.now()),
@@ -1465,6 +1468,106 @@ export class AccessManager extends EventEmitter {
     }
   }
 
+  // ---------- the same read-only accounts on the user's other computers ----------
+
+  /** Changes when an account made here is added, removed or made again; empty without any. */
+  roStamp(): string {
+    const own = Object.entries(this.saved.ro ?? {}).filter(([id, r]) => !r.from && (this.saved.allowed ?? []).includes(id));
+    if (!own.length) return '';
+    return crypto.createHash('sha256').update(JSON.stringify(own.map(([id, r]) => [id, r.user, r.fp, r.at]).sort())).digest('hex').slice(0, 24);
+  }
+
+  /** The servers ticked here that have no account made here; `peerId`: also those whose account came from there. */
+  roWanted(peerId: string): RoWanted[] {
+    return (this.saved.allowed ?? [])
+      .filter((id) => !this.saved.ro?.[id] || this.saved.ro[id].from?.id === peerId)
+      .map((id) => {
+        const e = this.entries?.find((x) => x.id === id);
+        return { id, ...(e?.host ? { host: e.host, port: e.port || 0, win: isWinEntry(e) } : {}) };
+      });
+  }
+
+  /** The accounts made here for these servers: by the entry's id, or, with another list there, by the same address and port. */
+  async roGive(wanted: RoWanted[], to: string): Promise<RoGift[]> {
+    const own = Object.entries(this.saved.ro ?? {}).filter(([id, r]) => !r.from && (this.saved.allowed ?? []).includes(id));
+    if (!own.length) return [];
+    if (!this.entries && wanted.some((w) => w.host && !own.some(([id]) => id === w.id))) await this.load().catch(() => {});
+    const out: RoGift[] = [];
+    for (const w of wanted.slice(0, 5000)) {
+      const at = own.filter(([id]) => {
+        const e = this.entries?.find((x) => x.id === id);
+        return !!w.host && !!e?.host && e.host.toLowerCase() === String(w.host).toLowerCase() && (e.port || 0) === (w.port || 0) && isWinEntry(e) === !!w.win;
+      });
+      const hit = own.find(([id]) => id === w.id) ?? (at.length === 1 ? at[0] : undefined);
+      if (!hit) continue;
+      const r = hit[1];
+      const open = (x: string) => safeStorage.decryptString(Buffer.from(x, 'base64'));
+      try {
+        out.push({
+          id: w.id, user: r.user, system: r.system, secret: open(r.key), body: r.body, fp: r.fp, at: r.at,
+          ...(r.domain ? { domain: r.domain } : {}), ...(r.sid ? { sid: r.sid } : {}), ...(r.token ? { token: { id: r.token.id, secret: open(r.token.secret) } } : {}),
+        });
+      } catch {
+        // It can not be unlocked here now: the other computer keeps the copy it may have.
+        out.push({ id: w.id, user: r.user, system: r.system, secret: '', body: '', fp: r.fp, at: r.at, locked: true });
+      }
+    }
+    if (out.length) this.addLog({ instance: 'iAgentHub', entryName: `${out.length} server${out.length === 1 ? '' : 's'}`, kind: 'access', detail: `Gave the read-only accounts made here to ${to}`, result: 'ok' });
+    return out;
+  }
+
+  /** Keeps what the other computer gave, sealed here, and forgets what it no longer gives. An account made here always stays. */
+  roTake(from: { id: string; name: string }, gifts: RoGift[]): void {
+    const ro = (this.saved.ro ??= {});
+    const text = (x: unknown, max: number) => typeof x === 'string' && x.length > 0 && x.length <= max;
+    const keep = new Set<string>();
+    let got = 0;
+    let gone = 0;
+    if (gifts.length && !safeStorage.isEncryptionAvailable()) throw new Error('This computer can not keep the keys safely (no system key store), so the read-only accounts were not taken.');
+    const seal = (x: string) => safeStorage.encryptString(x).toString('base64');
+    for (const g of gifts) {
+      const cur = ro[g?.id];
+      if (!g || !(this.saved.allowed ?? []).includes(g.id) || (cur && cur.from?.id !== from.id)) continue;
+      if (g.locked) {
+        keep.add(g.id);
+        continue;
+      }
+      try {
+        if (!['linux', 'esxi', 'windows'].includes(g.system) || !text(g.secret, 20_000) || !text(g.fp, 200)) continue;
+        const user = g.system === 'windows' ? cleanWinUser(g.user) : cleanRoUser(g.user);
+        if (g.domain && !/^[\w.-]{1,64}$/.test(g.domain)) continue;
+        if (g.token && (!/^[\w.-]+@[\w.-]+![\w.-]+$/.test(g.token.id) || !/^[\w-]{8,200}$/.test(g.token.secret))) continue;
+        keep.add(g.id);
+        const at = Number(g.at) || 0;
+        if (cur && cur.fp === g.fp && cur.at === at && cur.user === user) continue;
+        ro[g.id] = {
+          user, system: g.system, key: seal(g.secret), body: String(g.body ?? '').slice(0, 5000), fp: g.fp, at, from,
+          ...(g.domain ? { domain: g.domain } : {}), ...(g.sid && /^S-[\d-]+$/.test(g.sid) ? { sid: g.sid } : {}), ...(g.token ? { token: { id: g.token.id, secret: seal(g.token.secret) } } : {}),
+        };
+        got++;
+      } catch {
+        /* not a user name iAgentHub makes */
+      }
+    }
+    for (const [id, r] of Object.entries(ro)) if (r.from?.id === from.id && !keep.has(id)) (delete ro[id], gone++);
+    if (!got && !gone) return;
+    this.save();
+    const n = (x: number) => `${x} server${x === 1 ? '' : 's'}`;
+    this.addLog({ instance: 'iAgentHub', entryName: n(got || gone), kind: 'access', detail: [got && `Got the read-only accounts of ${n(got)} from ${from.name}`, gone && `Forgot those of ${n(gone)} that ${from.name} no longer shares`].filter(Boolean).join('. '), result: 'ok' });
+    this.changed();
+  }
+
+  /** The computers that accounts here came from. */
+  roFrom(): { id: string; name: string }[] {
+    return [...new Map(Object.values(this.saved.ro ?? {}).flatMap((r) => (r.from ? [[r.from.id, r.from] as const] : []))).values()];
+  }
+
+  /** The servers this agent has here, to tell which computer a request is for. None when the servers here can not be used. */
+  async listed(agent: AgentKind): Promise<{ id: string; name: string; host: string }[]> {
+    if (!this.entries) await this.load();
+    return this.probe.module ? this.listFor(agent).map(({ id, name, host }) => ({ id, name, host })) : [];
+  }
+
   /** Runs one SSH command, API call or PowerShell command through the helper, checking and remembering the server's key. */
   private async call(
     e: AccessEntry,
@@ -1564,6 +1667,7 @@ export class AccessManager extends EventEmitter {
     if (action === 'remove') {
       const r = this.saved.ro?.[id];
       if (!r) throw new Error('This server has no read-only account from this computer.');
+      if (r.from) throw new Error(`This account was made on ${r.from.name}, which shares it with this computer. Remove it there, or turn off sharing there in Settings → Devices.`);
       if (r.system === 'windows') {
         const steps = [{ title: `Remove the Windows user ${r.user} and the profile folder Windows made for it`, script: winRemoveScript(r.user, r.sid ?? '') }];
         draft = { entryId: id, entryName: e.name, action, user: r.user, system: 'windows', pve: false, root: true, steps, tokenName, at: Date.now() };

@@ -422,6 +422,10 @@ export interface DevicePeer {
   allowControl: boolean;
   /** Agents here use its server access / iMonitoring when it offers them (set here). */
   useServices: boolean;
+  /** It gets the read-only server accounts made here (set here). */
+  shareRo: boolean;
+  /** It gives this computer the ones made there. */
+  givesRo: boolean;
   /** It lets agents here use its server access / iMonitoring (set there). */
   servesHere: { access: boolean; imon: boolean };
   /** It lets this computer's Telegram see its chats (set there). */
@@ -440,6 +444,8 @@ export interface DevicePeer {
   syncing: boolean;
   /** Instances open there right now. */
   openThere: number;
+  /** Of these: not in the list here, their project has no folder on this computer yet. */
+  openWaiting: number;
 }
 
 export interface DevicesState {
@@ -745,7 +751,16 @@ export interface TakeOverPlan {
   groups: TakeOverChat[][];
   /** Open there and not in the list here. */
   missing: number;
-  waiting?: string[];
+  /** Their projects have no folder here yet. */
+  waiting?: WaitingProject[];
+}
+export interface WaitingProject {
+  peerId: string;
+  cwd: string;
+  name: string;
+  /** It can be got from its Git server. */
+  git: boolean;
+  target: string;
 }
 
 export interface GitFile {
@@ -1102,7 +1117,7 @@ export type AccessMode = 'ask' | 'read' | 'write';
  * A read-only account on a server: a user without sudo, signed in with a key kept only on this computer; on Windows a
  * local user that is not an administrator, with a password kept only on this computer.
  */
-export type AccessRoAccount = { user: string; system: 'linux' | 'esxi' | 'windows'; fp: string; at: number; api: boolean };
+export type AccessRoAccount = { user: string; system: 'linux' | 'esxi' | 'windows'; fp: string; at: number; api: boolean; /** Made on this other computer, which shares it. */ from?: string };
 
 /**
  * A time the user approved ahead: in it, changes on these servers run without asking, for the instances of one
@@ -1826,6 +1841,8 @@ export interface HubApi extends TriggerApi {
   devicesAllowAnswers(peerId: string, allow: boolean): Promise<DevicesState>;
   devicesAllowServices(peerId: string, allow: boolean): Promise<DevicesState>;
   devicesAllowControl(peerId: string, allow: boolean): Promise<DevicesState>;
+  /** Gives that computer the read-only server accounts made here, or takes them back. */
+  devicesShareAccounts(peerId: string, share: boolean): Promise<DevicesState>;
   devicesUseServices(peerId: string, use: boolean): Promise<DevicesState>;
   remoteChatAnswer(peerId: string, id: string, question: string, choice: number): Promise<void>;
   remoteChats(): Promise<RemoteChat[]>;
@@ -1863,13 +1880,15 @@ export interface HubApi extends TriggerApi {
   removeProjectNote(id: string): Promise<ProjectNotesGroup[]>;
   onProjectNotes(cb: (g: ProjectNotesGroup[]) => void): () => void;
   /** Before a chat from another computer opens: its project's folder here. Asks when it is not clear, or says where it was put. */
-  chatPlace(id: string): Promise<ChatPlaceResult>;
+  chatPlace(id: string, sync?: boolean): Promise<ChatPlaceResult>;
+  /** A folder here for a project whose chats wait for one: a folder, or a new clone without it. Gives the folder. */
+  settleWaiting(peerId: string, remote: string, folder?: string): Promise<string>;
   /** The user's answer: a folder, a new clone, or its folder as it is. Remembered for this computer. */
   setChatPlace(id: string, choice: { folder?: string; clone?: boolean; keep?: boolean }): Promise<string>;
   /** Gets the new commits of the project in this folder (git pull, only when nothing here is in the way). */
   devicesPull(dir: string): Promise<string>;
-  /** Closes the conversation on the other computer where it is open, and brings it here. */
-  takeOver(agent: AgentKind, id: string): Promise<void>;
+  /** Closes the conversation on the other computer where it is open, and brings it here. `seen`: what the user was told and goes on with. */
+  takeOver(agent: AgentKind, id: string, seen?: string): Promise<void>;
   /** Switching computers: what is open on that computer, in the order it comes here; one group works in one folder. */
   takeOverPlan(where: string): Promise<TakeOverPlan>;
   /** Writes down which ones come here, before anything closes. */

@@ -2143,15 +2143,16 @@ export class SessionManager extends EventEmitter {
    * A closed chat goes on in another folder with its whole conversation: Claude Code looks for it by folder, so its file
    * moves along; Codex keeps it where it is. Terminal, files, Git and notes follow the chat's folder.
    */
-  async moveTo(id: string, folder: string): Promise<void> {
+  async moveTo(id: string, folder: string): Promise<string | undefined> {
     const e = this.entries.get(id);
     if (!e) throw new Error('That chat is not there any more.');
     const cwd = this.checkFolder(folder);
     const m = e.meta;
-    if (samePath(m.cwd, cwd)) return;
+    if (samePath(m.cwd, cwd)) return undefined;
     if (e.proc) throw new Error('Close the chat first.');
     const agent = agentOf(m);
     const from = m.cwd;
+    let moved: string | undefined;
     const file = agent === 'gemini' ? undefined : transcriptOf(agent, m.claudeSessionId);
     if (file && file.endsWith('.jsonl')) {
       const to = agent === 'claude' ? path.join(claudeProjectDir(cwd), path.basename(file)) : file;
@@ -2160,10 +2161,12 @@ export class SessionManager extends EventEmitter {
       const extra = file.slice(0, -6);
       if (to !== file && fs.existsSync(extra) && !fs.existsSync(to.slice(0, -6))) fs.renameSync(extra, to.slice(0, -6));
       m.transcriptPath = to;
+      moved = to;
     }
     m.cwd = cwd;
     m.gitBranch = undefined;
     this.changed();
+    return moved;
   }
 
   /** Tells the agent of a chat that came from another computer where it is now. */

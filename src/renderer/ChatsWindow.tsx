@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { HubSession } from '../shared/types';
 import { AgentBadge } from './Agents';
 import { errorText, hub, isMac } from './api';
+import { ChatPlaceDialog, continueHere } from './ChatPlace';
 import { CellHead, gridBoxes, MAX_PANES, type GridMode } from './Grid';
 import { focusTerminalSoon, TerminalPane } from './TerminalPane';
 import { displayName } from './util';
@@ -175,7 +176,7 @@ export function ChatsWindow() {
               }}
               onRemove={() => wrap(hub.windowBringBack(s.id))}
               removeLabel="Back to the main window (it keeps running)"
-              onContinue={() => wrap(hub.restart(s.id, 120, 34))}
+              onContinue={() => wrap(continueHere(s.agent ?? 'claude', s.claudeSessionId, setToast, s.openOn).then((ok) => (ok ? hub.restart(s.id, 120, 34) : undefined)))}
             />
           ))}
           {shown.map((s, i) => (
@@ -191,6 +192,7 @@ export function ChatsWindow() {
           )}
         </div>
       </div>
+      <ChatPlaceDialog />
       {toast && (
         <div className="toast" role="status">
           {toast}

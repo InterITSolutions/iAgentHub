@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import type { RoGift, RoWanted } from '../access';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import dgram from 'node:dgram';
 import { EventEmitter } from 'node:events';
@@ -46,7 +47,7 @@ import {
 } from './syncdata';
 import { checkWorkHere, folderLabel, isHome, noEditsHere, topOf, workReady, type WorkAt } from './handover';
 import { behindServer, gitState, hasGit, hasRemote, onServer, pullRepo, runGit } from './gitsync';
-import { chatRepo, cleanPlace, inProject, listRepos, placeOf, repoAt, repoKey, sameFolder, type ChatPlace, type Repo } from './place';
+import { chatRepo, cleanPlace, cleanUrl, inProject, listRepos, placeOf, maybeSame, repoAt, repoKey, sameFolder, type ChatPlace, type Repo } from './place';
 import { dropEmptyParents, fileIn, folderProblem, hashFile, PART, readPiece, scanFolder, sizeLabel, stash, stateKey, type FolderState, type FState } from './filesync';
 
 /**
@@ -114,6 +115,8 @@ export interface DevicesHost {
   changedFiles?(kind: ConvKind, id: string): string[];
   /** Where chats worked on another computer ("claude:<id>"); `got`: the ones whose conversation just came from there. */
   placesCame?(peerId: string, name: string, places: Record<string, ChatPlace>, got: Set<string>): void;
+  /** Puts a chat that came here into the folder of its project. True: the user has to choose it first. */
+  settle?(kind: ConvKind, id: string): Promise<boolean>;
   /** Conversations were added or changed by a sync. */
   conversationsChanged(): void;
   /** Deleted here by the user ("claude:<id>" / "codex:<id>"): another computer's copy is not brought back. */
@@ -156,6 +159,8 @@ interface PeerRec {
   allowControl?: boolean;
   /** Agents here use that computer's server access and iMonitoring when it offers them (chosen here). */
   useServices?: boolean;
+  /** That computer gets the read-only server accounts made here (keys and all), to use them itself. */
+  shareRo?: boolean;
   allowChats?: boolean;
   allowAnswers?: boolean;
   id: string;
@@ -197,6 +202,8 @@ interface PendingFolder {
   claude: number;
   codex: number;
   git?: string;
+  /** Its chats ("claude:<id>"). */
+  chats?: string[];
 }
 
 interface ItemState {
@@ -213,6 +220,8 @@ interface Live {
   lastSeen: number;
   /** What that computer offers this one. */
   serves: Serves;
+  /** Its read-only accounts for this computer: changes when they change, empty when it shares none. Undefined: not said yet. */
+  ro?: string;
   /** That computer lets this one's Telegram see and type into its chats; and those chats. */
   control: boolean;
   controlChats: ControlChat[];
@@ -258,6 +267,9 @@ const convItems = (v: unknown): { kind: ConvKind; id: string }[] =>
     .map((x) => ({ kind: (x?.kind === 'codex' || x?.kind === 'gemini' ? x.kind : 'claude') as ConvKind, id: String(x?.id ?? '').toLowerCase() }))
     .filter((x) => UUID_RE.test(x.id))
     .slice(0, 200);
+
+/** Ends what Take over says when it stopped before anything closed. */
+const NOT_CLOSED = 'Nothing was closed yet: it is still open on';
 
 /** A request the other computer did not answer: it may still be doing it. */
 export class NoAnswer extends Error {}
@@ -497,6 +509,35 @@ export class DeviceManager extends EventEmitter {
     return [...new Set([...this.pendingFolders.values()].filter((p) => p.peerId === peer.id).map((p) => this.localName(p.cwd)))].sort();
   }
 
+  /** The same, only of these chats, with what is needed to give each project a folder right there. */
+  waitingFor(peerId: string, chats: Set<string>): { peerId: string; cwd: string; name: string; git: boolean; target: string }[] {
+    return [...this.pendingFolders.values()]
+      .filter((p) => p.peerId === peerId && p.chats?.some((c) => chats.has(c)))
+      .map((p) => ({ peerId, cwd: p.cwd, name: this.localName(p.cwd), git: !!p.git && isCloneUrl(p.git), target: path.join(this.host.projectsRoot(), this.localName(p.cwd)) }));
+  }
+
+  /** The user's answer for one of them: cloned, or a folder that is here. Its chats come here then. */
+  async settleWaiting(peerId: string, remote: string, folder?: string, log?: (l: string) => void): Promise<string> {
+    const p = this.pendingFolders.get(`${peerId}|${remote}`);
+    if (!p) throw new Error('This project is not waiting for a folder any more. Take over again.');
+    let dir = folder;
+    if (!dir) {
+      await this.cloneHere(peerId, remote, log);
+      dir = this.data.mappings[peerId]?.[remote] ?? '';
+    } else {
+      if (!path.isAbsolute(dir) || !isDir(dir)) throw new Error('Choose a folder.');
+      if (p.git) {
+        const key = repoKey(p.git);
+        const r = repoAt(dir);
+        if (!r || !maybeSame(r.key, key)) throw new Error(`${dir} is ${r ? `another project (${r.key})` : 'not a Git copy of this project'}. Choose a copy of ${key}.`);
+        this.rememberRepo(key, r.top);
+      }
+      this.mapFolder(peerId, remote, dir);
+    }
+    await within(this.syncWith(peerId, true), 180_000, 'Its chats did not come here in time. Sync now in Settings → Devices.');
+    return dir;
+  }
+
   // ---------- what the window shows ----------
 
   getState(): DevicesState {
@@ -505,6 +546,7 @@ export class DeviceManager extends EventEmitter {
       .filter((p) => this.data.peers.some((x) => x.id === p.peerId))
       .map((p) => ({
         ...p,
+        chats: undefined,
         git: p.git && isCloneUrl(p.git) ? p.git : undefined,
         peerName: this.peer(p.peerId)?.name ?? 'Other computer',
         name: this.localName(p.cwd),
@@ -552,6 +594,8 @@ export class DeviceManager extends EventEmitter {
           allowServices: p.allowServices === true,
           allowControl: p.allowControl === true,
           useServices: p.useServices === true,
+          shareRo: p.shareRo === true,
+          givesRo: !!l && !l.ch.isClosed && !!l.ro,
           servesHere: { access: !!l && !l.ch.isClosed && l.serves.access.length > 0, imon: !!l && !l.ch.isClosed && l.serves.imon.length > 0 },
           controlHere: !!l && !l.ch.isClosed && l.control,
           online: !!l && !l.ch.isClosed,
@@ -562,6 +606,7 @@ export class DeviceManager extends EventEmitter {
           lastError: l ? undefined : p.lastError,
           syncing: this.syncing.has(p.id) || this.filesRunning.has(p.id),
           openThere: l?.open.size ?? 0,
+          openWaiting: l && !l.ch.isClosed ? new Set([...this.pendingFolders.values()].filter((f) => f.peerId === p.id).flatMap((f) => (f.chats ?? []).filter((c) => l.open.has(c)))).size : 0,
         };
       }),
       found: [...this.found.entries()]
@@ -642,6 +687,29 @@ export class DeviceManager extends EventEmitter {
     this.emit('services', peerId);
     this.changed();
     return this.getState();
+  }
+
+  /** Gives that computer the read-only server accounts made here, or takes them back. */
+  shareAccounts(peerId: string, share: boolean) {
+    const p = this.peer(peerId);
+    if (!p) throw new Error('This computer is not paired any more.');
+    p.shareRo = share === true;
+    this.save(true);
+    this.sendServices();
+    this.changed();
+    return this.getState();
+  }
+
+  /** What each connected computer said about sharing its read-only accounts. */
+  accountsThere(): { id: string; name: string; stamp: string }[] {
+    return [...this.live].flatMap(([id, l]) => (l.ch.isClosed || l.ro === undefined ? [] : [{ id, name: this.peer(id)?.name ?? 'the other computer', stamp: l.ro }]));
+  }
+
+  async askAccounts(peerId: string, wanted: RoWanted[]): Promise<RoGift[]> {
+    const l = this.live.get(peerId);
+    if (!l || l.ch.isClosed) throw new Error('Not connected.');
+    const r = await this.request<{ accounts?: unknown }>(l, 'ro-accounts', { wanted }, 120_000);
+    return Array.isArray(r?.accounts) ? (r.accounts as RoGift[]).slice(0, 5000) : [];
   }
 
   /** Lets that computer's Telegram see the chats here and type into them. */
@@ -1243,6 +1311,7 @@ export class DeviceManager extends EventEmitter {
         return;
       case 'services': {
         l.serves = servesOf(m.serves);
+        l.ro = typeof m.ro === 'string' ? m.ro.slice(0, 64) : undefined;
         l.control = m.control === true;
         if (!l.control) l.controlChats = [];
         this.emit('services', peerId);
@@ -1318,6 +1387,15 @@ export class DeviceManager extends EventEmitter {
         if (!/^[\w-]{1,80}$/.test(hubId)) throw new Error('Bad chat id.');
         this.live.get(peerId)?.served.add(hubId);
         return this.serve.call(peerId, p.name, what, a);
+      }
+      case 'ro-accounts': {
+        const p = this.peer(peerId);
+        if (!p || p.shareRo !== true || !this.serve?.accounts) throw new Error(`${this.name} does not share its read-only server accounts with ${p?.name ?? 'this computer'}.`);
+        const wanted = (Array.isArray(a.wanted) ? (a.wanted as Record<string, unknown>[]) : [])
+          .filter((w) => typeof w?.id === 'string' && w.id.length <= 100)
+          .slice(0, 5000)
+          .map((w) => ({ id: String(w.id), ...(typeof w.host === 'string' && w.host.length <= 300 ? { host: w.host, port: Number(w.port) || 0, win: w.win === true } : {}) }));
+        return { accounts: await this.serve.accounts(p.name, wanted) };
       }
       case 'chat-ask': {
         // Only for a chat this computer started there and still sees.
@@ -1898,6 +1976,9 @@ export class DeviceManager extends EventEmitter {
     call(peerId: string, peerName: string, what: 'access' | 'imon', a: Record<string, unknown>): Promise<{ status: number; text: string }>;
     decide(peerId: string, requestId: string, choice: string): void;
     pending(peerId: string): AccessRequest[];
+    /** The read-only server accounts made here, for a computer that shares them. */
+    roStamp?(): string;
+    accounts?(peerName: string, wanted: RoWanted[]): Promise<RoGift[]>;
   } | null = null;
   /** The chats here, for a computer whose Telegram may see and type into them. Set by the app. */
   control: { list(): ControlChat[]; write(id: string, data: string): void; say(id: string, text: string): Promise<boolean>; alive(): string[] } | null = null;
@@ -1908,10 +1989,11 @@ export class DeviceManager extends EventEmitter {
       const p = this.peer(peerId);
       if (!p || l.ch.isClosed) continue;
       const serves = p.allowServices === true && this.serve ? this.serve.offers() : NO_SERVES;
-      const key = JSON.stringify([serves, p.allowControl === true]);
+      const ro = p.shareRo === true ? (this.serve?.roStamp?.() ?? '') : '';
+      const key = JSON.stringify([serves, p.allowControl === true, ro]);
       if (key === l.sentServices) continue;
       l.sentServices = key;
-      l.ch.send({ t: 'services', serves, control: p.allowControl === true });
+      l.ch.send({ t: 'services', serves, control: p.allowControl === true, ro });
     }
   }
 
@@ -2063,7 +2145,7 @@ export class DeviceManager extends EventEmitter {
     try {
       await this.scanCollections();
       const m = await this.request<Manifest>(l, 'manifest', { mem: MEM_VERSION });
-      l.urls = m.urls && typeof m.urls === 'object' ? m.urls : {};
+      l.urls = Object.fromEntries(Object.entries(m.urls && typeof m.urls === 'object' ? m.urls : {}).map(([k, u]) => [k, cleanUrl(String(u ?? ''))]).filter(([, u]) => u));
       // Made anew in pendingNext; the list shown stays as it is until this sync is done.
       this.pendingNext.set(peerId, new Map());
       const places: Record<string, ChatPlace> = {};
@@ -2156,7 +2238,8 @@ export class DeviceManager extends EventEmitter {
       const key = at?.key ?? repoKey(m.projects?.[cwd] ?? '');
       if (key) {
         repos ??= listRepos(this.host.localProjects().filter(isDir), [localRoot]);
-        const mine = repos.filter((r) => r.key === key).map((r) => r.top);
+        // An older version there gives the address in small letters only.
+        const mine = repos.filter((r) => r.key === key || (!at && r.key.toLowerCase() === key.toLowerCase())).map((r) => r.top);
         const chosen = this.repoFolder(key);
         // Several: the one at the same place until the user chooses (asked when the chat is opened).
         const there = at?.top ?? cwd;
@@ -2210,7 +2293,7 @@ export class DeviceManager extends EventEmitter {
     };
   }
 
-  private notFound(peerId: string, cwd: string, kind?: ConvKind, git?: string) {
+  private notFound(peerId: string, cwd: string, kind?: ConvKind, git?: string, chat?: string) {
     const k = `${peerId}|${cwd}`;
     // During a sync, into the list it makes anew; otherwise (a remote chat start) into the one shown.
     const list = this.pendingNext.get(peerId) ?? this.pendingFolders;
@@ -2219,6 +2302,7 @@ export class DeviceManager extends EventEmitter {
     if (kind === 'claude') cur.claude++;
     if (kind === 'codex') cur.codex++;
     if (git) cur.git = git;
+    if (chat) (cur.chats ??= []).push(chat);
     list.set(k, cur);
   }
 
@@ -2350,14 +2434,14 @@ export class DeviceManager extends EventEmitter {
       if (!localCwd) {
         // The project, also when the chat was in a folder below it.
         const at = places[key];
-        this.notFound(p.id, at?.key && !at.guessed && at.top ? at.top : rc.cwd, rc.kind, m.urls?.[rc.cwd] || (at?.guessed ? undefined : at?.url));
+        this.notFound(p.id, at?.key && !at.guessed && at.top ? at.top : rc.cwd, rc.kind, l.urls?.[rc.cwd] || (at?.guessed ? undefined : at?.url), key);
         continue;
       }
       // In the home folder on one computer and in the project on the other: only that folder itself stands for the other one.
       const apart = homes(rc.cwd, m.home) !== homes(localCwd, os.homedir());
       const map = (x: string) => (x === rc.cwd ? localCwd : apart ? (ctx.mapCwd(x) ?? x) : under(x, rc.cwd) ? rebase(x, rc.cwd, localCwd) : (ctx.mapCwd(x) ?? x));
       try {
-        const r = await this.pullOne(l, rc, lc, localCwd, map);
+        const r = await this.oneAtATime(key, () => this.pullOne(l, rc, lc, localCwd, map));
         if (r) {
           stats.convs++;
           got.add(key);
@@ -2370,6 +2454,29 @@ export class DeviceManager extends EventEmitter {
     if (m.titles) this.addCodexTitles(m.titles);
   }
 
+  /** A conversation is not moved to another folder while a sync writes to it, and the other way round. */
+  private writing = new Map<string, Promise<unknown>>();
+  private oneAtATime<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const p = (this.writing.get(key) ?? Promise.resolve()).catch(() => {}).then(fn);
+    this.writing.set(key, p);
+    const done = () => void (this.writing.get(key) === p && this.writing.delete(key));
+    p.then(done, done);
+    return p;
+  }
+
+  /** Runs `move`, which gives the conversation's file after it, while nothing else writes to that conversation. */
+  moving(kind: ConvKind, id: string, move: () => Promise<string | undefined>): Promise<void> {
+    return this.oneAtATime(`${kind}:${id.toLowerCase()}`, async () => {
+      const file = await move();
+      if (file) await this.index.renew(kind, id, file);
+    });
+  }
+
+  /** The latest state of every connected computer, before a chat's folder is looked for. What does not work is said when it opens. */
+  async freshen(): Promise<void> {
+    await Promise.all([...this.live].filter(([, l]) => !l.ch.isClosed).map(([id]) => within(this.syncWith(id, true), 45_000, '').catch(() => {})));
+  }
+
   /** Brings one conversation up to date. Returns false when nothing was done. */
   private async pullOne(l: Live, rc: ConvInfo, lc: ConvInfo | undefined, localCwd: string, map: (p: string) => string): Promise<false | 'added' | 'grown' | 'copy'> {
     const page = (args: Record<string, unknown>) => this.request<{ found: boolean; lines: string[]; next: number; more: boolean }>(l, 'lines', { kind: rc.kind, id: rc.id, ...args });
@@ -2377,7 +2484,7 @@ export class DeviceManager extends EventEmitter {
       const file = this.index.fileOf(rc.kind, rc.id);
       if (!file) return false;
       const rec = await this.index.rec(file, rc.kind, rc.id);
-      if (!rec || rec.lastId !== lc.lastId || rec.size !== rec.done) return false;
+      if (!rec || rec.lastId !== lc.lastId || rec.cwd !== lc.cwd || rec.size !== rec.done) return false;
       let r = await page({ afterId: rec.lastId });
       if (r.found) {
         let size = rec.size;
@@ -2512,8 +2619,8 @@ export class DeviceManager extends EventEmitter {
    * latest state here from every connected computer (also when none said it is open), with the project's files
    * when they are synced. Throws when that did not work, so the user can decide whether to continue anyway.
    */
-  async takeOver(kind: ConvKind, id: string): Promise<void> {
-    return this.takeOverMany([{ kind, id }]);
+  async takeOver(kind: ConvKind, id: string, seen = ''): Promise<void> {
+    return this.takeOverMany([{ kind, id }], undefined, seen);
   }
 
   private reopen(items: { kind: ConvKind; id: string }[], busy: { kind: ConvKind; id: string }[]) {
@@ -2536,13 +2643,13 @@ export class DeviceManager extends EventEmitter {
   /** The folder the user chose for this project, while it is still a copy of it. */
   repoFolder(key: string): string | undefined {
     const top = this.data.repos?.[key];
-    return top && repoAt(top)?.key === key ? top : undefined;
+    return top && maybeSame(repoAt(top)?.key ?? '', key) ? top : undefined;
   }
 
-  /** Every copy of the project on this computer. */
-  reposHere(key: string): string[] {
+  /** Every copy of the project on this computer. `maybe`: the ones only the user can tell (another port, upper and lower case). */
+  reposHere(key: string, maybe = false): string[] {
     return listRepos(this.host.localProjects().filter(isDir), [this.host.projectsRoot()])
-      .filter((r) => r.key === key)
+      .filter((r) => (maybe ? r.key !== key && maybeSame(r.key, key) : r.key === key))
       .map((r) => r.top);
   }
 
@@ -2607,6 +2714,10 @@ export class DeviceManager extends EventEmitter {
   private async bring(peerId: string, name: string, items: ConvRef[], at: Record<string, WorkAt>, progress: (text: string) => void): Promise<void> {
     progress('bringing it here');
     await within(this.syncWith(peerId, true), 180_000, 'The latest state did not come here in time.');
+    // Its project may be known only now: it goes to its folder before its work is looked at.
+    for (const x of items) {
+      if (await this.host.settle?.(x.kind, x.id)) throw new Error('Which project it works in is known only now, and its folder here has to be chosen: try again, and you are asked for it.');
+    }
     const fresh = await this.index.list();
     const works = new Map<string, WorkAt | undefined>();
     for (const x of items) {
@@ -2720,12 +2831,18 @@ export class DeviceManager extends EventEmitter {
 
   /**
    * The same for several conversations at once (switching computers): each closes where it is open, then the latest
-   * state comes here once from every connected computer, the files and Git of each project once.
+   * state comes here once from every connected computer, the files and Git of each project once. What Git has to say is
+   * said before anything closes; `seen`: what the user was told already and goes on with.
    */
-  async takeOverMany(list: { kind: ConvKind; id: string }[], progress?: (text: string) => void): Promise<void> {
+  async takeOverMany(list: { kind: ConvKind; id: string }[], progress?: (text: string) => void, seen = ''): Promise<void> {
     const items = list.map((x) => ({ kind: x.kind, id: x.id.toLowerCase() }));
     const problems: string[] = [];
     let closed = 0;
+    const there = [...this.live].filter(([, l]) => !l.ch.isClosed && items.some((x) => l.open.has(`${x.kind}:${x.id}`))).map(([id]) => this.peer(id)?.name ?? 'the other computer');
+    if (there.length) {
+      const first = (await this.gitProblems(items, progress)).filter((x) => !seen.includes(x));
+      if (first.length) throw new Error(`${first.join('\n\n')}\n\n${NOT_CLOSED} ${there.join(' and ')}.`);
+    }
     for (const { kind, id } of items) {
       const k = `${kind}:${id}`;
       for (const [peerId, l] of this.live) {
@@ -2745,8 +2862,6 @@ export class DeviceManager extends EventEmitter {
     }
     this.emit('presence');
     progress?.('Bringing the latest state here…');
-    const convs = await this.index.list();
-    const cwdOf = (kind: ConvKind, id: string) => convs.find((c) => c.kind === kind && c.id === id)?.cwd;
     const failed: string[] = [];
     await Promise.all(
       [...this.live.entries()]
@@ -2764,49 +2879,53 @@ export class DeviceManager extends EventEmitter {
           }
         }),
     );
+    // Its project may be known only now. When its folder has to be chosen, that is asked before it opens.
+    for (const x of items) await this.host.settle?.(x.kind, x.id).catch(() => {});
     if (failed.length) problems.push(`The latest state could not be brought here from ${failed.join(', ')}. What was written there since is not in the conversation here.`);
-    // Git: whether each project is as on the Git server, once per project. Only said, nothing is pulled; also when keeping Git projects up to date is off.
-    {
-      const fresh = await this.index.list();
-      const byCwd = new Map<string, { kind: ConvKind; id: string }>();
-      for (const x of items) {
-        const cwd = fresh.find((c) => c.kind === x.kind && c.id === x.id)?.cwd ?? cwdOf(x.kind, x.id);
-        if (cwd && !byCwd.has(cwd.toLowerCase())) byCwd.set(cwd.toLowerCase(), x);
-      }
-      for (const [, { kind, id }] of byCwd) {
-        const cwd = fresh.find((c) => c.kind === kind && c.id === id)?.cwd ?? cwdOf(kind, id);
-        const top = cwd && isDir(cwd) ? repoAt(cwd)?.top : undefined;
-        if (top) {
-          progress?.(`Git: ${path.basename(top)}`);
-          // Not two Git runs in the same project at once.
-          if (this.gitRunning) await within(this.gitRunning, 60_000, '').catch(() => {});
-          const r = await behindServer(top);
-          if (r.behind) problems.push(behindText(top, r.behind));
-          else if (r.error) problems.push(`Git (${path.basename(top)}): ${r.error}.`);
-        }
-        // Also for a chat in a team worker's worktree, which is not on this computer yet: its branch must be on the
-        // Git server, with all its commits, for the worktree to be made here.
-        if (!cwd) continue;
-        await Promise.all(
-          [...this.live.entries()]
-            .filter(([, l]) => !l.ch.isClosed)
-            .map(async ([peerId, l]) => {
-              const st = await this.request<{ branch: string; ahead: number; changed: number; upstream: boolean; folder: string } | null>(l, 'git-state', { kind, id }, 20_000).catch(() => null);
-              if (!st || (!st.ahead && !st.changed && st.upstream)) return;
-              const name = this.peer(peerId)?.name ?? 'the other computer';
-              const what: string[] = [];
-              if (!st.upstream) what.push(st.branch ? `branch ${st.branch} is not on the Git server` : 'commits that are not on the Git server');
-              if (st.ahead) what.push(`${st.ahead} commit${st.ahead === 1 ? '' : 's'} not pushed`);
-              if (st.changed) what.push(`${st.changed} changed file${st.changed === 1 ? '' : 's'} not committed`);
-              const push = st.branch ? `git push -u origin ${st.branch}` : 'git push';
-              problems.push(
-                `On ${name}, ${st.folder} has ${what.join(' and ')}: that is not here. To fix it: on ${name}, commit and push it (${st.changed ? 'git add -A, git commit, then ' : ''}${push}, or ask the chat there to do it), then Take over again.`,
-              );
-            }),
-        );
-      }
-    }
+    problems.push(...(await this.gitProblems(items, progress)).filter((x) => !seen.includes(x)));
     if (problems.length) throw new Error(problems.join('\n\n'));
+  }
+
+  /** Whether each project is as on the Git server, once per project, here and there. Only said, nothing is pulled; also when keeping Git projects up to date is off. */
+  private async gitProblems(items: { kind: ConvKind; id: string }[], progress?: (text: string) => void): Promise<string[]> {
+    const problems: string[] = [];
+    const list = await this.index.list();
+    const byCwd = new Map<string, { kind: ConvKind; id: string; cwd: string }>();
+    for (const x of items) {
+      const cwd = list.find((c) => c.kind === x.kind && c.id === x.id)?.cwd;
+      if (cwd && !byCwd.has(cwd.toLowerCase())) byCwd.set(cwd.toLowerCase(), { ...x, cwd });
+    }
+    for (const { kind, id, cwd } of byCwd.values()) {
+      const top = isDir(cwd) ? repoAt(cwd)?.top : undefined;
+      if (top) {
+        progress?.(`Git: ${path.basename(top)}`);
+        // Not two Git runs in the same project at once.
+        if (this.gitRunning) await within(this.gitRunning, 60_000, '').catch(() => {});
+        const r = await behindServer(top);
+        if (r.behind) problems.push(behindText(top, r.behind));
+        else if (r.error) problems.push(`Git (${path.basename(top)}): ${r.error}.`);
+      }
+      // Also for a chat in a team worker's worktree, which is not on this computer yet: its branch must be on the
+      // Git server, with all its commits, for the worktree to be made here.
+      await Promise.all(
+        [...this.live.entries()]
+          .filter(([, l]) => !l.ch.isClosed)
+          .map(async ([peerId, l]) => {
+            const st = await this.request<{ branch: string; ahead: number; changed: number; upstream: boolean; folder: string } | null>(l, 'git-state', { kind, id }, 20_000).catch(() => null);
+            if (!st || (!st.ahead && !st.changed && st.upstream)) return;
+            const name = this.peer(peerId)?.name ?? 'the other computer';
+            const what: string[] = [];
+            if (!st.upstream) what.push(st.branch ? `branch ${st.branch} is not on the Git server` : 'commits that are not on the Git server');
+            if (st.ahead) what.push(`${st.ahead} commit${st.ahead === 1 ? '' : 's'} not pushed`);
+            if (st.changed) what.push(`${st.changed} changed file${st.changed === 1 ? '' : 's'} not committed`);
+            const push = st.branch ? `git push -u origin ${st.branch}` : 'git push';
+            problems.push(
+              `On ${name}, ${st.folder} has ${what.join(' and ')}: that is not here. To fix it: on ${name}, commit and push it (${st.changed ? 'git add -A, git commit, then ' : ''}${push}, or ask the chat there to do it), then Take over again.`,
+            );
+          }),
+      );
+    }
+    return problems;
   }
 
   /** The conversations open on a connected computer now ("claude:<id>"), by that computer. */

@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react';
+import type { WaitingProject } from '../shared/types';
+import { behindFolder, WaitingProjects } from './ChatPlace';
 import { Modal } from './Modals';
 import { errorText, hub } from './api';
 import './takeover.css';
@@ -15,13 +17,10 @@ export interface TakeOverFailure {
  * What Take over has to say at the end: every chat that did not start and every project still waiting, grouped by why, each with how to fix it.
  */
 export type TakeOverReportData =
-  | { kind: 'done'; where: string; started: number; failed: TakeOverFailure[]; waiting?: string[]; notListed?: number };
+  | { kind: 'done'; where: string; started: number; failed: TakeOverFailure[]; waiting?: WaitingProject[]; notListed?: number };
 
 /** The project folder named by "The project folder here (…) is empty", for Get from Git. */
 const emptyFolder = (error: string) => /The project folder here \((.+?)\) is empty/.exec(error)?.[1];
-
-/** The project folder here that is behind its Git server, for Get the new commits. */
-const behindFolder = (error: string) => / here \((.+?)\) is \d+ commits? behind its Git server/.exec(error)?.[1];
 
 export function TakeOverReport({
   data,
@@ -139,18 +138,7 @@ function DoneReport({
               </div>
             );
           })}
-          {!!data.waiting?.length && (
-            <div className="takeover-group">
-              <p className="takeover-why">
-                Their project has no folder on this computer yet: {data.waiting.join(', ')}. To fix it: in Settings → Devices → Projects not found on this computer, choose Get from Git for a project with Git (Create here only makes an empty folder), or choose its folder. Then Take over again.
-              </p>
-              <div className="takeover-row">
-                <button className="btn small primary" onClick={openDevices}>
-                  Open Settings → Devices
-                </button>
-              </div>
-            </div>
-          )}
+          {!!data.waiting?.length && <WaitingProjects list={data.waiting} />}
           {!data.waiting?.length && !!data.notListed && (
             <div className="takeover-group">
               <p className="takeover-why">

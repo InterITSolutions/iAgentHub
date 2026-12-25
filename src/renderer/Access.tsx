@@ -261,7 +261,7 @@ function RoDialog({ entry, st, action, onClose, onState }: { entry: AccessEntry;
                   sign in over WinRM and read event logs and performance counters, so Windows itself refuses a change even if a command was misjudged.
                 </p>
                 <p className="set-desc">
-                  Its password is made on this computer and kept only here: it is not synced to your other devices. A Windows user has one password, so another computer needs another name.
+                  Its password is made and kept on this computer. Another computer gets it only when you share it in Settings → Devices; otherwise it needs a user with another name.
                   Nothing is restarted on the server.
                 </p>
               </>
@@ -626,10 +626,10 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
           <button
             type="button"
             className="ro-chip on"
-            title={`Read-only account: reading commands run as ${st.ro[e.id].user}${st.ro[e.id].api ? ', and web API reads with its read-only token' : ''}, without asking, also on Ask. The server itself refuses changes from it. Changes run with the account from Remote Desktop Manager and ask you. The ${st.ro[e.id].system === 'windows' ? 'password' : 'key'} is on this computer only. Click to remove it.`}
+            title={`Read-only account: reading commands run as ${st.ro[e.id].user}${st.ro[e.id].api ? ', and web API reads with its read-only token' : ''}, without asking, also on Ask. The server itself refuses changes from it. Changes run with the account from Remote Desktop Manager and ask you. ${st.ro[e.id].from ? `Made on ${st.ro[e.id].from}, which shares it with this computer; remove it there.` : `The ${st.ro[e.id].system === 'windows' ? 'password' : 'key'} is on this computer, and on the ones you share it with in Settings → Devices. Click to remove it.`}`}
             onClick={(ev) => {
               ev.preventDefault();
-              setRoFor({ entry: e, action: 'remove' });
+              if (!st.ro[e.id].from) setRoFor({ entry: e, action: 'remove' });
             }}
           >
             {st.ro[e.id].user}
@@ -712,7 +712,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
     <div className="setup access">
       {mainPc.length > 0 && (
         <p className="set-desc dev-main">
-          {mainPc.join(', ')} lets the agents here use its servers. When no server is ticked here for an agent, its requests run there, with the servers ticked there; you approve them here, there or in Telegram. Passwords stay there.
+          {mainPc.join(', ')} lets the agents here use its servers. A server that is ticked only there runs there; you approve it here, there or in Telegram. Passwords stay there.
         </p>
       )}
       <p className="set-desc">

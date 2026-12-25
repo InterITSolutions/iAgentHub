@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { TakeOverChat, TakeOverPlan } from '../shared/types';
 import { AgentBadge } from './Agents';
+import { WaitingProjects } from './ChatPlace';
 import { Modal } from './Modals';
 import './takeover.css';
 
 export interface TakeOverPickData {
   where: string;
   plan: TakeOverPlan;
-  answer: (ids: string[] | null) => void;
+  /** 'again': a project got its folder here, so there is more to choose from. */
+  answer: (ids: string[] | 'again' | null) => void;
 }
 
 /** Which of the chats open on the other computer come here, and which stay open there. */
@@ -95,7 +97,8 @@ export function TakeOverPick({ data }: { data: TakeOverPickData }) {
               </section>
             );
           })}
-          {!sections.length && <p className="muted small">No chat matches.</p>}
+          {!sections.length && chats.length > 0 && <p className="muted small">No chat matches.</p>}
+          {!!plan.waiting?.length && <WaitingProjects list={plan.waiting} onDone={() => answer('again')} />}
         </div>
         {split.length > 0 && (
           <div className="warn">
@@ -104,7 +107,7 @@ export function TakeOverPick({ data }: { data: TakeOverPickData }) {
         )}
         {plan.missing > 0 && (
           <p className="takeover-note">
-            {plan.missing} more open there {plan.missing === 1 ? 'is' : 'are'} not in the list here yet{plan.waiting?.length ? `: no folder here for ${plan.waiting.join(', ')} (Settings → Devices)` : ''}. {plan.missing === 1 ? 'It stays' : 'They stay'} on {where}.
+            {plan.missing} more open there {plan.missing === 1 ? 'is' : 'are'} not in the list here yet{plan.waiting?.length ? ': their project needs a folder here first' : ''}. {plan.missing === 1 ? 'It stays' : 'They stay'} on {where}.
           </p>
         )}
         <div className="takeover-actions">

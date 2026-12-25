@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { cleanUrl } from './place';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -159,6 +160,7 @@ export function gitRemoteOf(cwd: string): string {
     return m[1]
       .replace(/^[a-z+]+:\/\//i, '')
       .replace(/^[^@/]+@/, '')
+      .replace(/[?#].*$/, '')
       .replace(/:(?!\d)/, '/')
       .replace(/\.git$/i, '')
       .replace(/\/+$/, '')
@@ -177,23 +179,7 @@ export function gitUrlOf(cwd: string): string {
     const cfg = fs.readFileSync(path.join(cwd, '.git', 'config'), 'utf8');
     const m = /\[remote "origin"\][^[]*?url\s*=\s*(\S+)/.exec(cfg);
     if (!m) return '';
-    const raw = m[1];
-    if (/^https?:\/\//i.test(raw)) {
-      const u = new URL(raw);
-      if (u.protocol !== 'https:') return '';
-      u.username = '';
-      u.password = '';
-      u.search = '';
-      u.hash = '';
-      return u.toString();
-    }
-    if (/^ssh:\/\//i.test(raw)) {
-      const u = new URL(raw);
-      u.password = '';
-      return u.toString();
-    }
-    // user@host:path (scp style): the user is a login name like "git", not a secret.
-    return /^[\w.-]+@[\w.-]+:[\w./~-]+$/.test(raw) ? raw : '';
+    return cleanUrl(m[1]);
   } catch {
     return '';
   }
@@ -235,6 +221,14 @@ export class ConvIndex {
   fileOf(kind: ConvKind, id: string): string | undefined {
     for (const r of this.recs.values()) if (r.kind === kind && r.id === id.toLowerCase() && fs.existsSync(r.file)) return r.file;
     return undefined;
+  }
+
+  /** A conversation was moved or rewritten: what was known of its file is read again. */
+  async renew(kind: ConvKind, id: string, file?: string): Promise<void> {
+    await this.busy?.catch(() => {});
+    for (const [k, r] of [...this.recs]) if (r.kind === kind && r.id === id.toLowerCase()) this.recs.delete(k);
+    if (file) await this.rec(file, kind, id);
+    this.scheduleSave();
   }
 
   /** The record for one file, brought up to date. */

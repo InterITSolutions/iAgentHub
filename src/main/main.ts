@@ -73,13 +73,14 @@ import { PrefsStore } from './prefs';
 import { listProjects } from './projects';
 import { computerName } from './computerName';
 import { isHome } from './devices/handover';
-import { chatRepo, inProject, repoAt, sameFolder } from './devices/place';
+import { chatRepo, inProject, maybeSame, repoAt, sameFolder } from './devices/place';
 import type { ChatPlaceResult } from '../shared/types';
 import { chatFiles, copyFiles, folderNameProblem, inFolder, movedPrompt, moveChatPrompt } from './moveChat';
 import { SessionManager } from './sessions';
 import { onHostGone, recentOutput } from './ptyclient';
 import { gpuHardware, logDir, startLog, watchWindow, windowReport, windowStack } from './applog';
 import { StorageManager } from './storage';
+import { bothLists, rowsOf, whichComputer } from './serverRoute';
 import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, searchTranscripts, warmCodexHistory } from './transcripts';
 import { CLAUDE_DIR, PROJECTS_DIR } from './paths';
 import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, registerMediaScheme, saveForAgent } from './media';
@@ -1372,6 +1373,10 @@ async function init() {
     projectsRoot: () => prefs.data.projectsRoot || defaultProjectsRoot(),
     changedFiles: (kind, id) => manager.changedFilesOf(kind, id),
     placesCame: (peerId, name, places, got) => manager.setOrigins(peerId, name, places, got),
+    settle: async (kind, id) => {
+      const s = manager.list().find((x) => x.managed && asAgent(x.agent) === kind && x.claudeSessionId?.toLowerCase() === id);
+      return !!s && !!(await chatPlace(s.id)).ask;
+    },
     conversationsChanged: () => {
       clearHistoryCache();
       send('hub:sessions', sessionsForWindow());
@@ -1543,6 +1548,7 @@ async function init() {
   access.on('changed', (st: AccessState) => {
     accessWaiting = new Set(st.pending.map((r) => r.hubId));
     devices?.sendServices();
+    syncAccounts();
     devices?.sendPending();
     devices.chatsChanged();
     updateTray();
@@ -1996,6 +2002,8 @@ function keepApprovals() {
 function wireMainComputer() {
   devices.serve = {
     offers: () => ({ access: AGENT_KINDS.filter((a) => access.usable(a)), imon: imon ? AGENT_KINDS.filter((a) => imon!.usable(a)) : [] }),
+    roStamp: () => access.roStamp(),
+    accounts: (peerName, wanted) => access.roGive(wanted, peerName),
     // Also the requests of chats that computer started here: you are there.
     pending: (peerId) => {
       const started = new Set(devices.startedChats(peerId));
@@ -2069,6 +2077,7 @@ function wireMainComputer() {
     // Its servers no longer used from here: only the requests of chats started from here stay.
     if (!p?.online) access.mirror(`via:${peerId}`, [], () => {});
     keepApprovals();
+    syncAccounts();
   });
   devices.on('services-off', () => keepApprovals());
   devices.on('control-event', (peerId: string, c: ControlChat, kind: 'waiting' | 'done' | 'error', title: string, body: string) => {
@@ -2079,12 +2088,38 @@ function wireMainComputer() {
   devices.sendServices();
 }
 
+let accountsTimer: NodeJS.Timeout | undefined;
+/** What was asked last, per computer, so the same is not asked again. */
+const accountsAsked = new Map<string, string>();
+/** Gets the read-only server accounts another computer of the user shares with this one, and forgets those it takes back. */
+function syncAccounts(wait = 1000) {
+  if (!devices || accountsTimer) return;
+  accountsTimer = setTimeout(async () => {
+    accountsTimer = undefined;
+    const paired = new Set(devices.getState().peers.map((p) => p.id));
+    for (const f of access.roFrom()) if (!paired.has(f.id)) access.roTake(f, []);
+    for (const { id, name, stamp } of devices.accountsThere()) {
+      const wanted = access.roWanted(id);
+      const key = JSON.stringify([stamp, stamp ? wanted : 0]);
+      if (accountsAsked.get(id) === key) continue;
+      accountsAsked.set(id, key);
+      try {
+        access.roTake({ id, name }, stamp && wanted.length ? await devices.askAccounts(id, wanted) : []);
+      } catch (e) {
+        console.error('[access] accounts of', name, (e as Error).message);
+        accountsAsked.delete(id);
+        setTimeout(() => syncAccounts(), 60_000).unref();
+      }
+    }
+  }, wait);
+}
+
 /** A chat here asks for a server or for iMonitoring of the main computer: the request runs there. */
 async function viaMain(what: 'access' | 'imon', s: HubSession, args: Record<string, unknown>): Promise<{ status: number; text: string } | undefined> {
   const via = devices?.servedBy(what, asAgent(s.agent));
   if (!via) return undefined;
   const r = await devices.callService(via.id, { ...args, what, agent: asAgent(s.agent), hubId: s.id, instance: displayName(s) });
-  if (what === 'access' && args.route === '/access/list' && r.status === 200) return { ...r, text: `These servers are on ${via.name}; requests run there. Approvals show here and on ${via.name}.\n${r.text}` };
+  if (what === 'access' && args.route === '/access/list' && r.status === 200 && !access.usable(asAgent(s.agent))) return { ...r, text: `These servers are on ${via.name}; requests run there. Approvals show here and on ${via.name}.\n${r.text}` };
   return r;
 }
 
@@ -2130,7 +2165,11 @@ function gitTop(dir: string): string | undefined {
  */
 const placeMark = (o: NonNullable<HubSession['origin']>) => `${o.peerId}|${o.cwd}|${o.key ?? ''}`;
 const placing = new Map<string, Promise<ChatPlaceResult>>();
-function chatPlace(id: string): Promise<ChatPlaceResult> {
+/** Its conversation is not written to by a sync meanwhile. */
+const chatToFolder = (s: HubSession, dir: string) => devices.moving(asAgent(s.agent), s.claudeSessionId, () => manager.moveTo(s.id, dir));
+/** `sync`: the other computers are asked first; where the chat worked last may be known only then. */
+async function chatPlace(id: string, sync = false): Promise<ChatPlaceResult> {
+  if (sync && manager.list().some((x) => x.managed && !x.alive && (x.id === id || x.claudeSessionId === id) && (x.origin || x.syncedFrom))) await devices.freshen();
   const p = placing.get(id) ?? findPlace(id).finally(() => placing.delete(id));
   placing.set(id, p);
   return p;
@@ -2150,9 +2189,9 @@ async function findPlace(id: string): Promise<ChatPlaceResult> {
     const chosen = devices.repoFolder(o.key);
     const copies = chosen ? [chosen] : devices.reposHere(o.key);
     if (copies.length === 1) {
-      const dir = here?.key === o.key && sameFolder(here.top, copies[0]) ? s.cwd : inProject(copies[0], o.sub);
+      const dir = here && sameFolder(here.top, copies[0]) ? s.cwd : inProject(copies[0], o.sub);
       const moves = !sameFolder(dir, s.cwd);
-      if (moves) await manager.moveTo(s.id, dir);
+      if (moves) await chatToFolder(s, dir);
       manager.setPlaced(s.id, placeMark(o));
       if (moves) clearHistoryCache();
       return moves ? { opened: dir } : {};
@@ -2164,7 +2203,8 @@ async function findPlace(id: string): Promise<ChatPlaceResult> {
         repo: o.key,
         guessed: o.guessed,
         why: copies.length ? 'many' : 'none',
-        folders: copies,
+        // On a server of its own, another port or upper and lower case can be the same project: the user knows.
+        folders: copies.length ? copies : devices.reposHere(o.key, true),
         ...(home && o.guessed ? { keep: s.cwd } : {}),
         ...(!copies.length && o.url ? { cloneTo: devices.cloneTarget(o.key) } : {}),
       },
@@ -2198,11 +2238,11 @@ async function setChatPlace(id: string, choice: { folder?: string; clone?: boole
   if (!folder || !path.isAbsolute(folder) || !fs.existsSync(folder)) throw new Error('Choose a folder.');
   if (o?.key) {
     const r = repoAt(folder);
-    if (r?.key !== o.key) throw new Error(`${folder} is ${r ? `another project (${r.key})` : 'not a Git copy of this project'}. Choose a copy of ${o.key}.`);
+    if (!r || !maybeSame(r.key, o.key)) throw new Error(`${folder} is ${r ? `another project (${r.key})` : 'not a Git copy of this project'}. Choose a copy of ${o.key}.`);
     devices.rememberRepo(o.key, r.top);
     folder = sameFolder(r.top, folder) ? inProject(r.top, o.sub) : folder;
   }
-  await manager.moveTo(id, folder);
+  await chatToFolder(s, folder);
   manager.setPlaced(id, mark);
   clearHistoryCache();
   // All chats of this folder, also the ones that come later.
@@ -2241,7 +2281,7 @@ function takeOverPlan(where: string): import('../shared/types').TakeOverPlan {
   }
   const missing = keys.size - mine.length;
   // Chats not in the list here yet: mostly because their project has no folder on this computer.
-  const waiting = missing ? devices.waitingProjects(where) : [];
+  const waiting = missing ? devices.waitingFor(there.peerId, new Set([...keys].filter((k) => !mine.some((s) => key(s) === k)))) : [];
   const working = new Set(devices.remoteChats().filter((c) => c.peerId === there.peerId && c.status === 'working').map((c) => `${c.agent}:${c.name}`));
   const chat = (s: HubSession) => ({
     id: s.id,
@@ -2349,35 +2389,76 @@ async function takeOverAgain(id: string, cols: number, rows: number) {
   }
 }
 
+/** The servers named in a request for a maintenance time. */
+function maintenanceNames(body: string): string[] {
+  try {
+    const v = (JSON.parse(body || '{}') as { servers?: unknown }).servers;
+    return Array.isArray(v) ? v.map(String).slice(0, 100) : [];
+  } catch {
+    return [];
+  }
+}
+
 /** Claude asking to use a server. Only instances this app started may ask. */
 async function handleAccess(c: AccessCall): Promise<{ status: number; text: string }> {
   const s = manager.list().find((x) => x.id === c.hubId && x.managed && x.alive);
   const token = String(c.headers['x-iagenthub-token'] ?? '').trim();
-  // No servers for this agent here, but the main computer lets chats here use its own.
-  if (s && !access.usable(s.agent ?? 'claude') && manager.tokenMatches(s.id, token) && devices?.servedBy('access', asAgent(s.agent))) {
-    const h = (k: string) => {
-      const v = c.headers[k];
-      return String((Array.isArray(v) ? v[0] : v) ?? '').trim();
-    };
-    const r = await viaMain('access', s, {
-      route: c.route,
-      entry: h('x-entry') || c.query.get('entry') || '',
-      timeout: Number(h('x-timeout') || c.query.get('timeout') || 0) || undefined,
-      full: /^full$/i.test(h('x-account')),
-      command: c.body,
-      method: h('x-method') || c.query.get('method') || 'GET',
-      path: h('x-path') || c.query.get('path') || '',
-      body: c.body || undefined,
-    });
-    if (r) return r;
-  }
-  if (s && !access.usable(s.agent ?? 'claude'))
-    return { status: 403, text: `No server is allowed for ${AGENT_NAME[asAgent(s.agent)]}. The user can allow one in iAgentHub → Settings → Server access.` };
   if (!s || !manager.tokenMatches(s.id, token)) return { status: 403, text: 'Only instances started in iAgentHub can use servers. Send the headers X-iAgentHub-Id with $env:IAGENTHUB_ID and X-iAgentHub-Token with $env:IAGENTHUB_TOKEN.' };
   const h = (k: string) => {
     const v = c.headers[k];
     return String((Array.isArray(v) ? v[0] : v) ?? '').trim();
   };
+  // The servers of the main computer as well, when it lets chats here use them: each request goes to the computer that has
+  // that server.
+  const mine = access.usable(s.agent ?? 'claude');
+  const via = devices?.servedBy('access', asAgent(s.agent));
+  if (!mine && !via) return { status: 403, text: `No server is allowed for ${AGENT_NAME[asAgent(s.agent)]}. The user can allow one in iAgentHub → Settings → Server access.` };
+  if (via) {
+    const ask = (route: string, name?: string) =>
+      viaMain('access', s, {
+        route,
+        entry: name ?? (h('x-entry') || c.query.get('entry') || ''),
+        timeout: Number(h('x-timeout') || c.query.get('timeout') || 0) || undefined,
+        full: /^full$/i.test(h('x-account')),
+        command: c.body,
+        method: h('x-method') || c.query.get('method') || 'GET',
+        path: h('x-path') || c.query.get('path') || '',
+        body: c.body || undefined,
+      });
+    if (!mine) {
+      const r = await ask(c.route);
+      if (r) return r;
+    } else if (c.route === '/access/list') {
+      const [here, there] = await Promise.all([access.list(s.id, s.agent ?? 'claude'), ask('/access/list')]);
+      return there ? bothLists(here, there, via.name) : here;
+    } else if (['/access/ssh', '/access/ps', '/access/api'].includes(c.route)) {
+      const ref = h('x-entry') || c.query.get('entry') || '';
+      const here = await access.listed(s.agent ?? 'claude');
+      let at = whichComputer(ref, here, []);
+      const exact = here.some((x) => [x.name, x.id].some((n) => n.toLowerCase() === ref.trim().toLowerCase()));
+      if (ref && !exact) {
+        const there = await ask('/access/list');
+        if (there?.status === 200) at = whichComputer(ref, here, rowsOf(there.text));
+        else if (there && !at) return { status: 503, text: `"${ref}" is not on the list of this computer, and ${via.name}, which may have it, did not answer: ${there.text}` };
+      }
+      if (at && 'error' in at) return { status: 403, text: at.error };
+      if (at?.at === 'there') {
+        const r = await ask(c.route, at.name);
+        if (r) return r;
+      }
+    } else if (c.route === '/access/maintenance') {
+      const names = maintenanceNames(c.body);
+      const there = names.length ? await ask('/access/list') : undefined;
+      if (there?.status === 200) {
+        const here = await access.listed(s.agent ?? 'claude');
+        const away = names.filter((n) => {
+          const at = whichComputer(n, here, rowsOf(there.text));
+          return !!at && 'at' in at && at.at === 'there';
+        });
+        if (away.length) return { status: 400, text: `${away.join(', ')}: on ${via.name}. A maintenance time for ${away.length === 1 ? 'it' : 'them'} is asked from a chat there; leave ${away.length === 1 ? 'it' : 'them'} out here.` };
+      }
+    }
+  }
   const entry = h('x-entry') || c.query.get('entry') || '';
   const timeout = Number(h('x-timeout') || c.query.get('timeout') || 0) || undefined;
   const agent = s.agent ?? 'claude';
@@ -3678,6 +3759,7 @@ function registerIpc() {
   ipcMain.handle('hub:devicesAllowAnswers', (_e, peerId: string, allow: boolean) => devices.allowAnswers(peerId, allow));
   ipcMain.handle('hub:devicesAllowServices', (_e, peerId: string, allow: boolean) => devices.allowServices(String(peerId), allow === true));
   ipcMain.handle('hub:devicesAllowControl', (_e, peerId: string, allow: boolean) => devices.allowControl(String(peerId), allow === true));
+  ipcMain.handle('hub:devicesShareAccounts', (_e, peerId: string, share: boolean) => devices.shareAccounts(String(peerId), share === true));
   ipcMain.handle('hub:devicesUseServices', (_e, peerId: string, use: boolean) => devices.useServices(String(peerId), use === true));
   ipcMain.handle('hub:remoteChatAnswer', (_e, peerId: string, id: string, question: string, choice: number) =>
     devices.answerChat(peerId, id, question, choice),
@@ -3723,7 +3805,7 @@ function registerIpc() {
     devices.setFileSync(String(peerId), String(remote), typeof local === 'string' && local ? path.resolve(local) : null),
   );
   ipcMain.handle('hub:devicesCloneFolder', (_e, peerId: string, remote: string) => devices.cloneHere(String(peerId), String(remote), (l) => send('hub:setupLog', l)));
-  ipcMain.handle('hub:takeOver', (_e, agent: AgentKind, id: string) => devices.takeOver(asAgent(agent), String(id ?? '')));
+  ipcMain.handle('hub:takeOver', (_e, agent: AgentKind, id: string, seen?: string) => devices.takeOver(asAgent(agent), String(id ?? ''), String(seen ?? '')));
   ipcMain.handle('hub:openOn', (_e, id: string) => devices.openOn(String(id ?? '')) ?? null);
   ipcMain.handle('hub:routePreview', (_e, prompt: string, cwd?: string) =>
     previewRoute(String(prompt ?? '').slice(0, 20_000), typeof cwd === 'string' ? cwd : undefined));
@@ -3776,7 +3858,10 @@ function registerIpc() {
   );
   ipcMain.handle('hub:resume', (_e, o: ResumeOptions) => manager.resume(o));
   ipcMain.handle('hub:restart', (_e, id: string, cols: number, rows: number) => manager.restart(id, cols, rows));
-  ipcMain.handle('hub:chatPlace', (_e, id: string) => chatPlace(String(id ?? '')));
+  ipcMain.handle('hub:chatPlace', (_e, id: string, sync?: boolean) => chatPlace(String(id ?? ''), sync === true));
+  ipcMain.handle('hub:settleWaiting', (_e, peerId: string, remote: string, folder?: string) =>
+    devices.settleWaiting(String(peerId), String(remote), typeof folder === 'string' && folder ? folder : undefined, (l) => send('hub:setupLog', l)),
+  );
   ipcMain.handle('hub:setChatPlace', (_e, id: string, c: { folder?: string; clone?: boolean; keep?: boolean }) =>
     setChatPlace(String(id ?? ''), { folder: typeof c?.folder === 'string' ? c.folder : undefined, clone: c?.clone === true, keep: c?.keep === true }),
   );

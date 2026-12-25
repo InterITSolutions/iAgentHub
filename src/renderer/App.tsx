@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RemoteChatPane, RemoteRow } from './RemoteChat';
-import type { RemoteChat, AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt, SharedChat, Team } from '../shared/types';
+import type { DevicesState, RemoteChat, AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt, SharedChat, Team } from '../shared/types';
 import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
 import { TeamBar, TeamPlanModal } from './TeamPlan';
 import { SharedChatBar } from './SharedChat';
@@ -33,7 +33,7 @@ import { Palette, type Command } from './Palette';
 import { CodexUpdateBanner, MissedTasksBar, PromptMenu, UpdateBanner } from './Extras';
 import { clock, QueueMenu } from './Queue';
 import { ReviewModal } from './Review';
-import { ChatPlaceDialog, placeFirst } from './ChatPlace';
+import { ChatPlaceDialog, continueHere, placeFirst } from './ChatPlace';
 import { TakeOverPick, type TakeOverPickData } from './TakeOverPick';
 import { TakeOverReport, type TakeOverFailure, type TakeOverReportData } from './TakeOverReport';
 import { focusTerminalSoon, TerminalPane } from './TerminalPane';
@@ -797,23 +797,6 @@ function EmptyState({ onNew, onHistory }: { onNew: () => void; onHistory: () => 
   );
 }
 
-/**
- * Before a conversation continues here (Settings → Devices): if it is open on another computer it is taken over,
- * if the user agrees, and closes there. Its latest state always comes here first, with the project's files when
- * they are synced. If that does not work, the user decides whether to continue with the version here.
- */
-async function takeOverIfOpen(agent: AgentKind, id: string, where?: string): Promise<boolean> {
-  if (!id) return true;
-  const w = where ?? (await hub.openOn(id));
-  if (w && !window.confirm(`This conversation is open on ${w}.\n\nTake it over? It closes there and continues here.`)) return false;
-  try {
-    await hub.takeOver(agent, id);
-  } catch (e) {
-    return window.confirm(`${errorText(e)}\n\nContinue here anyway?`);
-  }
-  return true;
-}
-
 function InfoPanel({ s, onResume }: { s: HubSession; onResume: () => void }) {
   const external = !s.managed;
   return (
@@ -1119,7 +1102,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   const openGroup = async (items: HubSession[]) => {
     for (const s of items) {
       try {
-        if (!(await placeFirst(s.id, setToast)) || !(await takeOverIfOpen(s.agent ?? 'claude', s.claudeSessionId, s.openOn))) continue;
+        if (!(await continueHere(s.agent ?? 'claude', s.claudeSessionId, setToast, s.openOn))) continue;
         await hub.restart(s.id, sizeRef.current.cols, sizeRef.current.rows);
       } catch (e) {
         setToast(errorText(e));
@@ -1127,26 +1110,37 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
     }
   };
   // Switching computers: everything open on another computer comes here at once.
+  const [waitingThere, setWaitingThere] = useState<Record<string, number>>({});
+  useEffect(() => {
+    const set = (st: DevicesState) => setWaitingThere(Object.fromEntries(st.peers.filter((p) => p.openWaiting).map((p) => [p.name, p.openWaiting])));
+    void hub.devices().then(set).catch(() => {});
+    return hub.onDevices(set);
+  }, []);
   const openThere = useMemo(() => {
     const m = new Map<string, number>();
     for (const s of sessions) if (s.managed && !s.alive && s.openOn) m.set(s.openOn, (m.get(s.openOn) ?? 0) + 1);
+    // Also the ones that are not in the list yet, because their project has no folder here.
+    for (const [where, n] of Object.entries(waitingThere)) m.set(where, (m.get(where) ?? 0) + n);
     return [...m.entries()];
-  }, [sessions]);
+  }, [sessions, waitingThere]);
   const [moving, setMoving] = useState<{ where: string; text: string } | null>(null);
   /** Which one is being taken over, in front of what happens to it. */
   const step = useRef('');
   const [takeOverPick, setTakeOverPick] = useState<TakeOverPickData | null>(null);
   const [takeOverReport, setTakeOverReport] = useState<TakeOverReportData | null>(null);
   useEffect(() => hub.onTakeOverProgress((p) => setMoving((m) => (m && m.where === p.where ? { ...m, text: step.current ? `${step.current}, ${p.text}` : p.text } : m))), []);
-  const takeAll = async (where: string) => {
-    if (moving) return;
+  const takeAll = async (where: string, next = false) => {
+    if (moving && !next) return;
+    let again = false;
     setMoving({ where, text: 'Looking at what is open there…' });
     try {
       const plan = await hub.takeOverPlan(where);
       let all = plan.groups.flat();
-      if (all.length) {
-        const ids = await new Promise<string[] | null>((answer) => setTakeOverPick({ where, plan, answer }));
+      if (all.length || plan.waiting?.length) {
+        const ids = await new Promise<string[] | 'again' | null>((answer) => setTakeOverPick({ where, plan, answer }));
         setTakeOverPick(null);
+        // A project got its folder here: its chats are in the list now.
+        if (ids === 'again') return void (again = true);
         if (!ids) return;
         // The ones left out stay open there.
         plan.groups = plan.groups.map((g) => g.filter((x) => ids.includes(x.id))).filter((g) => g.length);
@@ -1164,7 +1158,8 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
         let busy: string[] = [];
         try {
           // Its folder here is settled before anything closes there.
-          for (const x of g) if (!(await placeFirst(x.id, setToast))) throw new Error(`No folder was chosen for ${x.name}, so it stays open on ${where}.`);
+          // The first one asks the other computer for the latest; taking over does it again for each.
+          for (const x of g) if (!(await placeFirst(x.id, setToast, n === 0 && x === g[0]))) throw new Error(`No folder was chosen for ${x.name}, so it stays open on ${where}.`);
           busy = await hub.takeOverGroup(where, g.map((x) => x.id));
         } catch (e) {
           for (const x of g) failed.push({ ...x, error: errorText(e), there: true });
@@ -1196,8 +1191,11 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
     } finally {
       step.current = '';
       setMoving(null);
+      if (again) void lookAgain.current(where, true);
     }
   };
+  const lookAgain = useRef(takeAll);
+  lookAgain.current = takeAll;
   // Closed there, and iAgentHub ended before they started here: they are offered again.
   useEffect(() => {
     if (secondary) return;
@@ -1351,7 +1349,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
 
   const resumeSelected = async (s: HubSession) => {
     try {
-      if (!(await placeFirst(s.id, setToast)) || !(await takeOverIfOpen(s.agent ?? 'claude', s.claudeSessionId, s.openOn))) return;
+      if (!(await continueHere(s.agent ?? 'claude', s.claudeSessionId, setToast, s.openOn))) return;
       if (s.managed) await hub.restart(s.id, sizeRef.current.cols, sizeRef.current.rows);
       else {
         const id = await hub.resume({ agent: s.agent, claudeSessionId: s.claudeSessionId, cwd: s.cwd, ...sizeRef.current });
@@ -2407,7 +2405,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
             select(id);
           }}
           onResume={async (item) => {
-            if (!(await placeFirst(item.sessionId, setToast)) || !(await takeOverIfOpen(item.agent ?? 'claude', item.sessionId))) return;
+            if (!(await continueHere(item.agent ?? 'claude', item.sessionId, setToast))) return;
             const id = await hub.resume({ agent: item.agent, claudeSessionId: item.sessionId, cwd: item.cwd, ...sizeRef.current });
             const ext = sessions.find((s) => !s.managed && s.claudeSessionId === item.sessionId);
             if (ext) await hub.remove(ext.id);
