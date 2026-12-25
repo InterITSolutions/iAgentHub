@@ -126,6 +126,9 @@ export function cleanSourceUrl(raw: unknown): string {
 
 const cleanAgents = knownAgents;
 
+/** "host:22"; an IPv6 address in brackets, so its port can be told from it. */
+const withPort = (host: string, port: number) => `${/^[^[].*:.*:/.test(host) ? `[${host}]` : host}:${port}`;
+
 /** Names with numbers in natural order (Folder 5 before Folder 49); one collator, as a list can be thousands long. */
 const byName = new Intl.Collator(undefined, { numeric: true }).compare;
 
@@ -1210,10 +1213,10 @@ export class AccessManager extends EventEmitter {
       const g = this.activeGrant(hubId, e.id);
       const kind =
         e.type === 'WebBrowser'
-          ? `web ${e.host}:${e.port || 443} (API and SSH on port 22)`
+          ? `web ${withPort(e.host, e.port || 443)} (API and SSH on port 22)`
           : isWinEntry(e)
             ? `Windows ${e.host} (PowerShell over WinRM: /access/ps)`
-            : `SSH ${e.host}${e.port ? ':' + e.port : ''}`;
+            : `SSH ${e.port ? withPort(e.host, e.port) : e.host}`;
       const mode = this.modeOf(e.id);
       const ro = this.saved.ro?.[e.id];
       const roText = ro
@@ -1526,9 +1529,11 @@ export class AccessManager extends EventEmitter {
     if (gifts.length && !safeStorage.isEncryptionAvailable()) throw new Error('This computer can not keep the keys safely (no system key store), so the read-only accounts were not taken.');
     const seal = (x: string) => safeStorage.encryptString(x).toString('base64');
     for (const g of gifts) {
-      const cur = ro[g?.id];
-      if (!g || !(this.saved.allowed ?? []).includes(g.id) || (cur && cur.from?.id !== from.id)) continue;
-      if (g.locked) {
+      // Only a server ticked here, by its own id; anything else that came is left out before it is looked at.
+      if (!g || typeof g !== 'object' || typeof g.id !== 'string' || !/^[\w{}.:-]{1,100}$/.test(g.id) || g.id in Object.prototype || !(this.saved.allowed ?? []).includes(g.id)) continue;
+      const cur = Object.hasOwn(ro, g.id) ? ro[g.id] : undefined;
+      if (cur && cur.from?.id !== from.id) continue;
+      if (g.locked === true) {
         keep.add(g.id);
         continue;
       }

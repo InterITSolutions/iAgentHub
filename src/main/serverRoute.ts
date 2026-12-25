@@ -4,11 +4,19 @@
  */
 export type ServerRow = { name: string; host: string; id?: string };
 
+/** The address without its port: "host:22", "[fe80::1]:22", and "fe80::1" as it is. A web entry always has a port. */
+function hostOf(address: string, web: boolean): string {
+  const v6 = /^\[([^\]]+)\](?::\d+)?$/.exec(address);
+  if (v6) return v6[1];
+  const colons = address.split(':').length - 1;
+  return colons === 1 || (web && colons > 1) ? address.replace(/:\d+$/, '') : address;
+}
+
 /** The servers in the text of /access/list. */
 export function rowsOf(text: string): (ServerRow & { line: string })[] {
   return text.split('\n').flatMap((line) => {
-    const m = /^- (.+?) \| (?:web|Windows|SSH) ([^\s|]+)/.exec(line);
-    return m ? [{ line, name: m[1], host: m[2].replace(/^([^:]+):\d+$/, '$1') }] : [];
+    const m = /^- (.+?) \| (web|Windows|SSH) (\S+)(?= \(| \|)/.exec(line);
+    return m ? [{ line, name: m[1], host: hostOf(m[3], m[2] === 'web') }] : [];
   });
 }
 
