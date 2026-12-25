@@ -1842,7 +1842,7 @@ export interface HubApi extends TriggerApi {
   takeOverPlan(where: string): Promise<TakeOverPlan>;
   /** Writes down which ones come here, before anything closes. */
   takeOverBegin(where: string, ids: string[]): Promise<void>;
-  /** Closes them there, with their work committed and pushed, and brings them here. Returns the ones that were working. */
+  /** Closes them there when their work is on Git, and brings them here. Returns the ones that were working. */
   takeOverGroup(where: string, ids: string[]): Promise<string[]>;
   /** It runs here now (`goOnFrom`: it was working there and goes on), or did not start (`error`). */
   takeOverStarted(id: string, goOnFrom?: string, error?: string): Promise<void>;
@@ -1850,6 +1850,7 @@ export interface HubApi extends TriggerApi {
   takeOverLeft(): Promise<{ where: string; items: { id: string; name: string; error: string }[] } | null>;
   /** Starts one of them here, after what was still missing of the take-over is done. */
   takeOverAgain(id: string, cols: number, rows: number): Promise<void>;
+  /** The ones closed there and not started here are not offered again. */
   takeOverForget(): Promise<void>;
   onTakeOverProgress(cb: (p: { where: string; text: string }) => void): () => void;
   /** Name of the other computer where this conversation is open now. */

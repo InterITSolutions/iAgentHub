@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DictationCheckStep, DictationState, DictationStats, HubSession } from '../shared/types';
 import { SPEECH_SERVICE_EMAIL, SPEECH_SERVICE_PRICE } from '../shared/speechService';
 import { errorText, hub } from './api';
@@ -43,7 +43,7 @@ function isHotkey(e: KeyboardEvent, hotkey: string): boolean {
  * How loud the microphone is right now, as five small bars, and a word when nothing comes in at all: over Remote
  * Desktop or with a muted headset that shows at once, not only after the recording.
  */
-function LevelMeter({ stream }: { stream: MediaStream | null }) {
+function LevelMeter({ stream, onSilent }: { stream: MediaStream | null; /** Says it instead of showing it here. */ onSilent?: (silent: boolean) => void }) {
   const [level, setLevel] = useState(0);
   const [silent, setSilent] = useState(false);
   useEffect(() => {
@@ -78,6 +78,7 @@ function LevelMeter({ stream }: { stream: MediaStream | null }) {
       void ctx.close();
     };
   }, [stream]);
+  useEffect(() => onSilent?.(silent), [silent]);
   return (
     <span className="dict-level-wrap">
       <span className="dict-level" role="meter" aria-label="Microphone level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(level * 100)}>
@@ -85,7 +86,7 @@ function LevelMeter({ stream }: { stream: MediaStream | null }) {
           <i key={i} className={level >= (i + 1) / 6 ? 'on' : ''} />
         ))}
       </span>
-      {silent && <span className="dict-silent">No sound from the microphone</span>}
+      {silent && !onSilent && <span className="dict-silent">No sound from the microphone</span>}
     </span>
   );
 }
@@ -101,7 +102,7 @@ function writableField(el: Element | null): Field | null {
 }
 
 /** Puts text at the cursor of a field the way typing would, so the page sees the change. */
-function insertInto(el: Field, text: string) {
+function insertInto(el: Field, text: string, focus = true) {
   const start = el.selectionStart ?? el.value.length;
   const end = el.selectionEnd ?? start;
   const before = el.value.slice(0, start);
@@ -110,7 +111,8 @@ function insertInto(el: Field, text: string) {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(el, value);
   el.dispatchEvent(new Event('input', { bubbles: true }));
-  el.focus();
+  // While you speak you may be somewhere else in the window already.
+  if (focus) el.focus();
   const pos = (before + sep + text).length;
   try {
     el.setSelectionRange(pos, pos);
@@ -120,7 +122,17 @@ function insertInto(el: Field, text: string) {
 }
 
 type Target = { kind: 'field'; el: Field; label: string } | { kind: 'chat'; id: string; label: string };
-type Phase = { at: 'idle' } | { at: 'recording'; since: number; target: Target } | { at: 'working'; target: Target };
+/** Whether it has a Send of its own; any other field only gets the text. */
+const canSend = (t: Target) => t.kind === 'chat' || !!t.el.closest('.shared-chat-input, .rc-box');
+/** What is written in while you speak: `typed` is there already, and only what comes after it is added. */
+interface Typing {
+  typed: string;
+  /** Send at the end: chosen with a button or with Enter; otherwise as set in Settings. */
+  send?: boolean;
+  /** Stopped with Esc: never sent by itself. */
+  review?: boolean;
+}
+type Phase = { at: 'idle' } | { at: 'recording'; since: number; target: Target } | { at: 'working'; target: Target } | { at: 'review'; target: Target };
 
 /**
  * Voice dictation: the microphone button in the title bar and the shortcut. What is said goes where you were writing:
@@ -148,6 +160,35 @@ export function DictationControl({
   /** How long the service usually takes, so a slow one is said instead of looking broken. */
   const [wait, setWait] = useState(0);
   const [sending, setSending] = useState({ since: 0, failed: false });
+  const [noSound, setNoSound] = useState(false);
+  /** For a chat, the words are gathered in a box of their own: all of it can be read and corrected before it goes to the chat. */
+  const [draft, setDraftState] = useState('');
+  const draftRef = useRef('');
+  const [boxNote, setBoxNote] = useState('');
+  const box = useRef<HTMLTextAreaElement>(null);
+  const caret = useRef<{ from: number; to: number } | null>(null);
+  const setDraft = (t: string) => {
+    draftRef.current = t;
+    setDraftState(t);
+  };
+  const addToDraft = (part: string) => {
+    const el = box.current;
+    const was = draftRef.current;
+    // You may be correcting a word further up: the cursor stays there.
+    caret.current = el && el.selectionEnd < was.length ? { from: el.selectionStart, to: el.selectionEnd } : null;
+    setDraft(was + (was && !/\s$/.test(was) ? ' ' : '') + part);
+  };
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight + 2}px`;
+    const c = caret.current;
+    caret.current = null;
+    if (c) el.setSelectionRange(c.from, c.to);
+    else if (el.selectionEnd >= el.value.length) el.scrollTop = el.scrollHeight;
+  }, [draft]);
+  const typing = useRef<Typing>({ typed: '' });
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
   const live = useRef({ sessions, selectedId, d });
@@ -168,24 +209,68 @@ export function DictationControl({
     setStream(null);
   };
 
+  /** The text that came all at once after the stop. For a chat it goes through the box as well, never straight into the terminal. */
   const deliver = async (target: Target, text: string) => {
+    if (target.kind === 'chat') return finishTyping(target, text);
     const send = live.current.d?.mode === 'send';
-    if (target.kind === 'chat') {
-      await hub.dictateTo(target.id, text, send);
-      return;
-    }
     if (!target.el.isConnected) throw new Error('The field you were writing in is gone. The text was: ' + text);
     insertInto(target.el, text);
+    if (send) pressSend(target);
+  };
+
+  const pressSend = (target: Extract<Target, { kind: 'field' }>) => {
     // Sent right away only where Ctrl+Enter sends (the shared chat box); other fields keep the text for you.
-    if (send && target.el.closest('.shared-chat-input')) {
+    if (target.el.closest('.shared-chat-input')) {
       const el = target.el;
       window.setTimeout(() => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true })), 80);
     }
     // The box of a chat on another computer sends with Enter.
-    if (send && target.el.closest('.rc-box')) {
+    if (target.el.closest('.rc-box')) {
       const el = target.el;
       window.setTimeout(() => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })), 80);
     }
+  };
+
+  /** Writes in what is new of the finished text: into the field, or for a chat into the box. */
+  const typeIn = (target: Target, all: string) => {
+    const o = typing.current;
+    if (!all.startsWith(o.typed)) return;
+    const part = all.slice(o.typed.length).trim();
+    if (!part) return;
+    if (target.kind === 'chat') addToDraft(part);
+    else if (target.el.isConnected) insertInto(target.el, part, false);
+    else return;
+    o.typed = all;
+  };
+
+  /** Gives the box to the chat. When that does not work, the text stays in the box and the reason is said there. */
+  const giveBox = async (target: Extract<Target, { kind: 'chat' }>, send: boolean) => {
+    const text = draftRef.current.trim();
+    if (!text) return setPhase({ at: 'idle' });
+    setBoxNote('');
+    setPhase({ at: 'working', target });
+    try {
+      if (live.current.sessions.find((s) => s.id === target.id)?.status === 'waiting') throw new Error(`${target.label} is asking you something. Answer that first, then send this.`);
+      await hub.dictateTo(target.id, text, send);
+      setDraft('');
+      setPhase({ at: 'idle' });
+    } catch (e) {
+      setBoxNote(errorText(e));
+      setPhase({ at: 'review', target });
+    }
+  };
+
+  /** The end of a dictation that was written while you spoke: the last words, and Send when chosen. */
+  const finishTyping = async (target: Target, text: string) => {
+    const o = typing.current;
+    typeIn(target, text);
+    const send = o.send ?? (!o.review && live.current.d?.mode === 'send');
+    if (target.kind === 'chat') {
+      if (send) await giveBox(target, true);
+      return;
+    }
+    if (o.typed !== text) throw new Error(`The field you were writing in is gone, so this was not written in: ${text.startsWith(o.typed) ? text.slice(o.typed.length).trim() : text}`);
+    if (send) pressSend(target);
   };
 
   const start = async () => {
@@ -200,7 +285,9 @@ export function DictationControl({
     const field = writableField(document.activeElement) ?? writableField(document.querySelector('.rc-pane .rc-box textarea'));
     const chat = live.current.sessions.find((s) => s.id === live.current.selectedId);
     let target: Target;
-    if (field) target = { kind: 'field', el: field, label: field.getAttribute('aria-label') || field.placeholder?.slice(0, 40) || 'this field' };
+    // Going on after a stop: into the same box.
+    if (phaseRef.current.at === 'review') target = phaseRef.current.target;
+    else if (field) target = { kind: 'field', el: field, label: field.getAttribute('aria-label') || field.placeholder?.slice(0, 40) || 'this field' };
     else if (chat && chat.managed && chat.alive) target = { kind: 'chat', id: chat.id, label: displayName(chat) };
     else {
       onError('Open a running chat (or click into a text field) first; the text goes there.');
@@ -215,7 +302,10 @@ export function DictationControl({
         const lv = new LiveDictation(
           stream,
           (wav, seconds, opts) => hub.transcribe(wav, 'audio/wav', seconds, opts),
-          (done, tail) => setHeard({ done, tail }),
+          (done, tail) => {
+            setHeard({ done, tail });
+            typeIn(target, done);
+          },
           st.provider === 'openai' ? 5 : 14,
           usual,
           setSending,
@@ -224,6 +314,8 @@ export function DictationControl({
         const r = { mr: null, live: lv, stream, chunks: [] as Blob[], cancel: false, timer: 0 };
         r.timer = window.setTimeout(() => stop(), MAX_MS);
         rec.current = r;
+        typing.current = { typed: '' };
+        setBoxNote('');
         setHeard({ done: '', tail: '' });
         lv.start();
         const since = Date.now();
@@ -238,7 +330,10 @@ export function DictationControl({
       mr.ondataavailable = (e) => e.data.size && r.chunks.push(e.data);
       mr.onstop = () => {
         release();
-        if (r.cancel) return setPhase({ at: 'idle' });
+        if (r.cancel) {
+          setDraft('');
+          return setPhase({ at: 'idle' });
+        }
         const seconds = (Date.now() - since) / 1000;
         const blob = new Blob(r.chunks, { type: mr.mimeType || mime || 'audio/webm' });
         setPhase({ at: 'working', target });
@@ -246,16 +341,24 @@ export function DictationControl({
           .arrayBuffer()
           .then((buf) => hub.transcribe(buf, blob.type, seconds))
           .then(async (t) => {
-            if (!t.text) return onError('Nothing was heard. Check the microphone and speak a little louder.');
+            if (!t.text && !draftRef.current) return onError('Nothing was heard. Check the microphone and speak a little louder.');
             await deliver(target, t.text);
             if (t.fellBack) onError(`Written through ${t.via === 'openai' ? 'OpenAI' : 'your speech server'}, the backup: ${t.fellBack}`);
           })
-          .catch((e) => onError(errorText(e)))
-          .finally(() => setPhase({ at: 'idle' }));
+          .catch((e) => {
+            if (target.kind === 'chat' && draftRef.current) setBoxNote(`The last words could not be turned into text: ${errorText(e)}`);
+            else onError(errorText(e));
+          })
+          .finally(() => setPhase(target.kind === 'chat' && draftRef.current ? { at: 'review', target } : { at: 'idle' }));
       };
       r.timer = window.setTimeout(() => mr.state === 'recording' && mr.stop(), MAX_MS);
       rec.current = r;
       since = Date.now();
+      typing.current = { typed: '' };
+      setBoxNote('');
+      setHeard({ done: '', tail: '' });
+      setSending({ since: 0, failed: false });
+      setWait(0);
       mr.start();
       setStream(stream);
       setPhase({ at: 'recording', since, target });
@@ -263,7 +366,7 @@ export function DictationControl({
       release();
       const msg = errorText(e);
       onError(/NotFound|Requested device not found/i.test(msg) ? 'No microphone was found. Over Remote Desktop, turn on "Record from this computer" for Remote audio.' : /NotAllowed|Permission/i.test(msg) ? 'The microphone is not allowed. Allow it in the system settings (Privacy → Microphone).' : msg);
-      setPhase({ at: 'idle' });
+      setPhase(phaseRef.current.at === 'review' ? phaseRef.current : { at: 'idle' });
     }
   };
 
@@ -277,6 +380,7 @@ export function DictationControl({
       release();
       if (cancel || !target) {
         lv.cancel();
+        setDraft('');
         setPhase({ at: 'idle' });
         return;
       }
@@ -284,21 +388,33 @@ export function DictationControl({
       void lv
         .finish()
         .then(async (t) => {
-          if (!t.text) return onError('Nothing was heard. Check the microphone and speak a little louder.');
-          await deliver(target, t.text);
+          if (!t.text && !draftRef.current) return onError('Nothing was heard. Check the microphone and speak a little louder.');
+          await finishTyping(target, t.text);
           if (t.fellBack) onError(`Written through ${t.via === 'openai' ? 'OpenAI' : 'your speech server'}, the backup: ${t.fellBack}`);
         })
-        .catch((e) => onError(errorText(e)))
-        .finally(() => setPhase({ at: 'idle' }));
+        .catch((e) => {
+          if (target.kind === 'chat' && draftRef.current) setBoxNote(`The last words could not be turned into text: ${errorText(e)}`);
+          else onError(errorText(e));
+        })
+        // What is in the box stays until it is sent or thrown away.
+        .finally(() => setPhase(target.kind === 'chat' && draftRef.current ? { at: 'review', target } : { at: 'idle' }));
       return;
     }
     if (r.mr?.state === 'recording') r.mr.stop();
     else release();
   };
 
+  /** Stops, writes in the last words, and sends it or leaves it in the input. */
+  const end = (send: boolean) => {
+    const p = phaseRef.current;
+    if (p.at === 'review' && p.target.kind === 'chat') return void giveBox(p.target, send);
+    typing.current.send = send;
+    stop();
+  };
+
   const toggle = () => {
     if (phaseRef.current.at === 'recording') stop();
-    else if (phaseRef.current.at === 'idle') void start();
+    else if (phaseRef.current.at !== 'working') void start();
   };
 
   // A microphone elsewhere in the window (the box of a chat on another computer) asks for the same.
@@ -317,7 +433,20 @@ export function DictationControl({
       if (phaseRef.current.at === 'recording' && e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        stop(true);
+        // Words that are in the box already are not thrown away by a key.
+        if (draftRef.current) {
+          typing.current.review = true;
+          stop();
+        } else stop(true);
+        return;
+      }
+      // Enter in the box of a chat on another computer sends it with the last words, which may still be on their way.
+      const p = phaseRef.current;
+      if (st?.live && p.at !== 'idle' && p.target.kind === 'field' && p.target.el === document.activeElement && p.target.el.closest('.rc-box') && e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        typing.current.send = true;
+        if (p.at === 'recording') stop();
         return;
       }
       if (!st?.enabled || !isHotkey(e, st.hotkey)) return;
@@ -334,14 +463,15 @@ export function DictationControl({
   // Always there, so it can be found: not set up yet, a click opens Settings → Voice dictation.
   if (!d) return null;
   const recording = phase.at === 'recording';
-  const showHeard = d.live && phase.at !== 'idle';
-  const heardText = (heard.done + (heard.tail ? ' ' : '')).trimStart();
-  // The end of what was said: the bar stays one line.
-  const keep = 150;
-  const all = heardText + heard.tail;
-  const cut = Math.max(0, all.length - keep);
-  const shownDone = (cut ? '…' : '') + heardText.slice(Math.min(cut, heardText.length));
-  const shownTail = heard.tail.slice(Math.max(0, cut - heardText.length));
+  const slow = wait > SLOW_MS;
+  const boxed = phase.at !== 'idle' && phase.target.kind === 'chat';
+  const status = noSound
+    ? 'No sound from the microphone'
+    : sending.failed
+      ? 'A part did not get through; it is sent again when you stop'
+      : sending.since > 0
+        ? `Turning it into text… ${Math.max(0, Math.floor((Date.now() - sending.since) / 1000))} s${slow ? ` (usually ${Math.round(wait / 1000)} s)` : ''}`
+        : '';
   const secs = recording ? Math.floor((Date.now() - phase.since) / 1000) : 0;
   return (
     <>
@@ -350,7 +480,7 @@ export function DictationControl({
         onMouseDown={(e) => e.preventDefault()}
         className={`tb-btn tb-icon dict-btn ${recording ? 'on' : ''} ${phase.at === 'working' ? 'busy' : ''} ${d.ready ? '' : 'unset'}`}
         onClick={toggle}
-        title={!d.ready ? 'Voice dictation: set it up in Settings' : recording ? `Stop and ${d.mode === 'send' ? 'send' : 'write it in'} (${d.hotkey}); Esc cancels` : `Dictate (${d.hotkey})`}
+        title={!d.ready ? 'Voice dictation: set it up in Settings' : recording ? `Stop and ${d.mode === 'send' ? 'send' : 'read it'} (${d.hotkey})` : `Dictate (${d.hotkey})`}
         aria-label={recording ? 'Stop dictating' : 'Dictate'}
         aria-pressed={recording}
       >
@@ -359,44 +489,106 @@ export function DictationControl({
           <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2.2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
         </svg>
       </button>
-      {phase.at !== 'idle' && (
-        <div className={`dict-bar ${phase.at}`} role="status" aria-live="polite">
+      {boxed && (
+        <div className={`dict-box ${phase.at}`} role="dialog" aria-label={`Dictation for ${phase.target.label}`}>
+          <div className="dict-box-head">
+            {recording ? (
+              <>
+                <span className="dict-dot" aria-hidden="true" />
+                <span>
+                  Listening <b>{`${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`}</b>
+                </span>
+                <LevelMeter stream={stream} onSilent={setNoSound} />
+              </>
+            ) : (
+              <span>{phase.at === 'working' ? 'Finishing…' : 'Read it, change it, then send'}</span>
+            )}
+            <span className={`dict-box-state ${noSound && recording ? 'dict-silent' : 'dict-guess'}`}>{recording ? status : ''}</span>
+            <span className="dict-box-for">for {phase.target.label}</span>
+          </div>
+          <textarea
+            ref={box}
+            rows={2}
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+              e.preventDefault();
+              if (phase.at === 'working') typing.current.send = true;
+              else end(true);
+            }}
+            placeholder={d.live ? `Speak; the words show up here${slow ? ` after about ${Math.round(wait / 1000)} s` : ''}` : phase.at === 'working' ? 'Turning it into text…' : 'Speak; the text shows up here when you stop'}
+            aria-label="What you said"
+          />
+          {recording && heard.tail && <p className="dict-box-guess">{heard.tail}</p>}
+          {boxNote && <p className="dict-box-note err-text">{boxNote}</p>}
+          <div className="dict-box-foot">
+            <span className="dict-guess">Enter sends, Shift+Enter makes a new line</span>
+            <button
+              className="btn small ghost"
+              disabled={phase.at === 'working'}
+              onClick={() => {
+                if (recording) return stop(true);
+                setDraft('');
+                setPhase({ at: 'idle' });
+              }}
+            >
+              Cancel
+            </button>
+            {phase.at === 'review' && (
+              <button className="btn small" title="Writes it into the chat without sending it" onClick={() => end(false)}>
+                Only type it in
+              </button>
+            )}
+            {phase.at !== 'working' && (
+              <button className="btn small" title={recording ? (d.mode === 'send' ? 'Stop and read it first, this time' : `Stop and read it first (${d.hotkey})`) : `Say more (${d.hotkey})`} onClick={() => (recording ? end(false) : toggle())}>
+                {recording ? 'Stop' : 'Go on speaking'}
+              </button>
+            )}
+            <button className="btn small primary" disabled={phase.at === 'working'} onClick={() => end(true)}>
+              Send
+            </button>
+          </div>
+        </div>
+      )}
+      {phase.at !== 'idle' && phase.at !== 'review' && !boxed && (
+        <div className={`dict-bar ${phase.at} ${d.live ? 'direct' : ''}`} role="status" aria-live="polite">
           {recording ? (
             <>
               <span className="dict-dot" aria-hidden="true" />
               <span>
-                Listening <b>{`${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`}</b> · for {phase.target.label}
+                Listening <b>{`${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`}</b>{d.live ? '' : ` · for ${phase.target.label}`}
               </span>
-              <LevelMeter stream={stream} />
-              {showHeard && (
-                <span className="dict-heard" aria-live="off">
-                  {shownDone}
-                  <span className="dict-guess">{shownTail}</span>
-                  {sending.failed ? (
-                    <span className="dict-guess"> A part did not get through; everything is sent again when you stop</span>
-                  ) : sending.since > 0 && (!all || wait > SLOW_MS) ? (
-                    <span className="dict-guess"> Heard you, turning it into text… {Math.max(0, Math.floor((Date.now() - sending.since) / 1000))} s{wait > SLOW_MS ? ` (usually ${Math.round(wait / 1000)} s)` : ''}</span>
-                  ) : (
-                    !all && <span className="dict-guess">Speak; the words show up here{wait > SLOW_MS ? ` after about ${Math.round(wait / 1000)} s` : ''}</span>
-                  )}
+              <LevelMeter stream={stream} onSilent={d.live ? setNoSound : undefined} />
+              {d.live && (
+                // The words themselves are in the chat. One width, so the bar does not jump.
+                <span className={`dict-heard ${noSound ? 'dict-silent' : 'dict-guess'}`} title={`For ${phase.target.label}`} aria-live="off">
+                  {(!noSound && heard.tail) || status || `Speak; the words go into the field${slow ? ` after about ${Math.round(wait / 1000)} s` : ''}`}
                 </span>
               )}
-              <button className="btn small primary" onClick={() => stop()}>
-                {d.mode === 'send' ? 'Send' : 'Done'}
-              </button>
-              <button className="btn small ghost" onClick={() => stop(true)}>
+              {d.live && canSend(phase.target) ? (
+                <>
+                  <button className="btn small primary" title="Send it with the last words (Enter does the same)" onMouseDown={(e) => e.preventDefault()} onClick={() => end(true)}>
+                    Send
+                  </button>
+                  <button className="btn small" title="Stop and leave the text there, to read or change it" onMouseDown={(e) => e.preventDefault()} onClick={() => end(false)}>
+                    Stop
+                  </button>
+                </>
+              ) : (
+                <button className="btn small primary" onClick={() => stop()}>
+                  {d.mode === 'send' ? 'Send' : 'Done'}
+                </button>
+              )}
+              <button className="btn small ghost" title={d.live ? 'Stop now (Esc); words that are written in already stay' : 'Esc'} onClick={() => stop(true)}>
                 Cancel
               </button>
             </>
           ) : (
             <>
               <span>{d.live ? 'Finishing' : 'Turning it into text'} for {phase.target.label}…</span>
-              {showHeard && all && (
-                <span className="dict-heard" aria-live="off">
-                  {shownDone}
-                  <span className="dict-guess">{shownTail}</span>
-                </span>
-              )}
             </>
           )}
         </div>
@@ -716,7 +908,7 @@ export function DictationPanel() {
         </div>
       )}
       <h4 className="set-sub">How it writes</h4>
-      <SetRow title="Language" desc="Auto finds it in each recording, also Serbian with German or English words. Choose one when it keeps guessing wrong.">
+      <SetRow title="Language" desc="Choose the one you speak: that is the most reliable. Auto guesses it anew for each recording, and while you speak for each short part, so a few words can come out in another language.">
         <Segmented
           label="Language"
           value={d.language}
@@ -737,8 +929,8 @@ export function DictationPanel() {
         title="Show the words while you speak"
         desc={
           d.live
-            ? 'Each pause is turned into text at once and shown under the microphone while you go on; a first guess of the rest comes about every second. When you stop, only the last bit is left. A faster server (a graphics card) shows the words sooner. With OpenAI the first guesses are billed too, so it makes fewer of them; count on about twice the minutes.'
-            : 'The recording is sent once when you stop, and the text comes all at once. Uses the server the least.'
+            ? 'The words come while you speak, each pause at once, in a box that grows with them: read all of it, change what is wrong, then Send or Enter. In a text field they are written straight in. How soon the words come is up to the server; one with a graphics card is much faster. With OpenAI the first guesses are billed too, so it makes fewer of them; count on about twice the minutes.'
+            : 'The recording is sent once when you stop, and the text comes all at once, into the same box to read and change. Uses the server the least.'
         }
       >
         <Segmented
@@ -751,12 +943,12 @@ export function DictationPanel() {
           onChange={(v) => void save({ live: v === 'live' })}
         />
       </SetRow>
-      <SetRow title="After you speak" desc={d.mode === 'send' ? 'The text is sent right away, as if you had typed it and pressed Enter.' : 'The text is written in; you read it and send it yourself (Enter). Safer: one misheard word can change an instruction.'}>
+      <SetRow title="After you speak" desc={d.mode === 'send' ? 'The text is sent as soon as you stop with the shortcut or the microphone, without waiting for you to read it.' : 'The text waits in the box: you read it, change what is wrong and send it yourself (Send or Enter). Safer: one misheard word can change an instruction.'}>
         <Segmented
           label="After you speak"
           value={d.mode}
           options={[
-            ['type', 'Only type it in'],
+            ['type', 'Let me read it'],
             ['send', 'Send right away'],
           ]}
           onChange={(v) => void save({ mode: v })}

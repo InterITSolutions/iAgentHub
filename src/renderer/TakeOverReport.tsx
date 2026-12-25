@@ -23,25 +23,31 @@ const emptyFolder = (error: string) => /The project folder here \((.+?)\) is emp
 export function TakeOverReport({
   data,
   onClose,
+  forget,
   restart,
   openDevices,
 }: {
   data: TakeOverReportData;
   onClose: () => void;
+  /** The ones that can start here are not offered again. */
+  forget: () => void;
   restart: (id: string) => Promise<void>;
   openDevices: () => void;
 }) {
-  return <DoneReport data={data} onClose={onClose} restart={restart} openDevices={openDevices} />;
+  return <DoneReport data={data} onClose={onClose} forget={forget} restart={restart} openDevices={openDevices} />;
 }
 
 function DoneReport({
   data,
   onClose,
+  forget,
   restart,
   openDevices,
 }: {
   data: Extract<TakeOverReportData, { kind: 'done' }>;
   onClose: () => void;
+  /** The ones that can start here are not offered again. */
+  forget: () => void;
   restart: (id: string) => Promise<void>;
   openDevices: () => void;
 }) {
@@ -138,6 +144,11 @@ function DoneReport({
           )}
         </div>
         <div className="takeover-actions">
+          {groups.some(({ error, list }) => !state[error]?.done && !list.every((f) => f.there)) && (
+            <button className="btn" title="Otherwise they are offered again when iAgentHub starts" onClick={forget}>
+              Do not offer these again
+            </button>
+          )}
           <button className="btn" onClick={onClose}>
             Close
           </button>

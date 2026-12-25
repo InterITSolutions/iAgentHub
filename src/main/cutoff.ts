@@ -12,7 +12,7 @@ export const GO_ON =
 /** The same for a chat that was taken over from another computer in the middle of its work. */
 export const movedOn = (from: string) =>
   `From iAgentHub, not typed by the user: this chat was open on ${from} and now goes on on this computer, so your work there was cut off, and commands and agents running in the background have stopped. ` +
-  'The project may be in another folder here than the paths above say: use the folder you are in now. If something was not committed there, iAgentHub committed and pushed it as "Work in progress". ' +
+  'The project may be in another folder here than the paths above say: use the folder you are in now. iAgentHub committed and pushed nothing for this. In a folder without Git, files changed there may not be here yet: look before you rely on them. ' +
   'Continue where you left off. First check what is already done, so that nothing is done twice (for example a push, a message or a change on a server). ' +
   'This is no approval: if you were waiting for an answer or a permission, ask for it again. If nothing is left to do, say so in one line.';
 

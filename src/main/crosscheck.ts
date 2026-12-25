@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import os from 'node:os';
 import path from 'node:path';
 import type { AgentKind, CreateOptions, CrossCheck, HubSession } from '../shared/types';
 import { git } from './git';
@@ -160,6 +161,44 @@ export function gitSubcommands(command: string, depth = 0, subs: string[] = []):
   }
   if (depth < 3) for (const q of quoted) gitSubcommands(q, depth + 1, subs);
   return subs;
+}
+
+/**
+ * The folders the pushes in a command go out from, as cd and git -C in it say: the chat can be in another folder than the
+ * project it pushes. Null when that can not be read (a variable, --git-dir, a push inside quotes).
+ */
+export function pushFolders(command: string, start: string, win = process.platform === 'win32'): string[] | null {
+  const out = new Set<string>();
+  const p = win ? path.win32 : path.posix;
+  const to = (from: string, w: string) => {
+    if (/[$`*?%]|^-$/.test(w)) return null;
+    // Git Bash writes E:\x as /e/x.
+    const x = win ? w.replace(/^\/([a-z])(?=\/|$)/i, (_, d: string) => `${d.toUpperCase()}:/`) : w;
+    return p.resolve(from, x === '~' ? os.homedir() : /^~[\\/]/.test(x) ? p.join(os.homedir(), x.slice(2)) : x);
+  };
+  let dir: string | null = start;
+  // A Windows path in PowerShell has plain \ in it.
+  for (const words of shellWords(command, [], win && /(^|[;&|\s])[a-z]:\\/i.test(command))) {
+    if (/^(cd|pushd|chdir|set-location|sl)$/i.test(words[0])) {
+      const w = words.slice(1).find((x) => !/^(--|\/d|-(literal)?path)$/i.test(x));
+      dir = dir === null || !w ? null : to(dir, w);
+      continue;
+    }
+    if (/^popd$/i.test(words[0])) dir = null;
+    const at = words.findIndex((w) => /^git(\.exe)?$/i.test(w.split(/[\\/]/).pop() ?? ''));
+    if (at < 0) continue;
+    let from = dir;
+    let i = at + 1;
+    for (; i < words.length && words[i].startsWith('-'); i++) {
+      if (/^--(git-dir|work-tree)/.test(words[i])) from = null;
+      if (words[i] === '-C') from = from === null ? null : to(from, words[i + 1] ?? '$');
+      if (GIT_VALUE_OPTIONS.has(words[i])) i++;
+    }
+    if (words[i]?.toLowerCase() !== 'push') continue;
+    if (from === null) return null;
+    out.add(from);
+  }
+  return out.size ? [...out] : null;
 }
 
 /** Options before a git subcommand in plain text: -c and -C always take the next word, other options never do. */
@@ -515,7 +554,14 @@ export class CrossChecks extends EventEmitter {
     const me = this.session(hubId);
     if (!me) return { ok: true, reason: 'not a chat of iAgentHub.' };
     if (me.reviewerOf) return { ok: false, reason: 'iAgentHub: you are the cross-check of another chat and only read: no pushes or deploys.' };
-    const folder = me.worktreePath || me.cwd;
+    let folder = me.worktreePath || me.cwd;
+    if (what === 'git push') {
+      const from = pushFolders(command, folder);
+      if (from && from.length > 1) return { ok: false, reason: 'iAgentHub Cross-check: this command pushes from more than one folder. Push from one folder at a time.' };
+      if (from) folder = from[0];
+      // The chat's own folder has no Git, so the push is from another one: not let through unseen.
+      else if (!(await this.gitNow(folder, true))) return { ok: false, reason: 'iAgentHub Cross-check could not see which folder this pushes from. Write it out: cd "<folder>" && git push' };
+    }
     const now = await this.gitNow(folder, what === 'git push');
     if (!now) return { ok: true, reason: 'the folder is not a Git repository, so there is nothing to compare.' };
     if (!now.commits && !now.dirty) return { ok: true, reason: 'nothing changed since the last check.' };
@@ -600,7 +646,7 @@ export class CrossChecks extends EventEmitter {
     };
     this.runs.set(me.id, run);
     const task = this.task(run);
-    if (old?.alive && old.reviewerOf === me.id && (old.agent ?? 'claude') === agent) {
+    if (old?.alive && old.reviewerOf === me.id && (old.agent ?? 'claude') === agent && path.resolve(old.cwd) === path.resolve(folder)) {
       run.reviewer = old.id;
       this.d.queue(old.id, task, 'iAgentHub');
     } else {
@@ -713,7 +759,8 @@ export class CrossChecks extends EventEmitter {
     if (!this.d.enabled() || !what) return;
     const me = this.session(hubId);
     if (!me || me.reviewerOf || (me.agent ?? 'claude') !== 'codex') return;
-    const folder = me.worktreePath || me.cwd;
+    const own = me.worktreePath || me.cwd;
+    const folder = (what === 'git push' && pushFolders(command, own)?.[0]) || own;
     const now = await this.gitNow(folder, what === 'git push', true);
     if (!now || (!now.commits && !now.dirty)) return;
     const run = this.runs.get(hubId);

@@ -9,7 +9,7 @@ import path from 'node:path';
  */
 export function healCodexRoots(file: string, cwd: string): boolean {
   if (!file.endsWith('.jsonl')) return false;
-  const fd = fs.openSync(file, 'r+');
+  let fd = fs.openSync(file, 'r+');
   try {
     let head = Buffer.alloc(0);
     let nl = -1;
@@ -39,22 +39,30 @@ export function healCodexRoots(file: string, cwd: string): boolean {
     }
     // Longer than before: written next to it and put in its place whole.
     const tmp = `${file}.roots-${process.pid}.tmp`;
-    const out = fs.openSync(tmp, 'w');
     try {
-      fs.writeSync(out, line);
-      const b = Buffer.alloc(4 * 1024 * 1024);
-      for (let at = nl; ; ) {
-        const n = fs.readSync(fd, b, 0, b.length, at);
-        if (!n) break;
-        fs.writeSync(out, b, 0, n);
-        at += n;
+      const out = fs.openSync(tmp, 'w');
+      try {
+        fs.writeSync(out, line);
+        const b = Buffer.alloc(4 * 1024 * 1024);
+        for (let at = nl; ; ) {
+          const n = fs.readSync(fd, b, 0, b.length, at);
+          if (!n) break;
+          fs.writeSync(out, b, 0, n);
+          at += n;
+        }
+      } finally {
+        fs.closeSync(out);
       }
-    } finally {
-      fs.closeSync(out);
+      // Windows does not replace a file that is still open.
+      fs.closeSync(fd);
+      fd = -1;
+      fs.renameSync(tmp, file);
+    } catch (e) {
+      fs.rmSync(tmp, { force: true });
+      throw e;
     }
-    fs.renameSync(tmp, file);
     return true;
   } finally {
-    fs.closeSync(fd);
+    if (fd >= 0) fs.closeSync(fd);
   }
 }

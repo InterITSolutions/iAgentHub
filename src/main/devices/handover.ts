@@ -30,6 +30,9 @@ export const folderLabel = (cwd: string) => {
   return wt ? `${path.basename(wt[1])} (worktree ${wt[2]})` : path.basename(cwd);
 };
 
+/** The home folder someone ran git init in is no project. (path.relative compares as this system does: Windows without case.) */
+export const isHome = (p: string) => path.relative(os.homedir(), p) === '';
+
 /** The top folder of the project this folder is in, or undefined without Git. */
 export async function topOf(cwd: string): Promise<string | undefined> {
   const r = await runGit(cwd, ['rev-parse', '--show-toplevel'], 10_000);
@@ -50,20 +53,21 @@ export interface WorkAt {
  * files of this folder are synced with the other computer.
  */
 export async function workReady(cwd: string, here: string, left: Left = (ms) => ms, synced = false): Promise<WorkAt | undefined> {
-  const where = folderLabel(cwd);
   const top = await topOf(cwd);
+  // All of the project, also for a chat in a folder below it: it may have changed files next to its own.
+  const dir = top && !isHome(top) ? top : cwd;
+  const where = folderLabel(dir);
   if (!top) {
     if (fs.existsSync(path.join(cwd, '.git'))) throw new Error(`Git on ${here} could not read ${where}. Look at it there first.`);
     return undefined;
   }
   if (!(await hasRemote(cwd))) {
-    // The home folder someone ran git init in is no project.
-    if (top === path.resolve(os.homedir())) return undefined;
+    if (isHome(top)) return undefined;
     if (synced) return { branch: '', commit: '', files: true };
     throw new Error(`${where} on ${here} has Git but no Git server, so its files can not come to the other computer. Connect it to a Git server and push everything there first, then Take over again.`);
   }
-  const st = await realStatus(cwd);
-  const s = await runGit(cwd, ['-c', 'core.safecrlf=false', 'status', '--porcelain=v1', '-z', '--untracked-files=all', ...SCOPE], left(60_000));
+  const st = await realStatus(dir);
+  const s = await runGit(dir, ['-c', 'core.safecrlf=false', 'status', '--porcelain=v1', '-z', '--untracked-files=all', ...SCOPE], left(60_000));
   if (!st || s.code !== 0) throw new Error(`Git on ${here} could not say what is changed in ${where}: ${last(s.out)}`);
   const parts = s.stdout.split('\0');
   let changed = 0;
@@ -80,7 +84,10 @@ export async function workReady(cwd: string, here: string, left: Left = (ms) => 
   const gitDir = (await runGit(cwd, ['rev-parse', '--absolute-git-dir'], left(10_000))).stdout.trim();
   if (['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD'].some((f) => gitDir && fs.existsSync(path.join(gitDir, f))))
     throw new Error(`${where} on ${here} is in the middle of a merge or rebase. Finish it there, commit and push it to Git, then Take over again.`);
-  const commit = (await runGit(cwd, ['rev-parse', '--verify', '-q', 'HEAD'], left(10_000))).stdout.trim();
+  const head = await runGit(cwd, ['rev-parse', '--verify', '-q', 'HEAD'], left(10_000));
+  // 1: there is no commit yet. Anything else is no answer.
+  if (head.code !== 0 && head.code !== 1) throw new Error(`Git on ${here} could not say which commit ${where} is on: ${last(head.out) || 'it did not answer'}`);
+  const commit = head.stdout.trim();
   const branch = (await runGit(cwd, ['symbolic-ref', '-q', '--short', 'HEAD'], left(10_000))).stdout.trim();
   const missing: string[] = [];
   if (changed) missing.push(`${s.cut ? 'more than ' : ''}${plural(changed, 'changed file')} not committed`);

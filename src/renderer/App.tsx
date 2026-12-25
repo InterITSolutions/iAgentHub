@@ -1197,6 +1197,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   };
   // Closed there, and iAgentHub ended before they started here: they are offered again.
   useEffect(() => {
+    if (secondary) return;
     void hub.takeOverLeft().then((l) => l && setTakeOverReport({ kind: 'done', where: l.where, started: 0, failed: l.items })).catch(() => {});
   }, []);
   const [groupMenu, setGroupMenu] = useState<{ s: HubSession; x: number; y: number } | null>(null);
@@ -2207,7 +2208,9 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
       {takeOverReport && (
         <TakeOverReport
           data={takeOverReport}
-          onClose={() => {
+          // What waits to start here is offered again at the next start, unless the user says no.
+          onClose={() => setTakeOverReport(null)}
+          forget={() => {
             setTakeOverReport(null);
             void hub.takeOverForget();
           }}

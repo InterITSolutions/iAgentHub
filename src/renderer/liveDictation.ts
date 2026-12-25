@@ -5,8 +5,9 @@
  * grows while you talk, and when you stop only the last piece is left to do.
  *
  * Any speech server with the usual speech API does this (POST /audio/transcriptions), and OpenAI as well; a faster
- * server (a graphics card) only makes the first guesses come sooner. When a piece could not be turned into text,
- * the whole recording is sent once at the end, the way it is without this.
+ * server (a graphics card) only makes the first guesses come sooner. The finished text only ever grows at its end, so
+ * it can be written into the chat at once. A piece that could not be turned into text is tried once more; when that
+ * fails too, everything from there on is sent once at the end.
  */
 
 export interface LiveResult {
@@ -59,6 +60,8 @@ interface Job {
   piece: number;
   from: number;
   to: number;
+  /** Tried before. */
+  again?: boolean;
 }
 
 export class LiveDictation {
@@ -89,6 +92,8 @@ export class LiveDictation {
   private stopped = false;
   private cancelled = false;
   private failed = false;
+  /** Where the first piece that was lost starts: from there on it is sent once more at the end. */
+  private lostFrom = 0;
   private fellBack?: string;
   private via: 'server' | 'openai' = 'server';
   private done: string[] = [];
@@ -138,10 +143,11 @@ export class LiveDictation {
     });
     if (this.cancelled) return { text: '', via: this.via };
     if (this.failed || (!this.done.some(Boolean) && this.loudest > MIN_LEVEL)) {
-      // A piece was lost, or no speech was found though there was sound: once more the whole recording, which also tries the backup when that is allowed.
-      const all = this.slice(0, this.total);
-      const r = await this.transcribe(wav(all, this.rate), all.length / this.rate, { preview: false, context: '' });
-      return r;
+      // A piece was lost: once more from there on. Or no speech was found though there was sound: the whole recording. This also tries the backup when that is allowed.
+      const before = this.done.filter(Boolean).join(' ');
+      const rest = this.slice(this.failed ? this.lostFrom : 0, this.total);
+      const r = await this.transcribe(wav(rest, this.rate), rest.length / this.rate, { preview: false, context: before.slice(-200) });
+      return { ...r, text: [before, r.text.trim()].filter(Boolean).join(' ') };
     }
     return { text: this.done.filter(Boolean).join(' '), via: this.via, fellBack: this.fellBack };
   }
@@ -218,7 +224,7 @@ export class LiveDictation {
   }
 
   private closeAt(end: number) {
-    if (this.speechFrames >= MIN_SPEECH_FRAMES) this.queue.push({ kind: 'final', piece: this.piece, from: this.pieceStart, to: end });
+    if (this.speechFrames >= MIN_SPEECH_FRAMES && !this.failed) this.queue.push({ kind: 'final', piece: this.piece, from: this.pieceStart, to: end });
     this.piece++;
     this.pieceStart = end;
     this.speechFrames = 0;
@@ -233,10 +239,11 @@ export class LiveDictation {
     // What came to wait meanwhile goes along in the same request.
     while (job && this.queue.length && this.queue[0].to - job.from <= (MAX_JOINED * this.rate) / RATE) {
       const next = this.queue.shift()!;
+      job.again = job.again || next.again;
       job.to = next.to;
       job.piece = next.piece;
     }
-    if (job || this.stopped || this.previewFails >= 3 || this.tookMs > SLOW_MS) return job;
+    if (job || this.stopped || this.failed || this.previewFails >= 3 || this.tookMs > SLOW_MS) return job;
     const now = this.total;
     if (this.speechFrames < 20 || now - this.lastPreviewAt < 0.6 * this.rate) return undefined;
     const t = Date.now();
@@ -283,8 +290,14 @@ export class LiveDictation {
         this.onText(this.done.filter(Boolean).join(' '), this.tail);
       })
       .catch(() => {
-        if (job.kind === 'final') this.failed = true;
-        else this.previewFails++;
+        if (job.kind !== 'final') this.previewFails++;
+        else if (!job.again) this.queue.unshift({ ...job, again: true });
+        else {
+          // Later pieces wait for the end too, so the text stays in order.
+          this.failed = true;
+          this.lostFrom = job.from;
+          this.queue = [];
+        }
       })
       .finally(() => {
         this.busy = false;

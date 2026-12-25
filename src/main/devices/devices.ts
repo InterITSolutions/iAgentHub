@@ -44,7 +44,7 @@ import {
   type ConvKind,
   type FileTreeSpec,
 } from './syncdata';
-import { checkWorkHere, folderLabel, noEditsHere, topOf, workReady, type WorkAt } from './handover';
+import { checkWorkHere, folderLabel, isHome, noEditsHere, topOf, workReady, type WorkAt } from './handover';
 import { gitState, hasGit, hasRemote, onServer, pullRepo } from './gitsync';
 import { dropEmptyParents, fileIn, folderProblem, hashFile, PART, readPiece, scanFolder, sizeLabel, stash, stateKey, type FolderState, type FState } from './filesync';
 
@@ -251,7 +251,8 @@ const convItems = (v: unknown): { kind: ConvKind; id: string }[] =>
     .slice(0, 200);
 
 /** A request the other computer did not answer: it may still be doing it. */
-class NoAnswer extends Error {}
+export class NoAnswer extends Error {}
+const olderThere = (name: string) => `${name} has an older version of iAgentHub. Update it there first, then Take over again.`;
 
 /** A take-over that did not work; `closed`: the chats are, or may be, closed on the other computer. */
 export class LeftClosed extends Error {
@@ -1132,7 +1133,7 @@ export class DeviceManager extends EventEmitter {
       if (this.live.get(p.id) === l) this.live.delete(p.id);
       for (const r of l.pending.values()) {
         clearTimeout(r.timer);
-        r.reject(new Error('The connection to the other computer was lost.'));
+        r.reject(new NoAnswer('The connection to the other computer was lost.'));
       }
       l.pending.clear();
       if (l.chats.size) this.emit('remote-chats');
@@ -1476,7 +1477,9 @@ export class DeviceManager extends EventEmitter {
         // A take-over the other computer did not finish: where the work of this chat, closed here meanwhile, is.
         const [x] = convItems([a]);
         const cwd = x && (await this.index.list()).find((c) => c.kind === x.kind && c.id === x.id)?.cwd;
-        return { work: cwd && isDir(cwd) ? ((await workReady(cwd, this.name, (ms) => ms, this.syncsFiles(peerId, cwd))) ?? null) : null };
+        if (!cwd) throw new Error(`This chat is not found on ${this.name}, so it is not known where its work is.`);
+        if (!isDir(cwd)) throw new Error(`Its folder ${cwd} is not there on ${this.name} right now, so it is not known where its work is.`);
+        return { work: (await workReady(cwd, this.name, (ms) => ms, this.syncsFiles(peerId, cwd))) ?? null };
       }
       case 'hand-off': {
         // The other computer gave up waiting: what is going on stops, and what was closed is opened again.
@@ -2477,13 +2480,6 @@ export class DeviceManager extends EventEmitter {
     return Object.keys(this.data.files[peerId] ?? {}).some((fo) => under(cwd, fo) && !hasGit(fo));
   }
 
-  /** An older version there can only close them: first look whether everything is on the Git server. */
-  private async oldWorkReady(l: Live, name: string, x: ConvRef): Promise<void> {
-    const st = await this.request<{ branch: string; ahead: number; changed: number; upstream: boolean; folder: string } | null>(l, 'git-state', x as unknown as Record<string, unknown>, 20_000).catch(() => null);
-    if (st && (st.ahead || st.changed || !st.upstream))
-      throw new Error(`On ${name}, ${st.folder} has work that is not on the Git server (${st.changed} changed files, ${st.ahead} commits not pushed). Commit and push everything to Git there first, then Take over again.`);
-  }
-
   /** Brings the state of these chats here after they closed there, and makes sure their work is here. */
   private async bring(peerId: string, name: string, items: ConvRef[], at: Record<string, WorkAt>, progress: (text: string) => void): Promise<void> {
     progress('bringing it here');
@@ -2500,7 +2496,7 @@ export class DeviceManager extends EventEmitter {
       const synced = this.syncsFiles(peerId, cwd);
       if (this.sharesFiles(peerId, cwd)) {
         progress('bringing its files here');
-        await within(this.syncFiles(peerId, true), 600_000, 'Its files did not come here in time.');
+        await within(this.syncFiles(peerId, true, cwd), 600_000, 'Its files did not come here in time.');
       }
       // Looked at again: syncing turns itself off when it finds Git, or when it is off on the other computer.
       const came = synced && this.syncsFiles(peerId, cwd);
@@ -2509,8 +2505,10 @@ export class DeviceManager extends EventEmitter {
         continue;
       }
       // A chat can also be in a subfolder of its project.
-      const top = isDir(cwd) ? await topOf(cwd) : undefined;
-      if (this.data.options.git !== false && top && (work || hasGit(cwd))) {
+      const found = isDir(cwd) ? await topOf(cwd) : undefined;
+      const server = !!found && (await hasRemote(found));
+      const top = found && isHome(found) && !server ? undefined : found;
+      if (this.data.options.git !== false && top && server && (work || hasGit(cwd))) {
         progress(`Git: ${path.basename(top)}`);
         if (this.gitRunning) await within(this.gitRunning, 60_000, '').catch(() => {});
         const r = await within(pullRepo(top, true), 150_000, 'Git took too long');
@@ -2539,8 +2537,7 @@ export class DeviceManager extends EventEmitter {
       try {
         work = (await this.request<{ work: WorkAt | null }>(l, 'work-at', item, 120_000)).work ?? undefined;
       } catch (e) {
-        if ((e as Error).message !== 'Unknown request.') throw e;
-        await this.oldWorkReady(l, name, item);
+        throw (e as Error).message === 'Unknown request.' ? new Error(olderThere(name)) : e;
       }
     }
     await this.bring(peerId, name, [item], work ? { [`${item.kind}:${item.id}`]: work } : {}, progress);
@@ -2564,7 +2561,6 @@ export class DeviceManager extends EventEmitter {
     if (!l || l.ch.isClosed) throw new Error(`${name} is not connected.`);
     let busy: string[] = [];
     let at: Record<string, WorkAt> = {};
-    let old = false;
     const run = randomUUID();
     // Changes here that are in the way are said before anything is closed there.
     const known = await this.index.list();
@@ -2576,18 +2572,12 @@ export class DeviceManager extends EventEmitter {
       at = r.at ?? {};
     } catch (e) {
       if (e instanceof NoAnswer) {
-        const back = await this.request<{ ok: boolean }>(l, 'hand-off', { items, run }, 60_000).then((r) => r.ok, () => false);
+        // Without a connection it can not be asked to open them again: they may be closed there, so they are offered here.
+        const back = !l.ch.isClosed && (await this.request<{ ok: boolean }>(l, 'hand-off', { items, run }, 60_000).then((r) => r.ok, () => false));
         throw new LeftClosed(`${e.message} ${back ? `It is open on ${name}.` : `Look on ${name} whether it is still open there.`}`, !back);
       }
-      if ((e as Error).message !== 'Unknown request.') throw e;
-      old = true;
-    }
-    if (old) {
-      await this.oldWorkReady(l, name, items[0]);
-      for (const x of items) {
-        const ok = await this.request<{ ok: boolean }>(l, 'takeover', x, 30_000).then((r) => r.ok, () => false);
-        if (!ok) throw new LeftClosed(`${name} could not close it.${items.length > 1 ? ` Look on ${name} which of these chats are still open there.` : ''}`, items.length > 1);
-      }
+      // An older version can not say where the work is, so nothing is closed there.
+      throw (e as Error).message === 'Unknown request.' ? new Error(olderThere(name)) : e;
     }
     closed(busy, at);
     for (const x of items) l.open.delete(`${x.kind}:${x.id}`);
@@ -2596,7 +2586,7 @@ export class DeviceManager extends EventEmitter {
       await this.bring(peerId, name, items, at, progress);
     } catch (e) {
       const parts = busy.map((k) => ({ kind: k.slice(0, k.indexOf(':')), id: k.slice(k.indexOf(':') + 1) }));
-      const back = old ? false : await this.request(l, 'hand-back', { items, busy: parts, run }, 60_000).then(() => true, () => false);
+      const back = !l.ch.isClosed && (await this.request(l, 'hand-back', { items, busy: parts, run }, 60_000).then(() => true, () => false));
       throw new LeftClosed(`${(e as Error).message} ${back ? `It is open on ${name} again.` : `It is closed on ${name}: open it there, or start it again here when this is solved.`}`, !back);
     }
     return busy;
@@ -2873,13 +2863,15 @@ export class DeviceManager extends EventEmitter {
   }
 
   /** Brings the files of every synced folder with `peerId` up to date here. `fresh`: also when a run started before. */
-  syncFiles(peerId: string, fresh = false): Promise<void> {
+  /** `cwd`: only the synced folder this folder is in, so a problem with another one does not hold it up. */
+  syncFiles(peerId: string, fresh = false, cwd?: string): Promise<void> {
     const running = this.filesRunning.get(peerId);
-    if (running) return fresh ? running.catch(() => {}).then(() => this.syncFiles(peerId, true)) : running;
+    if (running) return fresh ? running.catch(() => {}).then(() => this.syncFiles(peerId, true, cwd)) : running;
     const p = (async () => {
       const failed: string[] = [];
       try {
         for (const [local, remote] of Object.entries(this.data.files[peerId] ?? {})) {
+          if (cwd && !under(cwd, local)) continue;
           const l = this.live.get(peerId);
           if (!l || l.ch.isClosed) throw new Error('The connection to the other computer was lost.');
           // A project with Git gets its files through Git. Copied as files too, they went back and forth between
@@ -2890,7 +2882,9 @@ export class DeviceManager extends EventEmitter {
             continue;
           }
           try {
-            await this.pullFolder(l, peerId, local, remote);
+            let later = await this.pullFolder(l, peerId, local, remote);
+            if (cwd && later) later = await this.pullFolder(l, peerId, local, remote);
+            if (cwd && later) this.emit('notice', `${path.basename(local)}: ${later} file${later === 1 ? '' : 's'} could not be brought from ${this.peer(peerId)?.name ?? 'the other computer'} yet. They come with a later sync; look at them before you rely on them.`);
           } catch (e) {
             failed.push(`${path.basename(local)}: ${(e as Error).message}`);
           }
@@ -2906,7 +2900,8 @@ export class DeviceManager extends EventEmitter {
     return p;
   }
 
-  private async pullFolder(l: Live, peerId: string, local: string, remote: string) {
+  /** Returns how many files have to wait for a later sync. */
+  private async pullFolder(l: Live, peerId: string, local: string, remote: string): Promise<number> {
     const f = this.folderState(peerId, local, remote);
     const key = stateKey(peerId, local);
     const name = this.peer(peerId)?.name ?? 'the other computer';
@@ -2934,7 +2929,7 @@ export class DeviceManager extends EventEmitter {
         if (msg === 'FILES_OFF') {
           this.filesOff(peerId, local, false);
           this.emit('notice', `${name} does not keep the files of ${path.basename(local)} the same any more.`);
-          return;
+          return 0;
         }
         if (msg === 'Unknown request.') throw new Error(`Update iAgentHub on ${name}: syncing files needs version 1.6.48 or later there too.`);
         throw e;
@@ -3052,6 +3047,7 @@ export class DeviceManager extends EventEmitter {
         f.lastError = undefined;
         this.saveFolder(f);
       });
+      return later;
     } catch (e) {
       f.lastError = (e as Error).message;
       this.saveFolder(f);

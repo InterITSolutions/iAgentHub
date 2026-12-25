@@ -2094,7 +2094,7 @@ interface TakeOverList {
    * asked: the other computer was asked to close it and has not answered yet; closed: it is closed there and not started here.
    * With closed: the commit its work is, whether it was in the middle of it, and ready: its state and its work are here.
    */
-  items: { id: string; name: string; state: 'there' | 'asked' | 'closed' | 'started' | 'stayed'; error?: string; work?: import('./devices/handover').WorkAt; busy?: boolean; ready?: boolean }[];
+  items: { id: string; name: string; /** The computer, when it is not that of the list. */ where?: string; state: 'there' | 'asked' | 'closed' | 'started' | 'stayed'; error?: string; work?: import('./devices/handover').WorkAt; busy?: boolean; ready?: boolean }[];
 }
 /** Being taken over right now, so not left over from an earlier time. */
 const takingOver = new Set<string>();
@@ -2105,6 +2105,17 @@ function saveTakeOver() {
   } catch (e) {
     console.error('[takeover] list not saved', e);
   }
+}
+
+/** The top folder of the Git project a folder is in; the home folder is no project. */
+function gitTop(dir: string): string | undefined {
+  for (let d = path.resolve(dir); path.relative(os.homedir(), d) !== ''; ) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    const up = path.dirname(d);
+    if (up === d) return undefined;
+    d = up;
+  }
+  return undefined;
 }
 
 function takeOverPlan(where: string): import('../shared/types').TakeOverPlan {
@@ -2129,8 +2140,9 @@ function takeOverPlan(where: string): import('../shared/types').TakeOverPlan {
   const groups = new Map<string, HubSession[]>();
   for (const s of mine) {
     const dir = s.worktreePath || s.cwd;
-    const shared = !!s.worktreePath || fs.existsSync(path.join(dir, '.git')) || devices.sharesFiles(there.peerId, dir);
-    const k = shared ? dir.toLowerCase() : s.id;
+    // Also a chat in a folder below the project's top folder.
+    const top = s.worktreePath ? dir : gitTop(dir);
+    const k = top ? top.toLowerCase() : devices.sharesFiles(there.peerId, dir) ? dir.toLowerCase() : s.id;
     groups.set(k, [...(groups.get(k) ?? []), s]);
   }
   const missing = keys.size - mine.length;
@@ -2151,7 +2163,11 @@ function takeOverPlan(where: string): import('../shared/types').TakeOverPlan {
 function takeOverBegin(where: string, ids: string[]) {
   const pick = new Set(ids);
   const items = takeOverPlan(where).groups.flat();
-  takeOverList = { where, at: Date.now(), items: items.map((x) => ({ id: x.id, name: x.name, state: pick.has(x.id) ? 'there' : 'stayed' })) };
+  // The ones of an earlier time that are closed there and still wait to start here stay in the list.
+  takeOverLeft();
+  const before = takeOverList;
+  const wait = (before?.items ?? []).filter((x) => leftClosed(x) && !items.some((i) => i.id === x.id)).map((x) => ({ ...x, where: x.where ?? before!.where }));
+  takeOverList = { where, at: Date.now(), items: [...items.map((x) => ({ id: x.id, name: x.name, state: pick.has(x.id) ? ('there' as const) : ('stayed' as const) })), ...wait] };
   saveTakeOver();
 }
 
@@ -2193,23 +2209,30 @@ async function takeOverGroup(where: string, ids: string[]): Promise<string[]> {
   }
 }
 
-/** Chats of the last take-over that closed there and did not start here, for example because iAgentHub was closed meanwhile. */
+/** Closed on the other computer, or maybe, and not started here. */
+const leftClosed = (x: TakeOverList['items'][number]) => (x.state === 'closed' || x.state === 'asked') && !takingOver.has(x.id);
+
+/** Chats of the last take-overs that closed there and did not start here, for example because iAgentHub was closed meanwhile. */
 function takeOverLeft(): { where: string; items: { id: string; name: string; error: string }[] } | null {
   try {
     takeOverList ??= JSON.parse(fs.readFileSync(takeOverFile(), 'utf8')) as TakeOverList;
   } catch {
     return null;
   }
-  const { where } = takeOverList;
-  const closed = new Map(manager.list().filter((s) => !s.alive && !takingOver.has(s.id)).map((s) => [s.id, s]));
-  const items = (takeOverList.items ?? [])
-    .filter((x) => (x.state === 'closed' || x.state === 'asked') && closed.has(x.id) && !devices?.openOn(closed.get(x.id)!.claudeSessionId))
+  const whereOf = (x: TakeOverList['items'][number]) => x.where ?? takeOverList!.where;
+  const closed = new Map(manager.list().filter((s) => !s.alive).map((s) => [s.id, s]));
+  const left = (takeOverList.items ?? []).filter((x) => leftClosed(x) && closed.has(x.id) && !devices?.openOn(closed.get(x.id)!.claudeSessionId));
+  if (!left.length) return null;
+  // One computer at a time.
+  const where = whereOf(left[0]);
+  const items = left
+    .filter((x) => whereOf(x) === where)
     .map((x) => ({
       id: x.id,
       name: x.name,
       error: x.error || (x.state === 'closed' ? 'It closed on the other computer and was not started here yet.' : `iAgentHub ended here before ${where} answered, so it may be closed there.`),
     }));
-  return items.length ? { where, items } : null;
+  return { where, items };
 }
 
 /** Starts such a chat here, after what was still missing of the take-over is done. */
@@ -2219,7 +2242,7 @@ async function takeOverAgain(id: string, cols: number, rows: number) {
   if (!s || !x) throw new Error('This chat is not in the list any more.');
   if (takingOver.has(id)) throw new Error('It is being brought here already.');
   if (s.alive) return markTakeOver([id], 'started');
-  const { where } = takeOverList!;
+  const where = x.where ?? takeOverList!.where;
   takingOver.add(id);
   try {
     if (!x.ready && s.claudeSessionId) await devices.finishTakeOver(where, { kind: asAgent(s.agent), id: s.claudeSessionId }, x.work, (text) => send('hub:takeOverProgress', { where, text }));
@@ -2988,6 +3011,8 @@ async function previewRoute(prompt: string, cwd?: string, fresh = false) {
 
 function onStatus(s: HubSession, prev: string) {
   if (s.status === 'ended' || !s.alive) guardAsks.delete(s.id);
+  // Started here in another way: it is not offered any more.
+  if (s.alive && takeOverList?.items.some((x) => x.id === s.id && leftClosed(x))) markTakeOver([s.id], 'started');
   devices?.chatStatus(s.id, s.status === 'idle' && prev === 'working');
   runner?.onStatus(s, prev);
   teams?.onStatus(s, prev);
@@ -3668,7 +3693,7 @@ function registerIpc() {
   ipcMain.handle('hub:takeOverAgain', (_e, id: string, cols: number, rows: number) => takeOverAgain(String(id), Number(cols), Number(rows)));
   ipcMain.handle('hub:takeOverForget', () => {
     takeOverLeft();
-    for (const x of takeOverList?.items ?? []) if ((x.state === 'closed' || x.state === 'asked') && !takingOver.has(x.id)) x.state = 'stayed';
+    for (const x of takeOverList?.items ?? []) if (leftClosed(x)) x.state = 'stayed';
     saveTakeOver();
   });
   ipcMain.handle('hub:kill', (_e, id: string) => manager.kill(id));

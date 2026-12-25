@@ -124,13 +124,13 @@ export async function gitState(cwd: string): Promise<GitState> {
   } catch (e) {
     st.error = (e as Error).message;
   }
-  const log = await optional(cwd, ['log', '-n', '40', '--shortstat', '--pretty=format:%x1e%H%x1f%h%x1f%s%x1f%an%x1f%at']);
+  const log = await optional(cwd, ['log', '-n', '40', '--shortstat', '--pretty=format:%x00%H%x00%h%x00%s%x00%an%x00%at%x00']);
   if (log) {
-    for (const rec of log.split('\x1e')) {
-      const [head, ...rest] = rec.trim().split('\n');
-      if (!head) continue;
-      const [hash, short, subject, author, at] = head.split('\x1f');
-      const stat = rest.join(' ').match(/(\d+) files? changed/);
+    // A zero byte can not be in a name or a message. After the five fields comes the line with the files.
+    const parts = log.split('\0');
+    for (let i = 1; i + 4 < parts.length; i += 6) {
+      const [hash, short, subject, author, at, files = ''] = parts.slice(i, i + 6);
+      const stat = files.match(/(\d+) files? changed/);
       const c: GitCommit = { hash, short, subject, author, date: Number(at) * 1000, files: stat ? Number(stat[1]) : undefined };
       st.commits.push(c);
     }

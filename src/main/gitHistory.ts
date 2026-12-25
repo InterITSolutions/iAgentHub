@@ -132,19 +132,19 @@ export async function gitCommitDetails(cwd: string, hash: string): Promise<GitCo
   const root = await repoRoot(cwd);
   const parents = await base(root, hash);
   const [head, tree, brought] = await Promise.all([
-    run(root, ['show', '-s', '--format=%h%x1f%an%x1f%ct%x1f%s%x1f%b', hash]),
+    run(root, ['show', '-s', '--format=%h%x00%an%x00%ct%x00%s%x00%b', hash]),
     run(root, ['diff-tree', '-r', '-z', '-M', '--raw', '--numstat', '--no-commit-id', ...(parents[0] ? [parents[0], hash] : ['--root', hash])], 60_000),
     // What a merge brought in: the commits its other side had and this one did not.
-    parents.length > 1 ? tryRun(root, ['log', '-n', '101', '--pretty=format:%H%x1f%h%x1f%an%x1f%s', ...parents.slice(1), `^${parents[0]}`]) : '',
+    parents.length > 1 ? tryRun(root, ['log', '-n', '101', '--pretty=format:%H%x00%h%x00%an%x00%s', ...parents.slice(1), `^${parents[0]}`]) : '',
   ]);
-  const [short, author, at, subject, ...body] = head.split('\x1f');
+  const [short, author, at, subject, body = ''] = head.split('\0');
   const files = parseFiles(tree);
   const list = brought
     .split('\n')
     .filter(Boolean)
     .map((l) => {
-      const [h, s, a, ...t] = l.split('\x1f');
-      return { hash: h, short: s, author: a, subject: t.join(' ') };
+      const [h, s, a, t = ''] = l.split('\0');
+      return { hash: h, short: s, author: a, subject: t };
     });
   return {
     hash,
@@ -152,7 +152,7 @@ export async function gitCommitDetails(cwd: string, hash: string): Promise<GitCo
     author,
     date: Number(at) * 1000,
     subject,
-    body: body.join('\x1f').trim().slice(0, 20_000),
+    body: body.trim().slice(0, 20_000),
     parents,
     files: files.slice(0, FILES_MAX),
     fileCount: files.length,

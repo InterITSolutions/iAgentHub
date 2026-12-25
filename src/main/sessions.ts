@@ -1530,7 +1530,7 @@ export class SessionManager extends EventEmitter {
         const proc = e.proc;
         e.trustPart = setTimeout(() => {
           e.trustPart = undefined;
-          if (e.proc !== proc || e.trustWaiting || e.trustAnswered || e.sawHook) return;
+          if (e.proc !== proc || e.trustWaiting || e.trustAnswered || (e.sawHook && !gemini)) return;
           e.trustWaiting = true;
           this.setStatus(e, 'waiting', { waitingReason: 'Asks whether you trust this folder' });
         }, 3000);

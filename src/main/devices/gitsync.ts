@@ -179,7 +179,9 @@ const unifyEol = (b: Buffer): string | null => (b.includes(0) ? null : b.toStrin
  * file is not a change to commit; it came from the other computer or from a tool, and `git add` on a Mac would
  * commit every line of it as changed.
  */
-async function lineEndingOnly(cwd: string): Promise<string[]> {
+async function lineEndingOnly(folder: string): Promise<string[]> {
+  // Git names the files from the top folder of the project, also when it is asked in one below it.
+  const cwd = (await runGit(folder, ['rev-parse', '--show-toplevel'], 10_000)).stdout.replace(/\r?\n$/, '') || folder;
   const files = (await workingOnly(cwd)).filter((f) => {
     try {
       const s = fs.statSync(path.join(cwd, f));

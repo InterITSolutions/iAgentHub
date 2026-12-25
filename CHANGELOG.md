@@ -1,7 +1,13 @@
 # Changelog
 
-## 1.6.114 (24 Dec 2026)
+## 1.6.115 (25 Dec 2026)
 
+- Voice dictation: for a chat the words come into a box that grows with them, so you see all of it. Correct a word there, also while you go on speaking, then Send or Enter. The text never goes straight into the agent any more, unless you chose Send right away
+- Stop (or Esc) ends the recording and keeps the text in the box, where you can also go on speaking; Cancel throws it away. When the chat asks you something, the text stays in the box
+- A part your speech server could not turn into text is tried once more, and the text stays in order without anything twice
+- Voice dictation, Language: choosing the one you speak is the most reliable; Auto guesses it anew for each short part while you speak
+- Cross-check looks at the project a git push goes out from, also when the chat is in another folder
+- A take-over that was cut off, for example by a lost connection, offers the chats again on the computer where they can go on
 - Mark several chats and close them, remove them from the list or delete them for good together: Ctrl+click (⌘+click on a Mac) or Shift+click in the list, or right-click a chat and choose Select chats…
 - Past conversations has a Select button to remove or delete several conversations together
 - Before deleting for good, iAgentHub shows every chat by name and says which ones are still working; a chat that can not be deleted stays, with the reason and Try again
