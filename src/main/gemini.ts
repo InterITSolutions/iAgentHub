@@ -6,6 +6,7 @@ import path from 'node:path';
 import { shell } from 'electron';
 import type { CodexState, HistoryItem, SearchHit, UsageWindow } from '../shared/types';
 import type { HookPayload } from './hookServer';
+import type { FindIn } from './transcripts';
 
 /**
  * Gemini runs in Google's Antigravity CLI ("agy"). Its files live in ~/.gemini: the CLI's own folder
@@ -654,37 +655,18 @@ export async function listGeminiHistory(limit = 80): Promise<HistoryItem[]> {
 }
 
 /** Full-text search through Gemini conversations. */
-export async function searchGemini(terms: string[], limit: number, stillWanted: () => boolean, snippetAround: (text: string, lower: string, term: string) => string): Promise<SearchHit[]> {
+export async function searchGemini(terms: string[], limit: number, stillWanted: () => boolean, findIn: FindIn): Promise<SearchHit[]> {
   const hits: SearchHit[] = [];
   for (const f of await listGeminiFiles()) {
     if (!stillWanted() || hits.length >= limit) break;
-    let content: string;
-    try {
-      content = await fsp.readFile(f.file, 'utf8');
-    } catch {
-      continue;
-    }
-    const low = content.toLowerCase();
-    if (!terms.every((t) => low.includes(t))) continue;
-    let matches = 0;
-    let snippet = '';
-    let cwd = '';
-    let first = '';
-    for (const line of content.split('\n')) {
+    const found = await findIn(f.file, terms, stillWanted, (line) => {
       const e = parseGeminiLine(line);
-      if (!e) continue;
-      if (e.cwd && !cwd) cwd = e.cwd;
-      if ((e.kind !== 'user' && e.kind !== 'answer') || !e.text) continue;
-      if (e.kind === 'user' && !first) first = e.text;
-      const lt = e.text.toLowerCase();
-      const term = terms.find((t) => lt.includes(t));
-      if (!term) continue;
-      matches++;
-      if (!snippet) snippet = snippetAround(e.text, lt, term);
-    }
-    if (!matches) continue;
-    cwd ||= geminiFolders().get(f.id) ?? '';
-    hits.push({ sessionId: f.id, cwd, title: geminiTitles().get(f.id) || (first ? first.split('\n')[0].slice(0, 90) : undefined), snippet, matches, mtime: f.mtime, agent: 'gemini' });
+      return e && (e.kind === 'user' || e.kind === 'answer') ? e.text : null;
+    });
+    if (!found) continue;
+    const info = await readGeminiInfo(f.file);
+    const cwd = info?.cwd || geminiFolders().get(f.id) || '';
+    hits.push({ sessionId: f.id, cwd, title: geminiTitles().get(f.id) || info?.firstPrompt?.split('\n')[0].slice(0, 90) || undefined, ...found, mtime: f.mtime, agent: 'gemini' });
   }
   return hits;
 }

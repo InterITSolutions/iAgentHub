@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import zlib from 'node:zlib';
+import type { FindIn } from './transcripts';
 import type { HistoryItem, SearchHit, UsageWindow } from '../shared/types';
 
 /**
@@ -615,45 +616,21 @@ export async function listCodexHistory(limit = 80): Promise<HistoryItem[]> {
 }
 
 /** Full-text search through Codex conversations. */
-export async function searchCodex(terms: string[], limit: number, stillWanted: () => boolean, snippetAround: (text: string, lower: string, term: string) => string): Promise<SearchHit[]> {
+export async function searchCodex(terms: string[], limit: number, stillWanted: () => boolean, findIn: FindIn): Promise<SearchHit[]> {
   const hits: SearchHit[] = [];
   // Packed conversations unpack to GBs: Past conversations finds them by title and first message instead.
   const queue = (await listCodexRollouts()).filter((f) => !f.packed);
   await Promise.all(
-    Array.from({ length: 3 }, async () => {
+    Array.from({ length: 2 }, async () => {
       for (let f = queue.shift(); f; f = queue.shift()) {
         if (!stillWanted() || hits.length >= limit) return;
-        let content: string;
-        try {
-          content = await fs.readFile(f.file, 'utf8');
-        } catch {
-          continue;
-        }
-        const low = content.toLowerCase();
-        if (!terms.every((t) => low.includes(t))) continue;
-        let matches = 0;
-        let snippet = '';
-        let snippetHasAll = false;
-        let cwd = '';
-        let first = '';
-        for (const line of content.split('\n')) {
+        const found = await findIn(f.file, terms, stillWanted, (line) => {
           const e = parseCodexLine(line);
-          if (!e) continue;
-          if (e.kind === 'meta' && e.cwd) cwd = e.cwd;
-          if ((e.kind !== 'prompt' && e.kind !== 'answer') || !e.text) continue;
-          if (e.kind === 'prompt' && !first) first = e.text;
-          const lt = e.text.toLowerCase();
-          const term = terms.find((t) => lt.includes(t));
-          if (!term) continue;
-          matches++;
-          const all = terms.every((t) => lt.includes(t));
-          if (!snippet || (all && !snippetHasAll)) {
-            snippet = snippetAround(e.text, lt, term);
-            snippetHasAll = all;
-          }
-        }
-        if (!matches) continue;
-        hits.push({ sessionId: f.id, cwd, title: codexTitles().get(f.id) || (first ? first.split('\n')[0].slice(0, 90) : undefined), snippet, matches, mtime: f.mtime, agent: 'codex' });
+          return e && (e.kind === 'prompt' || e.kind === 'answer') ? e.text : null;
+        });
+        if (!found) continue;
+        const info = await readCodexInfo(f.file);
+        hits.push({ sessionId: f.id, cwd: info?.cwd ?? '', title: codexTitles().get(f.id) || info?.firstPrompt?.split('\n')[0].slice(0, 90) || undefined, ...found, mtime: f.mtime, agent: 'codex' });
       }
     }),
   );

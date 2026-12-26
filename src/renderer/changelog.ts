@@ -1,6 +1,15 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.117',
+    date: '26 Dec 2026',
+    items: [
+      "Search in the list of chats and in Past conversations no longer closes iAgentHub when there are very big conversations (hundreds of MB): they are read in small parts instead of whole, and typing on stops the search before it",
+      "Keeping both versions of a big conversation when two computers changed it no longer stops iAgentHub for seconds",
+      "The log notes the graphics card a few seconds after the start; before, it always said that it was off",
+    ],
+  },
+  {
     version: '1.6.116',
     date: '25 Dec 2026',
     items: [

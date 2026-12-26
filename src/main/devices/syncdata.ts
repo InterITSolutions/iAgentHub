@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { copyLines } from '../bigtext';
 import { cleanUrl } from './place';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -427,23 +428,17 @@ export function derivedId(...parts: string[]): string {
 export async function keepAsCopy(kind: ConvKind, file: string, id: string, newId: string): Promise<string> {
   const base = path.basename(file);
   const target = path.join(path.dirname(file), kind === 'claude' ? `${newId}.jsonl` : base.replace(new RegExp(id, 'i'), newId));
-  const src = await fsp.readFile(file, 'utf8');
-  const out = src
-    .split('\n')
-    .map((l) => {
-      if (!l.trim() || !l.includes(id)) return l;
-      try {
-        const o = JSON.parse(l) as { sessionId?: string; type?: string; payload?: { id?: string } };
-        if (kind === 'claude' && typeof o.sessionId === 'string' && o.sessionId.toLowerCase() === id) o.sessionId = newId;
-        else if (kind === 'codex' && o.type === 'session_meta' && o.payload && String(o.payload.id).toLowerCase() === id) o.payload.id = newId;
-        else return l;
-        return JSON.stringify(o);
-      } catch {
-        return l;
-      }
-    })
-    .join('\n');
-  await fsp.writeFile(target, out, 'utf8');
+  await copyLines(file, target, id, (l) => {
+    try {
+      const o = JSON.parse(l) as { sessionId?: string; type?: string; payload?: { id?: string } };
+      if (kind === 'claude' && typeof o.sessionId === 'string' && o.sessionId.toLowerCase() === id) o.sessionId = newId;
+      else if (kind === 'codex' && o.type === 'session_meta' && o.payload && String(o.payload.id).toLowerCase() === id) o.payload.id = newId;
+      else return l;
+      return JSON.stringify(o);
+    } catch {
+      return l;
+    }
+  });
   return target;
 }
 

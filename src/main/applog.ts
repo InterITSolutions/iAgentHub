@@ -99,12 +99,15 @@ export function startLog(state: () => string) {
   }
   writeLog(`---- iAgentHub ${app.getVersion()} started (${process.platform} ${process.arch}, Electron ${process.versions.electron})`);
   void app.whenReady().then(() => {
-    try {
-      const g = app.getGPUFeatureStatus();
-      writeLog(`Graphics: WebGL ${g.webgl}, WebGL2 ${g.webgl2}, drawing ${g.gpu_compositing}`);
-    } catch {
-      /* not known */
-    }
+    // Right at the start the graphics card always looks switched off; a little later the answer is the real one.
+    setTimeout(() => {
+      try {
+        const g = app.getGPUFeatureStatus();
+        writeLog(`Graphics: WebGL ${g.webgl}, WebGL2 ${g.webgl2}, drawing ${g.gpu_compositing}`);
+      } catch {
+        /* not known */
+      }
+    }, 5000).unref();
     // Locking and unlocking (also what a Remote Desktop disconnect and reconnect do), so a freeze right after shows why.
     try {
       powerMonitor.on('lock-screen', () => writeLog('[screen] The screen was locked or Remote Desktop disconnected.'));

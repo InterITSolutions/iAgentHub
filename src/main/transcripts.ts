@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import type { AgentKind, HistoryItem, SearchHit, UsageInfo } from '../shared/types';
+import { scanLines } from './bigtext';
 import { isBigModel, withCompact } from './compact';
 import { PROJECTS_DIR } from './paths';
 import { listCodexHistory, parseCodexLine, searchCodex } from './codex';
@@ -335,6 +336,29 @@ function snippetAround(text: string, lower: string, term: string): string {
   return (start > 0 ? '…' : '') + s + (end < text.length ? '…' : '');
 }
 
+/** What the user or Claude said in this line of a conversation file. */
+function saidIn(line: string): string | null {
+  if (line.length < 10 || line.length > MAX_LINE) return null;
+  if (!line.includes('"user"') && !line.includes('"assistant"')) return null;
+  try {
+    const obj = JSON.parse(line) as Record<string, unknown>;
+    if ((obj.type !== 'user' && obj.type !== 'assistant') || obj.isMeta) return null;
+    return textOf((obj.message as { content?: unknown } | undefined)?.content);
+  } catch {
+    return null;
+  }
+}
+
+/** The folder noted in this line of a conversation file; inside a message its quotes would be escaped. */
+function cwdIn(line: string): string {
+  const m = /"cwd":("(?:[^"\\]|\\.)*")/.exec(line.slice(0, 20_000)) ?? /"cwd":("(?:[^"\\]|\\.)*")/.exec(line.slice(-20_000));
+  try {
+    return m ? (JSON.parse(m[1]) as string) : '';
+  } catch {
+    return '';
+  }
+}
+
 let instanceSearchGen = 0;
 
 /** Searches the conversations of the instances in the sidebar: which ones hold every word, with a piece of text around it. A newer search cancels an older one. */
@@ -345,57 +369,64 @@ export async function searchInstanceFiles(items: { id: string; file: string; age
   const out: { id: string; snippet: string }[] = [];
   const queue = [...items];
   await Promise.all(
-    Array.from({ length: 4 }, async () => {
+    Array.from({ length: 2 }, async () => {
       for (let it = queue.shift(); it; it = queue.shift()) {
         if (gen !== instanceSearchGen) return;
         // A packed Codex conversation (opened, not continued yet) is not searched as text.
         if (it.file.toLowerCase().endsWith('.zst')) continue;
-        let content: string;
-        try {
-          content = await fs.readFile(it.file, 'utf8');
-        } catch {
-          continue;
-        }
-        if (!terms.every((t) => content.toLowerCase().includes(t))) continue;
+        const agent = it.agent;
         let snippet = '';
         let snippetHasAll = false;
-        for (const line of content.split('\n')) {
+        const all = await scanLines(it.file, terms, () => gen === instanceSearchGen, (line) => {
           let text: string | null | undefined = null;
-          if (it.agent === 'codex') {
+          if (agent === 'codex') {
             const e = parseCodexLine(line);
             if (e && (e.kind === 'prompt' || e.kind === 'answer')) text = e.text;
-          } else if (it.agent === 'gemini') {
+          } else if (agent === 'gemini') {
             const e = parseGeminiLine(line);
             if (e && (e.kind === 'user' || e.kind === 'answer')) text = e.text;
-          } else {
-            if (line.length < 10 || line.length > MAX_LINE) continue;
-            if (!line.includes('"user"') && !line.includes('"assistant"')) continue;
-            try {
-              const obj = JSON.parse(line) as Record<string, unknown>;
-              if ((obj.type === 'user' || obj.type === 'assistant') && !obj.isMeta) text = textOf((obj.message as { content?: unknown } | undefined)?.content);
-            } catch {
-              continue;
-            }
-          }
+          } else text = saidIn(line);
           text = text?.trim();
-          if (!text) continue;
+          if (!text) return;
           const lt = text.toLowerCase();
           const term = terms.find((t) => lt.includes(t));
-          if (!term) continue;
-          const all = terms.every((t) => lt.includes(t));
-          if (!snippet || (all && !snippetHasAll)) {
+          if (!term) return;
+          const hasAll = terms.every((t) => lt.includes(t));
+          if (!snippet || (hasAll && !snippetHasAll)) {
             snippet = snippetAround(text, lt, term);
-            snippetHasAll = all;
-            if (all) break;
+            snippetHasAll = hasAll;
           }
-        }
+          return hasAll;
+        }).catch(() => false);
         // Only what was said counts: a word that is just in a tool's output or a file is not a hit.
-        if (snippet) out.push({ id: it.id, snippet });
+        if (snippet && (all || snippetHasAll)) out.push({ id: it.id, snippet });
       }
     }),
   );
   return gen === instanceSearchGen ? out : [];
 }
+
+/** How often the words are in what was said, with a piece of text around them, best one that holds every word. */
+export async function findIn(file: string, terms: string[], wanted: () => boolean, said: (line: string) => string | null | undefined): Promise<{ matches: number; snippet: string } | null> {
+  let matches = 0;
+  let snippet = '';
+  let snippetHasAll = false;
+  const all = await scanLines(file, terms, wanted, (line) => {
+    const text = said(line)?.trim();
+    if (!text) return;
+    const lt = text.toLowerCase();
+    const term = terms.find((t) => lt.includes(t));
+    if (!term) return;
+    matches++;
+    const hasAll = terms.every((t) => lt.includes(t));
+    if (!snippet || (hasAll && !snippetHasAll)) {
+      snippet = snippetAround(text, lt, term);
+      snippetHasAll = hasAll;
+    }
+  }).catch(() => false);
+  return matches && (all || snippetHasAll) ? { matches, snippet } : null;
+}
+export type FindIn = typeof findIn;
 
 /** Searches the text of every saved conversation. A newer search cancels an older one. */
 export async function searchTranscripts(query: string, limit = 40): Promise<SearchHit[]> {
@@ -406,62 +437,30 @@ export async function searchTranscripts(query: string, limit = 40): Promise<Sear
   const hits: SearchHit[] = [];
   const queue = [...files];
   await Promise.all(
-    Array.from({ length: 4 }, async () => {
+    Array.from({ length: 2 }, async () => {
       for (let f = queue.shift(); f; f = queue.shift()) {
         if (gen !== searchGen || hits.length >= limit) return;
-        let content: string;
-        try {
-          content = await fs.readFile(f.file, 'utf8');
-        } catch {
-          continue;
-        }
-        const low = content.toLowerCase();
-        if (!terms.every((t) => low.includes(t))) continue;
-        let matches = 0;
-        let snippet = '';
-        let snippetHasAll = false;
         let cwd = '';
-        for (const line of content.split('\n')) {
-          if (line.length < 10 || line.length > MAX_LINE) continue;
-          if (!line.includes('"user"') && !line.includes('"assistant"')) continue;
-          let obj: Record<string, unknown>;
-          try {
-            obj = JSON.parse(line);
-          } catch {
-            continue;
-          }
-          if (!cwd && typeof obj.cwd === 'string') cwd = obj.cwd;
-          if ((obj.type !== 'user' && obj.type !== 'assistant') || obj.isMeta) continue;
-          const text = textOf((obj.message as { content?: unknown } | undefined)?.content)?.trim();
-          if (!text) continue;
-          const lt = text.toLowerCase();
-          const term = terms.find((t) => lt.includes(t));
-          if (!term) continue;
-          matches++;
-          // Prefer a message that holds every word of the search.
-          const all = terms.every((t) => lt.includes(t));
-          if (!snippet || (all && !snippetHasAll)) {
-            snippet = snippetAround(text, lt, term);
-            snippetHasAll = all;
-          }
-        }
-        if (!matches) continue;
+        const found = await findIn(f.file, terms, () => gen === searchGen, (line) => {
+          cwd ||= cwdIn(line);
+          return saidIn(line);
+        });
+        if (!found) continue;
         const info = await readTranscriptInfo(f.file, { tail: 256 * 1024 });
         hits.push({
           agent: 'claude',
           sessionId: path.basename(f.file, '.jsonl'),
-          cwd: cwd || info?.cwd || '',
+          cwd: info?.cwd || cwd,
           title: info?.customTitle || info?.aiTitle || (info?.firstPrompt ? info.firstPrompt.split('\n')[0].slice(0, 90) : undefined),
-          snippet,
-          matches,
+          ...found,
           mtime: f.mtime,
         });
       }
     }),
   );
   if (gen !== searchGen) return [];
-  const codex = await searchCodex(terms, limit, () => gen === searchGen, snippetAround).catch(() => [] as SearchHit[]);
-  const gemini = await searchGemini(terms, limit, () => gen === searchGen, snippetAround).catch(() => [] as SearchHit[]);
+  const codex = await searchCodex(terms, limit, () => gen === searchGen, findIn).catch(() => [] as SearchHit[]);
+  const gemini = await searchGemini(terms, limit, () => gen === searchGen, findIn).catch(() => [] as SearchHit[]);
   if (gen !== searchGen) return [];
   return [...hits, ...codex, ...gemini].sort((a, b) => b.mtime - a.mtime).slice(0, limit);
 }

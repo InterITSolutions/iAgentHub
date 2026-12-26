@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.117 (26 Dec 2026)
+
+- Search in the list of chats and in Past conversations no longer closes iAgentHub when there are very big conversations (hundreds of MB): they are read in small parts instead of whole, and typing on stops the search before it
+- Keeping both versions of a big conversation when two computers changed it no longer stops iAgentHub for seconds
+- The log notes the graphics card a few seconds after the start; before, it always said that it was off
+
 ## 1.6.116 (25 Dec 2026)
 
 - A chat from another computer opens in the folder of its project here, found by its Git address instead of its path or name; https and ssh addresses count as the same project. Terminal, editor, Git window and notes use that folder, and the whole conversation comes along
