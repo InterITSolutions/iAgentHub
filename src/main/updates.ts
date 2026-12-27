@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -152,7 +152,7 @@ export class UpdateChecker extends EventEmitter {
     } else if (this.macApp) {
       try {
         const staged = await stageMacUpdate(file, this.macApp, this.st.latest!);
-        swapWhenClosed({ pid: process.pid, app: this.macApp, staged, note: this.note, ready: this.runs });
+        swapWhenClosed({ pid: process.pid, app: this.macApp, staged, note: this.note, ready: this.runs, attempt: `${this.st.latest} ${randomUUID()}` });
       } catch (e) {
         console.error('[update]', (e as Error).message);
         this.set({ downloading: undefined, error: `It could not be installed by itself: ${(e as Error).message} The disk image was opened instead: drag iAgentHub to Applications.` });

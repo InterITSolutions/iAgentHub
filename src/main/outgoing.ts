@@ -17,9 +17,8 @@ export type OutRef = {
   /** '' when only the shell knows it; --branches and --tags for all of them. */
   from: string;
   to?: string;
-  /** The tag of a release: when it is not here yet, `target` or the checked out commit is what gets it. */
-  tag?: boolean;
-  target?: string;
+  /** Written with its name on the server (main:main). */
+  full?: boolean;
 };
 /** `folder` is null when it can not be read from the command (a variable that is not set in it). */
 export type Outgoing = {
@@ -30,12 +29,14 @@ export type Outgoing = {
   remote?: string;
   /** Files a release takes along, as written (with * and ?); null for one that only the shell knows. */
   files?: (string | null)[];
+  /** gh release: what it does with which one. `publish`: an edit that can make a draft public. */
+  release?: { does: 'create' | 'upload' | 'edit'; tag?: string; target?: string; repo?: string; publish?: boolean };
   /** The same command makes the commit first, so what goes out is not there yet when it is read. */
   late?: boolean;
 };
 
 /** Git commands after which another commit is checked out. */
-const MOVES = new Set(['commit', 'merge', 'pull', 'rebase', 'cherry-pick', 'revert', 'am', 'reset', 'checkout', 'switch', 'update-ref']);
+const MOVES = new Set(['commit-tree', 'fast-import', 'filter-branch', 'commit', 'merge', 'pull', 'rebase', 'cherry-pick', 'revert', 'am', 'reset', 'checkout', 'switch', 'update-ref']);
 /** Ways to ask for the branch that is checked out. */
 const THIS_BRANCH = /^["']?(\$\(|`)\s*git\s+(branch\s+--show-current|rev-parse\s+--abbrev-ref\s+(HEAD|@)|symbolic-ref\s+(-q\s+)?--short\s+(-q\s+)?HEAD)\s*(2>\s*\/dev\/null\s*)?(\)|`)["']?$/;
 const PUSH_VALUE = new Set(['-o', '--push-option', '--receive-pack', '--exec', '--repo']);
@@ -96,9 +97,9 @@ class Reader {
     return this.out;
   }
 
-  private add(what: string, folder: string | null, more: Pick<Outgoing, 'refs' | 'remote' | 'files'> = {}) {
+  private add(what: string, folder: string | null, more: Pick<Outgoing, 'refs' | 'remote' | 'files' | 'release'> = {}) {
     const o: Outgoing = { what, folder, ...more };
-    if ((what === 'git push' || what === 'a release') && this.moved.includes(folder)) o.late = true;
+    if ((what === 'git push' || what === 'a release') && (this.moved.includes(folder) || this.moved.includes(null))) o.late = true;
     const same = JSON.stringify(o);
     if (!this.out.some((x) => JSON.stringify(x) === same)) this.out.push(o);
   }
@@ -128,27 +129,35 @@ class Reader {
       const [from, to] = text.split(':');
       if (from.includes(DYN)) refs.push({ from: '' });
       else if (from.includes('*')) refs.push({ from: '--branches' });
-      else refs.push({ from: this.tags.get(from) ?? from, ...(to && to !== 'HEAD' && !to.includes(DYN) ? { to: to.replace(/^refs\/heads\//, '') } : !to && from !== 'HEAD' ? { to: from.replace(/^refs\/heads\//, '') } : {}) });
+      else refs.push({ from: this.tags.get(from) ?? from, ...(to && to !== 'HEAD' && !to.includes(DYN) ? { to: to.replace(/^refs\/heads\//, ''), full: true } : !to && from !== 'HEAD' ? { to: from.replace(/^refs\/heads\//, '') } : {}) });
     }
     return { ...(refs.length ? { refs } : {}), ...(remote ? { remote } : {}) };
   }
 
-  private release(args: Word[], folder: string | null) {
+  private release(does: 'create' | 'upload' | 'edit', args: Word[], folder: string | null) {
     const plain: Word[] = [];
+    const known = (x?: string) => (x && !x.includes(DYN) ? x : undefined);
     let target: string | undefined;
+    let repo: string | undefined;
+    let publish = false;
     for (let i = 0; i < args.length; i++) {
       const w = args[i].text;
-      if (w === '--target') target = args[i + 1]?.text;
-      if (w.startsWith('--target=')) target = w.slice(9);
+      const eq = /^--(target|repo)=(.*)$/.exec(w);
+      if (w === '--target' || eq?.[1] === 'target') target = eq ? eq[2] : (args[i + 1]?.text ?? '');
+      if (w === '--repo' || w === '-R' || eq?.[1] === 'repo') repo = known(eq ? eq[2] : args[i + 1]?.text);
+      if (/^--draft=/.test(w) && !/^--draft=(true|1|t)$/i.test(w)) publish = true;
+      if (w === '--tag' || w.startsWith('--tag=')) publish = true;
       if (RELEASE_VALUE.has(w)) i++;
       else if (!w.startsWith('-')) plain.push(args[i]);
     }
+    if (target !== undefined) publish = true;
     const [tag, ...files] = plain;
-    const known = (x?: string) => (x && !x.includes(DYN) ? x : undefined);
     const name = known(tag?.text);
+    // A tag made in the command itself is on the commit it was put on.
+    const made = name === undefined ? undefined : this.tags.get(name);
     this.add('a release', folder, {
-      refs: [{ from: (name && this.tags.get(name)) ?? name ?? 'HEAD', tag: true, ...(known(target) ? { target } : {}) }],
-      ...(files.length ? { files: files.map((f) => known(f.text)?.replace(/#[^\\/]*$/, '') ?? null) } : {}),
+      release: { does, ...(name ? { tag: name } : {}), ...(made ? { target: made } : target !== undefined ? { target: known(target) ?? '' } : {}), ...(repo ? { repo } : {}), ...(does === 'edit' && publish ? { publish } : {}) },
+      ...(files.length && does !== 'edit' ? { files: files.map((f) => known(f.text)?.replace(/#[^\\/]*$/, '') ?? null) } : {}),
     });
   }
 
@@ -593,7 +602,7 @@ class Reader {
     if (dry) return;
     if (prog === 'gh') {
       // Editing one can publish a draft, or put its tag on another commit.
-      if (low[0] === 'release' && /^(create|upload|edit)$/.test(low[1] ?? '')) this.release(args.slice(2), dir);
+      if (low[0] === 'release' && /^(create|upload|edit)$/.test(low[1] ?? '')) this.release(low[1] as 'create' | 'upload' | 'edit', args.slice(2), dir);
       else if (low[0] === 'repo' && low[1] === 'create' && low.includes('--push')) this.add('git push', dir);
     } else if (/^(npm|pnpm|yarn|bun)$/.test(prog)) {
       // Options that name another folder; the script or command comes after them.
@@ -601,6 +610,8 @@ class Reader {
       const from = at >= 0 ? this.to(dir, args[at + 1]) : dir;
       const rest = (at >= 0 ? low.filter((_, i) => i !== at && i !== at + 1) : low).filter((o) => !o.startsWith('-'));
       const name = rest[0] === 'run' || rest[0] === 'run-script' ? rest[1] : rest[0];
+      // npm version makes a commit and a tag.
+      if (rest[0] === 'version' && rest.length > 1) this.moved.push(from);
       if (/^(deploy|release)([:_-][\w:.-]*)?$/.test(name ?? '') || rest[0] === 'publish') this.add('a deploy', from);
       else if (/^(exec|dlx|x)$/.test(rest[0] ?? '')) {
         const i = low.indexOf(rest[0]);
@@ -652,7 +663,10 @@ class Reader {
       if (refs.length && refs.every((r) => r.startsWith(':'))) return;
       return this.add('git push', dir, this.pushed(opts, [...more, ...args.slice(i + 1).map((a) => a.raw)]));
     }
-    if (MOVES.has(first) && !opts.includes('--') && !opts.includes('--dry-run') && !opts.includes('--abort')) this.moved.push(dir);
+    // checkout and reset with -- only bring files back; commit -- <files> makes a commit like any other.
+    const onlyFiles = opts.includes('--') && /^(checkout|reset)$/.test(first);
+    const makes = MOVES.has(first) || (first === 'branch' && opts.some((o) => /^(-[a-zA-Z]*[fMC][a-zA-Z]*|--force)$/.test(o))) || (first === 'fetch' && opts.some((o) => !o.startsWith('-') && /^\+?[^:/]+:[^:/]/.test(o)));
+    if (makes && !onlyFiles && !opts.includes('--dry-run') && !opts.includes('--abort')) this.moved.push(dir);
     if (first === 'tag' && !opts.some((o) => /^(-[dlnv]|--(delete|list|verify|contains|points-at|merged|no-merged)\b)/.test(o))) {
       const at: string[] = [];
       for (let k = 0; k < opts.length; k++) {

@@ -63,7 +63,7 @@ export async function stageMacUpdate(dmg: string, app: string, version: string, 
   }
 }
 
-/** $1 the program to wait for, $2 the app, $3 the new one, $4 the old one's name meanwhile, $5 the note for the next start, $6 how to open it, $7 where the new one says it runs, $8 seconds to wait for that. */
+/** $1 the program to wait for, $2 the app, $3 the new one, $4 the old one's name meanwhile, $5 the note for the next start, $6 how to open it, $7 where the new one says it runs, $8 seconds to wait for that, $9 seconds it may be gone, ${10} what it has to say (this very update). */
 const SWAP = `
 n=0
 while kill -0 "$1" 2>/dev/null; do
@@ -74,6 +74,7 @@ done
 rm -rf "$4"
 rm -f "$7"
 running() { ps -axww -o command= | grep -F "$2/Contents/MacOS/" | grep -v "grep -F" >/dev/null; }
+is_ready() { [ -f "$1" ] && [ "$(cat "$1")" = "$2" ]; }
 fail() { echo "$1" > "$2"; }
 if mv "$2" "$4"; then
   if mv "$3" "$2"; then
@@ -82,12 +83,16 @@ if mv "$2" "$4"; then
     if [ -n "$ok" ]; then
       i=0; gone=0
       while [ $i -lt "$8" ] && [ $gone -lt "$9" ]; do
-        if [ -f "$7" ]; then rm -rf "$4"; exit 0; fi
+        if is_ready "$7" "\${10}"; then rm -rf "$4"; exit 0; fi
         if running "$1" "$2"; then gone=0; else gone=$((gone+1)); fi
         i=$((i+1)); sleep 1
       done
-      if [ -f "$7" ]; then rm -rf "$4"; exit 0; fi
-      if running "$1" "$2"; then exit 0; fi
+      if is_ready "$7" "\${10}"; then rm -rf "$4"; exit 0; fi
+      # It hangs: it is ended, first asked and then not.
+      pids() { ps -axww -o pid= -o command= | grep -F "$1/Contents/MacOS/" | grep -v "grep -F" | awk '{print $1}'; }
+      p=$(pids "$2"); [ -n "$p" ] && kill $p 2>/dev/null
+      i=0; while [ $i -lt 10 ] && running "$1" "$2"; do i=$((i+1)); sleep 1; done
+      p=$(pids "$2"); [ -n "$p" ] && kill -9 $p 2>/dev/null && sleep 1
     fi
     rm -rf "$2"
     mv "$4" "$2"
@@ -105,15 +110,20 @@ fi
 `;
 
 /** Starts the script that puts the new version in place once this program (`pid`) has closed, and opens it. */
-export function swapWhenClosed(o: { pid: number; app: string; staged: string; note: string; ready: string; open?: string; wait?: number; gone?: number }): void {
+export function swapWhenClosed(o: { pid: number; app: string; staged: string; note: string; ready: string; attempt: string; open?: string; wait?: number; gone?: number }): void {
+  // The new version finds here what to say, so an older start or another version never counts as this one.
+  fs.writeFileSync(`${o.ready}.wanted`, o.attempt);
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ELECTRON_|IAGENTHUB_)/.test(k)));
-  spawn('/bin/sh', ['-c', SWAP, 'iagenthub-update', String(o.pid), o.app, o.staged, oldName(o.app), o.note, o.open ?? '/usr/bin/open', o.ready, String(o.wait ?? 180), String(o.gone ?? 30)], { detached: true, stdio: 'ignore', cwd: '/', env }).unref();
+  spawn('/bin/sh', ['-c', SWAP, 'iagenthub-update', String(o.pid), o.app, o.staged, oldName(o.app), o.note, o.open ?? '/usr/bin/open', o.ready, String(o.wait ?? 600), String(o.gone ?? 30), o.attempt], { detached: true, stdio: 'ignore', cwd: '/', env }).unref();
 }
 
 /** The new version runs: the script removes the old one. One that was left (it waited too long) goes a little later. */
 export function saysReady(ready: string, version: string, app: string | null): void {
   try {
-    fs.writeFileSync(ready, version);
+    const wanted = fs.existsSync(`${ready}.wanted`) ? fs.readFileSync(`${ready}.wanted`, 'utf8') : '';
+    // Only the version the update brought says so; the old one, put back, does not.
+    if (wanted.startsWith(`${version} `)) fs.writeFileSync(ready, wanted);
+    else return;
   } catch (e) {
     console.error('[update] could not note that this version runs', (e as Error).message);
   }

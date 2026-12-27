@@ -45,7 +45,7 @@ export function refreshPath() {
   if (isWin) process.env.Path = process.env.PATH;
 }
 
-function run(file: string, args: string[], opts: { cwd?: string; timeout?: number } = {}): Promise<string> {
+export function run(file: string, args: string[], opts: { cwd?: string; timeout?: number } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       file,

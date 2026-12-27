@@ -38,7 +38,7 @@ import { RouterHistoryStore } from './routerHistory';
 import { chatAgent, cleanRouterPrefs } from '../shared/router';
 import { UndoStore } from './undo';
 import { UsageTracker } from './usage';
-import { codexCommand, codexLogin, codexState, github, githubLogin, githubLogout, githubPublish, githubUseIdentity, installTool, refreshPath, remoteInfo, runCodex, secretScan, setVisibility, tools } from './setup';
+import { codexCommand, codexLogin, codexState, github, githubLogin, githubLogout, githubPublish, githubUseIdentity, installTool, refreshPath, remoteInfo, run as runTool, runCodex, secretScan, setVisibility, tools } from './setup';
 import { CODEX_HOME, codexRolloutFiles, findCodexRollout, latestCodexLimits } from './codex';
 import { geminiBrainDir, geminiCommand, geminiConversationDir, geminiHooksState, geminiLogin, geminiState, geminiTokensToday, geminiUsage, installGeminiHooks, runGemini, uninstallGeminiHooks } from './gemini';
 import { HOOK_PORT } from './hooks';
@@ -1528,6 +1528,7 @@ async function init() {
     codexInstalled: () => codexInstalled,
     geminiInstalled: () => geminiInstalled,
     notes: (cwd) => notes.answer(cwd),
+    gh: (cwd, args) => runTool('gh', args, { cwd, timeout: 20_000 }),
     name: displayName,
     notify: (title, body, id) => {
       if (worker) {
