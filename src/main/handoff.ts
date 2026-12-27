@@ -3,6 +3,7 @@ import type { AgentKind, HubSession } from '../shared/types';
 import { AGENT_LABEL } from '../shared/agents';
 import { parseCodexLine } from './codex';
 import { geminiTurns } from './gemini';
+import { readAllOf } from './talk';
 
 /**
  * When a usage limit stops an agent, its work can go on with another agent right away instead of waiting.
@@ -132,6 +133,7 @@ export function limitHandoverPrompt(s: HubSession, to: AgentKind): string {
     parts.push(`The last answers of ${from}, oldest first:\n${shown.map((t) => `---\n${t}`).join('\n')}`);
   }
   const files = (s.changedFiles ?? []).slice(0, 40).map((f) => f.path);
+  if (turns.length) parts.push(readAllOf(s.id));
   if (files.length) parts.push(`Files ${from} created or changed in this conversation, newest first:\n${files.map((f) => `- ${f}`).join('\n')}`);
   if (!first && !turns.length) parts.push(`The conversation of ${from} could not be read; ask the user what the work is.`);
   parts.push(

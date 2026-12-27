@@ -32,6 +32,8 @@ export interface FolderState {
   files: Record<string, FState>;
   count: number;
   bytes: number;
+  /** Folders the user chose to keep the same although a build makes them (dist/packages), as paths in the folder. The same on both computers. */
+  also?: string[];
   lastSync?: number;
   lastResult?: string;
   lastError?: string;
@@ -64,16 +66,46 @@ export const SKIP_DIRS = new Set([
   'dist',
   'release',
 ]);
+/**
+ * Of those, the ones that in some projects hold finished work and not only what a build makes again (packages, patches).
+ * They stay left out until the user chooses them, or a folder in them (Settings → Devices).
+ */
+const CHOOSABLE = new Set(['dist', 'release']);
+const MAX_ALSO = 50;
 const SKIP_FILE = /^(\.DS_Store|Thumbs\.db|desktop\.ini)$|^~\$|^\.~lock\.|\.tmp$|\.iagenthub-part$/i;
 export const PART = '.iagenthub-part';
 
 /** A folder name as Windows reads it: dots and spaces at the end do not count (".git." is ".git"). */
 const bare = (p: string) => p.toLowerCase().replace(/[. ]+$/, '');
 
-export function skipped(rel: string): boolean {
+/** Whether a folder in the project is left out: one of its names is, and the user did not choose it. */
+function leftOut(dirs: string[], also: string[]): boolean {
+  const names = dirs.map(bare);
+  const skip = names.filter((p) => SKIP_DIRS.has(p));
+  if (!skip.length) return false;
+  if (skip.some((p) => !CHOOSABLE.has(p))) return true;
+  const at = names.join('/');
+  return !also.some((a) => within(at, bare(a)));
+}
+const within = (at: string, folder: string) => at === folder || at.startsWith(`${folder}/`);
+
+export function skipped(rel: string, also: string[] = []): boolean {
   const parts = rel.split('/');
   const name = parts[parts.length - 1];
-  return SKIP_FILE.test(name) || VCS.has(bare(name)) || parts.slice(0, -1).some((p) => SKIP_DIRS.has(bare(p)));
+  return SKIP_FILE.test(name) || VCS.has(bare(name)) || leftOut(parts.slice(0, -1), also);
+}
+
+/** The chosen folders as they are kept: only paths in the project with a dist or release folder in them, none twice. */
+export function cleanAlso(list: unknown): string[] {
+  const out: string[] = [];
+  for (const x of Array.isArray(list) ? list.slice(0, 500) : []) {
+    if (typeof x !== 'string' || !x || x.length > 500) continue;
+    const parts = x.split('/');
+    if (parts.some((p) => !p || p === '.' || p === '..' || p.includes('\\') || UNSAFE_SEGMENT.test(p) || (SKIP_DIRS.has(bare(p)) && !CHOOSABLE.has(bare(p))))) continue;
+    if (parts.some((p) => CHOOSABLE.has(bare(p)))) out.push(x);
+  }
+  const low = out.map(bare);
+  return out.filter((x, i) => !low.some((o, k) => k !== i && within(low[i], o) && (o !== low[i] || k < i))).slice(0, MAX_ALSO);
 }
 
 /**
@@ -85,14 +117,14 @@ const UNSAFE_SEGMENT = /[. ]$|~\d|:/;
 const VCS = new Set(['.git', '.hg', '.svn']);
 
 /** A path inside the folder from the other computer, only if it is one this computer would sync too. */
-export function fileIn(root: string, rel: unknown): string | null {
-  if (typeof rel !== 'string' || !rel || skipped(rel)) return null;
+export function fileIn(root: string, rel: unknown, also: string[] = []): string | null {
+  if (typeof rel !== 'string' || !rel || skipped(rel, also)) return null;
   if (rel.split('/').some((p) => UNSAFE_SEGMENT.test(p) || VCS.has(bare(p)))) return null;
   const abs = safeJoin(root, rel);
   if (!abs) return null;
   // Checked again on the path as it is resolved: no folder in it may be one that is left out.
   const below = path.relative(path.resolve(root), path.resolve(abs)).split(/[\\/]+/);
-  if (below.slice(0, -1).some((p) => SKIP_DIRS.has(bare(p))) || below.some((p) => VCS.has(bare(p)))) return null;
+  if (leftOut(below.slice(0, -1), also) || below.some((p) => VCS.has(bare(p)))) return null;
   return abs;
 }
 
@@ -150,6 +182,14 @@ export async function scanFolder(st: FolderState): Promise<boolean | null> {
   if (!isDir(root)) return null;
   const found: { rel: string; abs: string; size: number; mtime: number }[] = [];
   let bytes = 0;
+  const also = st.also ?? [];
+  // A folder that is not chosen any more is forgotten, not noted as deleted: its files stay on both computers.
+  let changed = false;
+  for (const rel of Object.keys(st.files)) if (skipped(rel, also)) {
+    delete st.files[rel];
+    changed = true;
+  }
+  const enter = (r: string) => !leftOut(r.split('/'), also) || also.some((a) => bare(a).startsWith(`${bare(r)}/`));
   const walk = async (abs: string, rel: string, depth: number) => {
     let names: fs.Dirent[];
     try {
@@ -162,10 +202,10 @@ export async function scanFolder(st: FolderState): Promise<boolean | null> {
       const a = path.join(abs, n.name);
       if (n.isSymbolicLink()) continue;
       if (n.isDirectory()) {
-        if (!SKIP_DIRS.has(n.name.toLowerCase()) && depth < MAX_DEPTH) await walk(a, r, depth + 1);
+        if (depth < MAX_DEPTH && enter(r)) await walk(a, r, depth + 1);
         continue;
       }
-      if (!n.isFile() || SKIP_FILE.test(n.name)) continue;
+      if (!n.isFile() || skipped(r, also)) continue;
       try {
         const s = await fsp.stat(a);
         found.push({ rel: r, abs: a, size: s.size, mtime: s.mtimeMs });
@@ -179,7 +219,6 @@ export async function scanFolder(st: FolderState): Promise<boolean | null> {
   };
   await walk(root, '', 0);
   const now = Date.now();
-  let changed = false;
   const present = new Set<string>();
   for (const f of found) {
     present.add(f.rel);
@@ -215,6 +254,63 @@ export async function scanFolder(st: FolderState): Promise<boolean | null> {
   st.count = found.length;
   st.bytes = bytes;
   return changed;
+}
+
+export interface LeftOut {
+  path: string;
+  files: number;
+  bytes: number;
+  /** Counting stopped: there is more in it. */
+  more?: boolean;
+}
+
+/** The dist and release folders of a project and the folders in them, with their size, for the user to choose from. */
+export async function leftOutFolders(root: string): Promise<LeftOut[]> {
+  const out: LeftOut[] = [];
+  const until = Date.now() + 20_000;
+  const list = (abs: string) => fsp.readdir(abs, { withFileTypes: true }).catch(() => [] as fs.Dirent[]);
+  const count = async (abs: string, into: LeftOut): Promise<void> => {
+    for (const n of await list(abs)) {
+      if (into.files > MAX_FILES || Date.now() > until) {
+        into.more = true;
+        return;
+      }
+      if (n.isDirectory()) {
+        if (!SKIP_DIRS.has(n.name.toLowerCase()) || CHOOSABLE.has(n.name.toLowerCase())) await count(path.join(abs, n.name), into);
+      } else if (n.isFile() && !SKIP_FILE.test(n.name)) {
+        into.files++;
+        into.bytes += (await fsp.stat(path.join(abs, n.name)).catch(() => null))?.size ?? 0;
+      }
+    }
+  };
+  const look = async (abs: string, rel: string, depth: number): Promise<void> => {
+    for (const n of await list(abs)) {
+      if (!n.isDirectory() || out.length > 200 || Date.now() > until) continue;
+      const r = rel ? `${rel}/${n.name}` : n.name;
+      const a = path.join(abs, n.name);
+      if (!CHOOSABLE.has(n.name.toLowerCase())) {
+        if (!SKIP_DIRS.has(n.name.toLowerCase()) && depth < 6) await look(a, r, depth + 1);
+        continue;
+      }
+      const whole: LeftOut = { path: r, files: 0, bytes: 0 };
+      out.push(whole);
+      for (const c of await list(a)) {
+        if (c.isDirectory() && (!SKIP_DIRS.has(c.name.toLowerCase()) || CHOOSABLE.has(c.name.toLowerCase()))) {
+          const one: LeftOut = { path: `${r}/${c.name}`, files: 0, bytes: 0 };
+          await count(path.join(a, c.name), one);
+          out.push(one);
+          whole.files += one.files;
+          whole.bytes += one.bytes;
+          if (one.more) whole.more = true;
+        } else if (c.isFile() && !SKIP_FILE.test(c.name)) {
+          whole.files++;
+          whole.bytes += (await fsp.stat(path.join(a, c.name)).catch(() => null))?.size ?? 0;
+        }
+      }
+    }
+  };
+  await look(root, '', 0);
+  return out.filter((x) => x.files);
 }
 
 /** A piece of a file for the other computer. */

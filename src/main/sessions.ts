@@ -20,6 +20,7 @@ import { withCompact } from './compact';
 import { healCodexRoots } from './codexRoots';
 import { GO_ON, hasOpenTasks, movedOn } from './cutoff';
 import { notesPrompt } from './notes';
+import { talkPrompt } from './talk';
 import { rolePrompt } from './roles';
 import { moveConversation, type ChatPlace } from './devices/place';
 import { claudeProjectDir } from './devices/syncdata';
@@ -735,7 +736,7 @@ export class SessionManager extends EventEmitter {
   /** How to plan a task at a set time; set by the app. */
   schedulesPrompt: () => string = () => '';
   /** What an agent is told about Cross-check; set by the app. */
-  crossCheckPrompt: (agent: AgentKind) => string = () => '';
+  crossCheckPrompt: (agent: AgentKind, of?: Pick<HubSession, 'team' | 'openedBy'>) => string = () => '';
   /** Lines a message up for an instance (set by main); used to bring a continued Codex chat's instructions up to date. */
   lineUp: (id: string, text: string, from: string) => void = () => {};
   /** Whether a chat may go on by itself after a restart; set by the app. */
@@ -1085,7 +1086,7 @@ export class SessionManager extends EventEmitter {
     // A Cross-check and a role that only reads may not start other chats or tasks, which would not be held to reading.
     const readOnly = !!e.meta.reviewerOf || !!e.meta.role?.readOnly;
     const opener = (!e.meta.openedBy || !!e.meta.openedBy.byUser) && !e.meta.team && !readOnly;
-    const opens = (opener ? this.openChatsPrompt() + this.noProjectPrompt(e.meta.cwd) : '') + (readOnly ? '' : this.crossCheckPrompt(agent) + this.schedulesPrompt()) + (this.projectNotes() ? notesPrompt(process.platform === 'win32') : '') + rolePrompt(e.meta.role) + this.originPrompt(e.meta);
+    const opens = (opener ? this.openChatsPrompt() + this.noProjectPrompt(e.meta.cwd) : '') + (readOnly ? '' : this.crossCheckPrompt(agent, e.meta) + this.schedulesPrompt()) + (this.projectNotes() ? notesPrompt(process.platform === 'win32') + talkPrompt(process.platform === 'win32') : '') + rolePrompt(e.meta.role) + this.originPrompt(e.meta);
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
     const trustDirs = codex && this.claudeTrust() ? [...new Set([this.runDir(e.meta), path.resolve(e.meta.cwd)])] : [];
     // Gemini: iAgentHub's instructions are in a folder of the chat's own that agy reads at every start, also when a
@@ -2215,12 +2216,13 @@ export class SessionManager extends EventEmitter {
     return [...this.entries.values()].filter((e) => e.proc).length;
   }
 
-  killAll() {
+  /** `remember`: the chats that were open are offered (or opened) again at the next start. */
+  killAll(remember = true) {
     // Closing calls this twice (window close, then quit); only the first call knows what was open.
     const first = !this.closing;
     this.closing = true;
     for (const e of this.entries.values()) {
-      if (first && e.meta.managed) e.meta.openAtExit = this.wasRunning(e);
+      if (first && e.meta.managed) e.meta.openAtExit = remember && this.wasRunning(e);
       try {
         e.proc?.kill();
       } catch {

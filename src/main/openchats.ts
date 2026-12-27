@@ -45,7 +45,7 @@ export function openedPrompt(opener: string, name: string, task: string, separat
     (separate
       ? 'You work in your own Git worktree on your own branch. When the task is done, commit your changes there (git add -A, then git commit).\n'
       : 'You work in the same folder as that chat, at the same time as it: change only what your task is about.\n') +
-    'End with a short report: what you did, which files, how to check it, and what is open. ' +
+    'Do not push, make a release or deploy: that chat does it, once for everything. End with a short report: what you did, which files, how to check it, and what is open. ' +
     'If something is unclear or can not be done, do not guess: end your turn with your question. ' +
     `Your answers go to "${opener}", and the next messages to you come from it.\n\n` +
     `Task:\n${task}`
@@ -56,13 +56,13 @@ export function openedPrompt(opener: string, name: string, task: string, separat
  * The first message of a chat the user opened from another one (New chat from here): what was said there, so it
  * knows where things stand, and then the user's own message, if any.
  */
-export function fromChatPrompt(from: string, said: string, file: string | undefined, message: string): string {
+export function fromChatPrompt(from: string, said: string, readAll: string | undefined, message: string): string {
   const head =
     `This chat was opened by the user from the chat "${from}" in iAgentHub, to go on from there.` +
     (said
       ? ` What was said there at the end (the user and the agent, oldest first, long messages shortened):\n\n---\n${said}\n---\n`
       : ' That chat has no messages yet.\n') +
-    (file ? `\nThe whole conversation is in the file ${file}; read it only if you need more.\n` : '');
+    (readAll ? `\n${readAll}\n` : '');
   return message.trim()
     ? `${head}\nThe user's message:\n${message.trim()}`
     : `${head}\nAnswer with a short summary of where things stand (three to five sentences, in the language the user wrote in), then wait for the user.`;

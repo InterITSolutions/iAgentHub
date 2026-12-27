@@ -1,8 +1,16 @@
 # Changelog
 
-## 1.6.117 (26 Dec 2026)
+## 1.6.117 (27 Dec 2026)
 
 - Search in the list of chats and in Past conversations no longer closes iAgentHub when there are very big conversations (hundreds of MB): they are read in small parts instead of whole, and typing on stops the search before it
+- Closing iAgentHub with open chats asks what happens with them: Close and reopen next time opens all of them again by themselves at the next start, each with its conversation; Close all opens none
+- Updating closes the open chats and opens them again by itself, on Windows and on the Mac; one that was in the middle of its work goes on
+- Mac: a new version installs with one click. It is downloaded, checked, put in place of the old one and opened, without the disk image. If the new one can not be opened, the old one comes back
+- Cross-check holds only commands that really push, release or deploy. A search, a script, a commit message or a file that only speaks of a push goes on
+- Cross-check uses the same checking chat every time, also after a restart, and after a fix it looks only at the fix. It stops the work only for real problems; what passed is remembered
+- Teams: workers, and chats another chat opened, no longer push, release or deploy. They report to the manager (or the chat that opened them), which sends everything out after one check
+- Every agent can read what was said in the other chats of the project, whole and with a search. Tell a Codex chat to look at what you did with Claude, and it can; + Agent and New chat from here use it too
+- Sync files: the folders dist and release, or folders in them, can be kept the same on both computers. Choose them under Project files kept the same in Settings → Devices
 - Keeping both versions of a big conversation when two computers changed it no longer stops iAgentHub for seconds
 - The log notes the graphics card a few seconds after the start; before, it always said that it was off
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { DevicePeer, DevicesState, Prefs, SyncOptions } from '../shared/types';
+import type { BuildFolder, DevicePeer, DevicesState, Prefs, SyncOptions } from '../shared/types';
 import { errorText, hub } from './api';
 import { ConfirmButton, Toggle } from './ui';
 import { dateLabel } from './util';
@@ -369,7 +369,7 @@ export function DevicesPanel({ prefs, onPrefs }: { prefs?: Prefs; onPrefs?: (p: 
           <h3 className="setup-h">Project files kept the same</h3>
           <p className="set-desc">
             The files of these folders are kept the same on both computers, in both directions, each time they sync and before a conversation continues here. Left out: .git,
-            node_modules, dist, release and similar build folders. A file that a sync replaces or removes goes to the sync trash first, so nothing is lost.
+            node_modules and similar build folders, and the folders dist and release until you choose them. A file that a sync replaces or removes goes to the sync trash first, so nothing is lost.
           </p>
           {st.files.map((f) => (
             <div key={f.peerId + f.local} className={`tool-row ${f.lastError ? 'missing' : 'ok'} dev-peer`}>
@@ -388,6 +388,7 @@ export function DevicesPanel({ prefs, onPrefs }: { prefs?: Prefs; onPrefs?: (p: 
                       .join(' · ')}
                 </div>
                 {f.lastError && !f.progress && <div className="git-error">{f.lastError}</div>}
+                <BuildFolders f={f} />
               </div>
               <ConfirmButton
                 label="Stop"
@@ -413,6 +414,84 @@ export function DevicesPanel({ prefs, onPrefs }: { prefs?: Prefs; onPrefs?: (p: 
         here. Nothing is deleted by a sync: files it replaces or removes are kept in the app folder, under sync-trash.
       </p>
       {!st.secure && <div className="git-error">This system can not encrypt the pairing keys, so they are stored in plain form in the app folder.</div>}
+      {error && <div className="git-error">{error}</div>}
+    </div>
+  );
+}
+
+/** The dist and release folders of a synced project: left out, unless the user keeps finished packages there. */
+function BuildFolders({ f }: { f: DevicesState['files'][number] }) {
+  const [list, setList] = useState<BuildFolder[] | null>(null);
+  const [on, setOn] = useState<string[]>([]);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const run = async (what: string, fn: () => Promise<void>) => {
+    setBusy(what);
+    setError('');
+    try {
+      await fn();
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setBusy('');
+  };
+  const inside = (p: string) => on.some((a) => p.toLowerCase().startsWith(`${a.toLowerCase()}/`));
+  const has = (p: string) => on.some((a) => a.toLowerCase() === p.toLowerCase()) || inside(p);
+  const size = (x?: BuildFolder['here']) => (x ? `${x.more ? 'more than ' : ''}${x.files.toLocaleString('en')} file${x.files === 1 ? '' : 's'}, ${bytesLabel(x.bytes)}` : 'not there');
+  return (
+    <div className="set-desc build-folders">
+      {f.also?.length ? `Also kept the same: ${f.also.join(', ')}. ` : 'The folders dist and release are left out. '}
+      {!list && (
+        <button
+          className="link-btn"
+          disabled={!!busy}
+          onClick={() =>
+            void run('look', async () => {
+              setOn(f.also ?? []);
+              setList(await hub.devicesBuildFolders(f.peerId, f.local));
+            })
+          }
+        >
+          {busy ? 'Looking on both computers…' : 'Choose…'}
+        </button>
+      )}
+      {list && (
+        <div>
+          {!list.length && 'This project has no dist or release folder with files on either computer.'}
+          {list.map((x) => (
+            <label key={x.path} className="build-folder" style={{ paddingLeft: x.path.split('/').length > 1 ? 18 : 0 }}>
+              <input
+                type="checkbox"
+                checked={has(x.path)}
+                disabled={!!busy || inside(x.path)}
+                onChange={(e) => setOn(e.target.checked ? [...on, x.path] : on.filter((a) => a.toLowerCase() !== x.path.toLowerCase()))}
+              />
+              <span>
+                <code>{x.path}</code> · here {size(x.here)} · on {f.peerName} {size(x.there)}
+              </span>
+            </label>
+          ))}
+          <div className="build-actions">
+            {list.length > 0 && (
+              <button
+                className="btn small"
+                disabled={!!busy}
+                onClick={() =>
+                  void run('save', async () => {
+                    await hub.devicesSetBuildFolders(f.peerId, f.local, on);
+                    setList(null);
+                  })
+                }
+              >
+                {busy === 'save' ? 'Reading the files…' : 'Keep these the same'}
+              </button>
+            )}
+            <button className="btn small ghost" disabled={!!busy} onClick={() => setList(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
       {error && <div className="git-error">{error}</div>}
     </div>
   );

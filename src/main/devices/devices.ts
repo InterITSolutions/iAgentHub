@@ -48,7 +48,7 @@ import {
 import { checkWorkHere, folderLabel, isHome, noEditsHere, topOf, workReady, type WorkAt } from './handover';
 import { behindServer, gitState, hasGit, hasRemote, onServer, pullRepo, runGit } from './gitsync';
 import { chatRepo, cleanPlace, cleanUrl, inProject, listRepos, placeOf, maybeSame, repoAt, repoKey, sameFolder, type ChatPlace, type Repo } from './place';
-import { dropEmptyParents, fileIn, folderProblem, hashFile, PART, readPiece, scanFolder, sizeLabel, stash, stateKey, type FolderState, type FState } from './filesync';
+import { cleanAlso, dropEmptyParents, fileIn, folderProblem, hashFile, leftOutFolders, type LeftOut, PART, readPiece, scanFolder, sizeLabel, stash, stateKey, type FolderState, type FState } from './filesync';
 
 /**
  * Settings → Devices: iAgentHub on the user's other computers, in the same network or over a VPN.
@@ -567,6 +567,7 @@ export class DeviceManager extends EventEmitter {
           remote,
           count: f.count,
           bytes: f.bytes,
+          also: f.also,
           lastSync: f.lastSync,
           lastResult: f.lastResult,
           lastError: f.lastError,
@@ -1628,10 +1629,22 @@ export class DeviceManager extends EventEmitter {
         const st = await this.scanPair(peerId, folder);
         return { files: st.files };
       }
+      case 'files-left': {
+        const folder = this.servedFolder(peerId, a.folder);
+        if (!folder) throw new Error('FILES_OFF');
+        return { list: await leftOutFolders(folder) };
+      }
+      case 'files-also': {
+        const folder = this.servedFolder(peerId, a.folder);
+        if (!folder) throw new Error('FILES_OFF');
+        const also = await this.applyAlso(peerId, folder, cleanAlso(a.also));
+        this.emit('notice', `${this.peer(peerId)?.name ?? 'The other computer'} chose which build folders of ${path.basename(folder)} are kept the same: ${also.length ? also.join(', ') : 'none'}.`);
+        return { also };
+      }
       case 'files-read': {
         const folder = this.servedFolder(peerId, a.folder);
         if (!folder) throw new Error('FILES_OFF');
-        const abs = fileIn(folder, a.rel);
+        const abs = fileIn(folder, a.rel, this.folderState(peerId, folder, this.data.files[peerId]?.[folder] ?? '').also);
         if (!abs) throw new Error('Not a file of this folder.');
         const s = await fsp.lstat(abs);
         if (!s.isFile()) throw new Error('Not a file of this folder.');
@@ -3075,6 +3088,76 @@ export class DeviceManager extends EventEmitter {
     return this.getState();
   }
 
+  /** The list of chosen build folders of a synced folder, once this computer can really sync them (not too many, not too big). */
+  private async applyAlso(peerId: string, local: string, also: string[]): Promise<string[]> {
+    const f = this.folderState(peerId, local, this.data.files[peerId]?.[local] ?? '');
+    const before = f.also;
+    f.also = also.length ? also : undefined;
+    try {
+      await this.scanPair(peerId, local);
+    } catch (e) {
+      f.also = before;
+      // What was read of them so far goes from the list again.
+      await this.scanPair(peerId, local).catch(() => {});
+      this.saveFolder(f);
+      throw new Error(`${path.basename(local)} on ${this.name}: ${(e as Error).message}`);
+    }
+    this.saveFolder(f);
+    this.changed();
+    return also;
+  }
+
+  private filePair(peerId: string, local: string): { l: Live; remote: string; name: string } {
+    const remote = this.data.files[peerId]?.[local];
+    const name = this.peer(peerId)?.name ?? 'the other computer';
+    if (remote === undefined) throw new Error('The files of this folder are not kept the same any more.');
+    const l = this.live.get(peerId);
+    if (!l || l.ch.isClosed) throw new Error(`${name} is not connected right now. Choose these folders while both computers are on and connected.`);
+    return { l, remote, name };
+  }
+
+  private tooOld(e: unknown, name: string): Error {
+    const m = (e as Error).message;
+    return new Error(m === 'Unknown request.' ? `Update iAgentHub on ${name} first: choosing dist and release folders needs version 1.6.117 or later there too.` : m === 'FILES_OFF' ? `${name} does not keep the files of this folder the same any more.` : m);
+  }
+
+  /** From the window: the dist and release folders of a synced folder, on both computers. */
+  async buildFolders(peerId: string, local: string): Promise<{ path: string; here?: LeftOut; there?: LeftOut }[]> {
+    const { l, remote, name } = this.filePair(peerId, local);
+    const [here, there] = await Promise.all([
+      leftOutFolders(local),
+      this.request<{ list: LeftOut[] }>(l, 'files-left', { folder: remote }, 60_000).then((r) => (Array.isArray(r?.list) ? r.list : [])).catch((e) => Promise.reject(this.tooOld(e, name))),
+    ]);
+    const all = new Map<string, { path: string; here?: LeftOut; there?: LeftOut }>();
+    for (const x of here) all.set(x.path.toLowerCase(), { path: x.path, here: x });
+    for (const x of there) {
+      if (!cleanAlso([x?.path]).length) continue;
+      const k = x.path.toLowerCase();
+      all.set(k, { ...(all.get(k) ?? { path: x.path }), there: { path: x.path, files: Number(x.files) || 0, bytes: Number(x.bytes) || 0, more: x.more === true || undefined } });
+    }
+    return [...all.values()].sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  /** From the window: which of them are kept the same from now on, on both computers. */
+  async setBuildFolders(peerId: string, local: string, list: string[]): Promise<DevicesState> {
+    const { l, remote, name } = this.filePair(peerId, local);
+    const also = cleanAlso(list);
+    const before = this.folderState(peerId, local, remote).also ?? [];
+    try {
+      await this.request(l, 'files-also', { folder: remote, also }, 10 * 60_000);
+    } catch (e) {
+      throw this.tooOld(e, name);
+    }
+    try {
+      await this.applyAlso(peerId, local, also);
+    } catch (e) {
+      await this.request(l, 'files-also', { folder: remote, also: before }, 10 * 60_000).catch(() => {});
+      throw e;
+    }
+    void this.syncFiles(peerId, true, local).catch(() => {});
+    return this.getState();
+  }
+
   /** The other computer asks to keep the files of `folder` (here) the same as `theirs` (there). */
   private async filesOnRequest(peerId: string, folder: string, theirs: string) {
     const problem = folderProblem(folder) ?? folderProblem(theirs) ?? this.localFolderProblem(peerId, folder);
@@ -3184,7 +3267,7 @@ export class DeviceManager extends EventEmitter {
       const del: string[] = [];
       const marks: string[] = [];
       for (const [rel, ts] of Object.entries(theirs)) {
-        if (!ts || typeof ts.s !== 'number' || typeof ts.h !== 'string' || !fileIn(local, rel)) continue;
+        if (!ts || typeof ts.s !== 'number' || typeof ts.h !== 'string' || !fileIn(local, rel, f.also)) continue;
         const m = f.files[rel];
         if (m && ts.s <= m.s) continue;
         if (m && m.h === ts.h && !!m.d === !!ts.d) continue;
@@ -3200,7 +3283,7 @@ export class DeviceManager extends EventEmitter {
           for (const rel of del) {
             const ts = theirs[rel];
             const m = f.files[rel];
-            const abs = fileIn(local, rel);
+            const abs = fileIn(local, rel, f.also);
             if (!abs || !m || m.d || ts.s <= m.s) continue;
             try {
               const cur = await fsp.stat(abs).catch(() => null);
@@ -3228,7 +3311,7 @@ export class DeviceManager extends EventEmitter {
         i++;
         progress(`Getting files from ${name}: ${i} of ${need.length}`);
         const ts = theirs[rel];
-        const abs = fileIn(local, rel);
+        const abs = fileIn(local, rel, f.also);
         if (!abs) continue;
         const tmp = abs + PART;
         try {

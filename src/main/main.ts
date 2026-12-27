@@ -60,11 +60,12 @@ import { IMonitoringManager, type IMonitoringProblems, type MonitoringChangeAsk,
 import { UpdateChecker } from './updates';
 import { CodexUpdater } from './codexupdate';
 import { ScheduleManager } from './schedules';
-import { ProjectNotes } from './notes';
+import { ProjectNotes, projectKey } from './notes';
 import { branchInfo, mergeBranch, removeCopy } from './team';
 import { managerPrompt, TeamManager } from './teams';
 import { OpenChats, fromChatPrompt, openChatsPrompt, type Ask } from './openchats';
 import { ChatManager, conversationFile, recentTurns, turnsText } from './chats';
+import { readAllOf, talkAnswer, talkList } from './talk';
 import { agentChoiceLabel, AGENT_KINDS, AGENT_LABEL, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
 import type { AccessMaintSnapshot, AgentKind, AgentRole, IMonitoringWatch, MovePreview, MoveResult, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
@@ -297,19 +298,52 @@ function showNotice(title: string, body: string) {
   n.show();
 }
 
+/** The chats of the last run are being opened again by themselves, so the window does not ask about them. */
+let reopening = false;
+
+/** What the user chose for the open chats when closing: true to open them again at the next start. */
+function closeChats(remember: boolean) {
+  quitting = true;
+  if (remember && manager?.aliveCount()) prefs.set({ reopenOnce: true });
+  manager?.killAll(remember);
+}
+
 function confirmQuit() {
   const alive = manager?.aliveCount() ?? 0;
   if (!alive || !win) return true;
   focusWindow();
-  return dialog.showMessageBoxSync(win, {
+  const answer = dialog.showMessageBoxSync(win, {
     type: 'question',
-    buttons: ['Close all', 'Cancel'],
-    defaultId: 1,
-    cancelId: 1,
+    buttons: ['Close and reopen next time', 'Close all', 'Cancel'],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
     title: 'Close iAgentHub',
     message: alive === 1 ? '1 instance is open' : `${alive} instances are open`,
-    detail: 'Closing the app closes every session in it. You can continue each one later from the list.',
-  }) === 0;
+    detail:
+      'Closing the app closes every session in it.\n\nClose and reopen next time: iAgentHub remembers which ones are open and opens them again at the next start, each with its conversation.\n\nClose all: none opens by itself. You can continue each one from the list.',
+  });
+  if (answer !== 0 && answer !== 1) return false;
+  closeChats(answer === 0);
+  return true;
+}
+
+/** Before an update closes the app: what happens with the open chats. Null: not now. */
+function askUpdate(): boolean | null {
+  const alive = manager?.aliveCount() ?? 0;
+  if (!alive || !win) return true;
+  focusWindow();
+  const answer = dialog.showMessageBoxSync(win, {
+    type: 'question',
+    buttons: ['Install and reopen them', 'Install and close them', 'Cancel'],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+    title: 'Install the new version',
+    message: alive === 1 ? '1 instance is open' : `${alive} instances are open`,
+    detail: `iAgentHub downloads the new version, closes and opens again. The open instances can be opened again by themselves then, each with its conversation${prefs.data.restoreContinue !== false ? '; one that was in the middle of its work goes on' : ''}.`,
+  });
+  return answer === 0 ? true : answer === 1 ? false : null;
 }
 
 /** Windows besides the main one: chats moved out of it, or the overview on its own (on a second screen, say). */
@@ -934,8 +968,8 @@ if ((!worker && !app.requestSingleInstanceLock({ quitForUpdate })) || quitForUpd
 } else {
   app.on('second-instance', (_e, argv, data) => {
     if ((data as { quitForUpdate?: boolean } | null)?.quitForUpdate || argv.includes(QUIT_FOR_UPDATE)) {
+      if (manager) closeChats(true);
       quitting = true;
-      manager?.killAll();
       app.quit();
       return;
     }
@@ -1123,7 +1157,7 @@ async function init() {
   manager.openChatsPrompt = openChatsPrompt;
   // A chat in No project is told it can be moved into a project when the user asks.
   manager.noProjectPrompt = (cwd) => (inFolder(cwd, path.join(storage.dataDir, 'No project')) ? moveChatPrompt(process.platform === 'win32') : '');
-  manager.crossCheckPrompt = (agent) => crossChecks?.prompt(agent) ?? '';
+  manager.crossCheckPrompt = (agent, of) => crossChecks?.prompt(agent, of) ?? '';
   manager.schedulesPrompt = schedulesPrompt;
   manager.lineUp = (id, text, from) => {
     try {
@@ -1482,6 +1516,8 @@ async function init() {
   crossChecks = new CrossChecks({
     enabled: () => !!prefs.data.crossCheck,
     sessions: manager,
+    reopen: (id) => reopenForMessage(id),
+    file: path.join(hubDir, 'crosscheck.json'),
     queue: (id, text, from) => {
       try {
         autopilot.add(id, { text, from });
@@ -1598,7 +1634,7 @@ async function init() {
         if (why) return { decision: 'deny', reason: why };
       }
       // Cross-check: the chat that checks only reads, and the one that wrote waits for it before a push or deploy.
-      const c = crossChecks.guard(hubId, tool, (p.tool_input ?? {}) as Record<string, unknown>);
+      const c = crossChecks.guard(hubId, tool, (p.tool_input ?? {}) as Record<string, unknown>, typeof p.cwd === 'string' ? p.cwd : undefined);
       if (!g) return c;
       return Promise.resolve(c).then((r) => (r?.decision === 'deny' ? r : g), () => g);
   };
@@ -1755,7 +1791,7 @@ async function init() {
       if (accessWaiting.size || guardAsks.size) waitingOnDesktop('An iAgentHub request');
     });
     hooks.ready = true;
-    if (prefs.data.restoreMode === 'auto' && manager.restoreList().length) manager.restoreAll(140, 38, prefs.data.restoreContinue !== false);
+    if (takeReopen()) reopenAll();
     service.recordStart();
     return;
   }
@@ -1764,8 +1800,9 @@ async function init() {
   applyBackground();
   createWindow();
   app.on('activate', focusWindow);
-  if (prefs.data.restoreMode === 'auto' && manager.restoreList().length) {
-    win?.webContents.once('did-finish-load', () => setTimeout(() => manager.restoreAll(140, 38, prefs.data.restoreContinue !== false), 400));
+  if (takeReopen()) {
+    reopening = true;
+    win?.webContents.once('did-finish-load', () => setTimeout(reopenAll, 400));
   }
 
   // Development aid: start an instance on launch, e.g. IAGENTHUB_TEST_CREATE='{"cwd":"C:/x","prompt":"..."}'
@@ -1783,6 +1820,19 @@ async function init() {
       console.error('[test] create failed', e);
     }
   }
+}
+
+/** Whether the chats of the last run open by themselves now: always (Settings), or this once (an update, or chosen when closing). */
+function takeReopen(): boolean {
+  const once = prefs.data.reopenOnce === true;
+  if (once) prefs.set({ reopenOnce: undefined });
+  return (once || prefs.data.restoreMode === 'auto') && manager.restoreList().length > 0;
+}
+
+function reopenAll() {
+  const failed = manager.restoreAll(140, 38, prefs.data.restoreContinue !== false);
+  reopening = false;
+  if (failed.length) showNotice('Some chats could not be opened again', failed.join('; ').slice(0, 300));
 }
 
 function createWindow() {
@@ -2877,6 +2927,12 @@ async function handleNotes(c: AccessCall & { method: string }): Promise<{ status
   const me = manager.list().find((x) => x.id === c.hubId && x.managed);
   if (!me || !notes || !manager.notesTokenMatches(c.hubId, token))
     return { status: 403, text: 'Only a chat started in iAgentHub can use project notes. Send the headers X-iAgentHub-Id and X-iAgentHub-Notes.' };
+  if (c.route === '/notes/chats' || c.route === '/notes/chat') {
+    // Only chats of the same project; a Cross-check's own talk is nothing to go on with.
+    const project = projectKey(me.cwd);
+    const others = manager.list().filter((x) => x.managed && x.id !== me.id && !x.reviewerOf && projectKey(x.cwd) === project);
+    return c.route === '/notes/chats' ? { status: 200, text: talkList(others, displayName) } : talkAnswer(others, c.query, displayName);
+  }
   if (c.method === 'GET') return { status: 200, text: notes.answer(me.cwd, { query: c.query.get('q') ?? undefined, all: c.query.get('all') === '1' }) };
   if (c.route === '/notes/delete') {
     const h = c.headers['x-id'];
@@ -3455,10 +3511,9 @@ function registerIpc() {
   ipcMain.handle('hub:updates', (_e, check?: boolean) => (check ? updates.check() : updates.state()));
   ipcMain.handle('hub:updateInstall', () => {
     if (worker) throw new Error('Remove the worker in General before installing an update.');
-    return updates.install(() => {
-      quitting = true;
-      manager.killAll();
-    });
+    const remember = updates.state().restarts ? askUpdate() : true;
+    if (remember === null) return updates.state();
+    return updates.install(() => closeChats(remember));
   });
   ipcMain.handle('hub:projectNotes', () => notes.groups());
   ipcMain.handle('hub:addProjectNote', (_e, project: string, name: string, text: string) => {
@@ -3746,8 +3801,8 @@ function registerIpc() {
     return access.install(part, (l) => send('hub:setupLog', l));
   });
   ipcMain.handle('hub:accessOpenInRdm', (_e, id: string) => access.openInRdm(String(id)));
-  ipcMain.handle('hub:restoreList', () => manager.restoreList());
-  ipcMain.handle('hub:cutOffList', () => manager.cutOffList());
+  ipcMain.handle('hub:restoreList', () => (reopening ? [] : manager.restoreList()));
+  ipcMain.handle('hub:cutOffList', () => (reopening ? [] : manager.cutOffList()));
   ipcMain.handle('hub:restoreAll', (_e, cols: number, rows: number, goOn: boolean) => {
     const failed = manager.restoreAll(cols, rows, goOn === true);
     if (failed.length) throw new Error(`Could not reopen: ${failed.join('; ')}`);
@@ -3837,7 +3892,7 @@ function registerIpc() {
       if (file) said = turnsText(recentTurns(file, from.agent ?? 'claude'), 12_000);
     }
     const label = displayName(from);
-    const prompt = o.context === false ? String(o.message ?? '').trim() || undefined : fromChatPrompt(label, said, file, String(o.message ?? ''));
+    const prompt = o.context === false ? String(o.message ?? '').trim() || undefined : fromChatPrompt(label, said, file ? readAllOf(from.id) : undefined, String(o.message ?? ''));
     const id = manager.create({
       agent,
       cwd: from.worktreePath || from.cwd,
@@ -3864,6 +3919,10 @@ function registerIpc() {
   );
   ipcMain.handle('hub:setChatPlace', (_e, id: string, c: { folder?: string; clone?: boolean; keep?: boolean }) =>
     setChatPlace(String(id ?? ''), { folder: typeof c?.folder === 'string' ? c.folder : undefined, clone: c?.clone === true, keep: c?.keep === true }),
+  );
+  ipcMain.handle('hub:devicesBuildFolders', (_e, peerId: string, local: string) => devices.buildFolders(String(peerId), String(local)));
+  ipcMain.handle('hub:devicesSetBuildFolders', (_e, peerId: string, local: string, list: string[]) =>
+    devices.setBuildFolders(String(peerId), String(local), Array.isArray(list) ? list.map(String) : []),
   );
   ipcMain.handle('hub:devicesPull', (_e, dir: string) => devices.pullHere(String(dir ?? '')));
   ipcMain.handle('hub:takeOverPlan', (_e, where: string) => takeOverPlan(String(where ?? '')));

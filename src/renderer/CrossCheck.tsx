@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AGENT_LABEL, asAgent } from '../shared/agents';
 import type { CrossCheck, HubSession } from '../shared/types';
 import { errorText, hub } from './api';
 import { displayName } from './util';
@@ -17,7 +18,7 @@ export function useCrossChecks(): CrossCheck[] {
   return list;
 }
 
-const agentName = (a: string) => (a === 'codex' ? 'Codex' : 'Claude');
+const agentName = (a: string) => AGENT_LABEL[asAgent(a)];
 /** A check that passed stays shown this long. */
 const SHOW_PASSED_MS = 2 * 60_000;
 
@@ -55,7 +56,7 @@ export function CrossCheckBar({ s, checks, sessions, onSelect, onError }: { s: H
       </div>
     );
   }
-  if (!mine || !(mine.status === 'checking' || mine.status === 'failed' || passedLately)) return null;
+  if (!mine || !(mine.status === 'checking' || mine.status === 'failed' || mine.status === 'held' || passedLately)) return null;
   const by = agentName(mine.reviewerAgent);
   const anyway = () => void hub.crossCheckAnyway(s.id).catch((e) => onError(errorText(e)));
   return (
@@ -69,7 +70,12 @@ export function CrossCheckBar({ s, checks, sessions, onSelect, onError }: { s: H
         )}
         {mine.status === 'failed' && (
           <>
-            <b>Cross-check found problems</b> before {mine.what}. {agentName(s.agent ?? 'claude')} got the list and fixes them; the next try is checked again.
+            <b>Cross-check found problems</b> before {mine.what}. {agentName(s.agent ?? 'claude')} got the list and fixes them; then only the fixes are checked.
+          </>
+        )}
+        {mine.status === 'held' && (
+          <>
+            <b>{s.team ? 'The manager sends the work out.' : 'The chat that opened this one sends the work out.'}</b> This chat wanted to do {mine.what} itself and was told to report instead.
           </>
         )}
         {mine.status === 'passed' && (
@@ -84,8 +90,8 @@ export function CrossCheckBar({ s, checks, sessions, onSelect, onError }: { s: H
         </button>
       )}
       {mine.status !== 'passed' && (
-        <button className="btn small" onClick={anyway} title={`Let ${mine.what} go out without waiting for the check`}>
-          Push anyway
+        <button className="btn small" onClick={anyway} title={mine.status === 'held' ? `Let this chat do ${mine.what} itself this once` : `Let ${mine.what} go out without waiting for the check`}>
+          {mine.status === 'held' ? 'Let it' : 'Push anyway'}
         </button>
       )}
     </div>

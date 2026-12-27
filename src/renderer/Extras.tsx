@@ -789,13 +789,13 @@ function UpdateButton({ u }: { u: UpdateState }) {
         <span className="us-bar">
           <i style={{ width: `${u.downloading}%` }} />
         </span>
-        {u.downloading < 100 ? `${u.downloading}%` : 'Starting the installer…'}
+        {u.downloading < 100 ? `${u.downloading}%` : 'Installing…'}
       </span>
     );
   return (
     <>
-      <button className="btn small primary" title={err || undefined} onClick={() => void hub.updateInstall().catch((e) => setErr(errorText(e)))}>
-        {u.canInstall ? (navigator.platform.startsWith('Win') ? 'Install and restart' : 'Download') : 'Open the release'}
+      <button className="btn small primary" title={err || undefined} onClick={() => { setErr(''); void hub.updateInstall().catch((e) => setErr(errorText(e))); }}>
+        {u.canInstall ? (u.restarts ? 'Install and restart' : 'Download') : 'Open the release'}
       </button>
     </>
   );
@@ -809,7 +809,7 @@ export function UpdateBanner({ onDetails }: { onDetails: () => void }) {
   return (
     <div className="update-bar" role="status">
       <span>
-        iAgentHub {u.latest} is available. You have {u.current}.
+        iAgentHub {u.latest} is available. You have {u.current}.{u.error && <span className="err-text"> {u.error}</span>}
       </span>
       <button className="btn small ghost" onClick={onDetails}>
         What’s new

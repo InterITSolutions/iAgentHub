@@ -6,6 +6,7 @@
 .xc-bar.checking { box-shadow: inset 3px 0 0 var(--working); }
 .xc-bar.failed { box-shadow: inset 3px 0 0 var(--error); background: color-mix(in srgb, var(--error) 6%, var(--ink-1)); }
 .xc-bar.passed { box-shadow: inset 3px 0 0 var(--idle); }
+.xc-bar.held { box-shadow: inset 3px 0 0 var(--text-3); }
 .xc-bar.reviewer { box-shadow: inset 3px 0 0 var(--focus); }
 .xc-mark { flex: none; color: var(--working); }
 .xc-mark.failed { color: var(--error); }

@@ -566,7 +566,7 @@ function TerminalSection({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partia
       {prefs.notifications !== false && <NoticeRows prefs={prefs} onPrefs={onPrefs} />}
       <SoundsRows prefs={prefs} onPrefs={onPrefs} />
       <StartupRows prefs={prefs} onPrefs={onPrefs} />
-      <Row title="After a restart" desc="What to do with instances that were open when iAgentHub closed.">
+      <Row title="After a restart" desc="What to do with instances that were open when the computer or iAgentHub stopped. After an update, and when you choose Close and reopen next time, they open by themselves.">
         <div className="segmented">
           {(
             [

@@ -396,7 +396,8 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
           <div className="set-desc">
             Before an agent pushes to Git, makes a release or deploys, another agent checks its latest changes: Codex checks Claude's (Gemini when Codex is not
             installed, Claude when neither is), and Claude checks Codex's and Gemini's. The check opens as a chat named Cross-check under the one it checks, only reads, and what it finds
-            goes back to the agent that wrote the code, which fixes it and tries again. You can let one go with Push anyway.
+            goes back to the agent that wrote the code. The same chat is used for every check of that work, and after a fix it looks only at the fix. Only commands that really push, release or
+            deploy are held. In a team the workers report to the manager, and only the manager sends the work out. You can let one go with Push anyway.
           </div>
         </div>
         <div className="set-ctl">

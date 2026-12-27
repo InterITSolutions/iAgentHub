@@ -33,7 +33,7 @@ export type HookHandlers = {
   onChat?: (c: AccessCall) => { status: number; text: string };
   /** An agent reading iMonitoring (/imon, /imon/v1/...). */
   onMonitoring?: (c: AccessCall & { method?: string }) => Promise<{ status: number; text: string }>;
-  /** An agent reading or adding the project's notes (/notes, /notes/delete). */
+  /** An agent reading or adding the project's notes (/notes, /notes/delete), or reading its other chats (/notes/chats, /notes/chat). */
   onNotes?: (c: AccessCall & { method: string }) => Promise<{ status: number; text: string }>;
   /** Claude Code's status line report; the answer is the text it shows. */
   onStatusLine?: (body: string) => string;
@@ -65,7 +65,7 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
       const isReview = route === '/review/request';
       const isSchedules = route.startsWith('/schedules/');
       const isStatus = route === '/status';
-      const isNotes = route === '/notes' || route === '/notes/delete';
+      const isNotes = route === '/notes' || route === '/notes/delete' || route === '/notes/chats' || route === '/notes/chat';
       // Browsers send an Origin header; Claude's curl does not. A web page must never reach these.
       const fromPage = !!req.headers.origin;
       if (

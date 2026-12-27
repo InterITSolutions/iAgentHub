@@ -82,6 +82,7 @@ export function managerPrompt(): string {
     'When the plan limits get high (over about 80%), send no new big tasks, and tell the user. '+
     '4) Bring the work together in your own folder: when a worker\'s part is done, merge its branch into your branch (git merge <branch>) and solve conflicts there. ' +
     'Have a tester check your branch: tell it to merge your branch into its own first. ' +
+    'Only you send work out: workers commit on their own branches and never push, make a release or deploy, and iAgentHub stops them when they try. You push, release or deploy only when the user asks you to, once, when everything is merged and checked. ' +
     `5) When everything is done and checked, and your branch has it all committed, tell iAgentHub: ${c} -X POST ${u}/ready ${h} --data-binary "<what was done, in a few lines>". The user then merges your branch into the project. ` +
     'Keep the user up to date in a few short lines, and ask them when a decision is theirs.'
   );
@@ -93,6 +94,7 @@ export function workerPrompt(teamName: string, w: TeamWorker): string {
     `You are "${w.name}" (${w.role}) in the team "${teamName}" in iAgentHub. A manager agent leads the team and gave you this task.\n\n` +
     (w.area ? `Your part of the code: ${w.area}. Change only that unless the task says otherwise; other workers change the rest at the same time.\n` : '') +
     'You work in your own Git worktree on your own branch. When the task is done, commit your changes there (git add -A, then git commit) and end with a short report: what you did, which files, how to check it, and what is open. ' +
+    'Do not push, make a release or deploy: your manager brings all the work together and sends it out. ' +
     'If something is unclear, you are stuck, or a part can not be done, do not guess: stop and end your turn with your question. It goes to the manager, and the answer comes back to you. ' +
     'The report goes to the manager, and the next messages to you come from the manager.\n\n' +
     `Task:\n${w.task}`

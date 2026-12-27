@@ -448,6 +448,12 @@ export interface DevicePeer {
   openWaiting: number;
 }
 
+export interface BuildFolder {
+  path: string;
+  here?: { files: number; bytes: number; more?: boolean };
+  there?: { files: number; bytes: number; more?: boolean };
+}
+
 export interface DevicesState {
   me: { id: string; name: string; platform: string; addresses: string[]; port: number; listening: boolean; error?: string };
   /** A code shown for pairing, until it expires. */
@@ -485,6 +491,7 @@ export interface DevicesState {
     count: number;
     bytes: number;
     lastSync?: number;
+    also?: string[];
     lastResult?: string;
     lastError?: string;
     /** What it does right now. */
@@ -591,6 +598,8 @@ export interface Prefs {
   restoreMode?: 'ask' | 'auto' | 'off';
   /** Chats that were in the middle of their work go on by themselves when they are reopened (on unless turned off). */
   restoreContinue?: boolean;
+  /** Set when the app closes for an update, or with "Close and reopen next time": the next start opens the chats again without asking, once. */
+  reopenOnce?: boolean;
   /** The first-start setup window was shown and closed. */
   setupSeen?: boolean;
   /** Agent picked first for a new instance. */
@@ -633,8 +642,8 @@ export interface CrossCheck {
   /** The chat that checks them. */
   reviewer?: string;
   reviewerAgent: AgentKind;
-  /** anyway: the user let it go out without (waiting for) the check. */
-  status: 'checking' | 'passed' | 'failed' | 'anyway';
+  /** anyway: the user let it go out without (waiting for) the check. held: a team's worker (or a chat another one opened) leaves it to its manager. */
+  status: 'checking' | 'passed' | 'failed' | 'anyway' | 'held';
   /** What was about to go out: git push, a deploy… */
   what: string;
   command: string;
@@ -1327,6 +1336,8 @@ export interface UpdateState {
   error?: string;
   /** This system can download and start the installer itself. */
   canInstall: boolean;
+  /** It installs by itself and opens again (else a Mac opens the disk image). */
+  restarts?: boolean;
 }
 
 /** Also "llm:<id>": an own LLM (Settings → Own LLM). */
@@ -1865,6 +1876,10 @@ export interface HubApi extends TriggerApi {
   devicesCreateAll(files?: boolean): Promise<DevicesState>;
   /** Keeps the files of a project folder the same on both computers; local null stops it. */
   devicesSyncFiles(peerId: string, remote: string, local: string | null): Promise<DevicesState>;
+  /** The dist and release folders of a folder whose files are kept the same, on both computers. */
+  devicesBuildFolders(peerId: string, local: string): Promise<BuildFolder[]>;
+  /** Which of them are kept the same too. */
+  devicesSetBuildFolders(peerId: string, local: string, list: string[]): Promise<DevicesState>;
   /** Gets the project with Git into a new folder here. */
   devicesCloneFolder(peerId: string, remote: string): Promise<DevicesState>;
   /** An empty project folder here, linked to the other computer's project: the project is got from Git into it. */
