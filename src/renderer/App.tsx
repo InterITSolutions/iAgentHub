@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { RemoteChatPane, RemoteRow } from './RemoteChat';
-import type { DevicesState, RemoteChat, AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt, SharedChat, Team } from '../shared/types';
+import { RemoteChatPane, RemoteRow, RemoteWraps } from './RemoteChat';
+import type { DevicesState, RemoteChat, RemoteWrap, AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt, SharedChat, Team } from '../shared/types';
 import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
 import { TeamBar, TeamPlanModal, WrapUpModal } from './TeamPlan';
 import { SharedChatBar } from './SharedChat';
@@ -860,6 +860,7 @@ type ModalKind = 'new' | 'team' | 'review' | 'history' | 'settings' | 'git' | 's
 export function App({ secondary = false, startId }: { secondary?: boolean; startId?: string } = {}) {
   const [sessions, setSessions] = useState<HubSession[]>([]);
   const [remoteChats, setRemoteChats] = useState<RemoteChat[]>([]);
+  const [remoteWraps, setRemoteWraps] = useState<RemoteWrap[]>([]);
   const [remote, setRemote] = useState<{ peerId: string; id: string } | null>(null);
   const currentRemote = remoteChats.find((c) => c.peerId === remote?.peerId && c.id === remote.id);
   const [selectedId, setSelectedId] = useState<string | null>(startId ?? null);
@@ -955,12 +956,14 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   useEffect(() => {
     void hub.list().then(setSessions);
     void hub.remoteChats().then(setRemoteChats);
+    void hub.remoteWraps().then(setRemoteWraps);
     void hub.hooks().then(setHooks);
     void hub.prefs().then(setPrefs);
     void hub.info().then((i) => setVersion(i.version));
     const offs = [
       hub.onSessions(setSessions),
       hub.onRemoteChats(setRemoteChats),
+      hub.onRemoteWraps(setRemoteWraps),
       hub.onWorkflowNotice(setToast),
       hub.onPrefs(setPrefs),
       hub.onSound(({ kind, volume }) => playSound(kind, volume)),
@@ -1173,6 +1176,15 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
       const failed: TakeOverFailure[] = [];
       let n = 0;
       let first = '';
+      // A team comes over whole or not at all: its manager must not be closed there while work of its workers is not on Git.
+      const teamsHere = new Map(all.map((x) => [x.id, sessions.find((s) => s.id === x.id)?.team] as const));
+      for (const team of new Set([...teamsHere.values()].filter((t) => t?.role === 'manager').map((t) => t!.id))) {
+        const missing = await hub.remoteTeamMissing(where, team);
+        if (!missing) continue;
+        const name = teams.find((t) => t.id === team)?.name ?? 'This team';
+        for (const x of all) if (teamsHere.get(x.id)?.id === team) failed.push({ ...x, error: `${name} on ${where} has work that is not on Git yet: ${missing}. Wrap up and push there puts all of it on Git; then Take over again.`, there: true });
+        plan.groups = plan.groups.map((g) => g.filter((x) => teamsHere.get(x.id)?.id !== team)).filter((g) => g.length);
+      }
       for (const g of plan.groups) {
         const label = g.length === 1 ? g[0].name : `${g[0].name} and ${g.length - 1} more`;
         step.current = `${n + 1} of ${all.length}: ${label}`;
@@ -1216,6 +1228,8 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
       if (again) void lookAgain.current(where, true);
     }
   };
+  // Above the chats here, and also above a chat of that computer while it is open.
+  const wrapsHere = secondary ? null : <RemoteWraps wraps={remoteWraps} open={remote?.id} onOpen={(peerId, id) => setRemote({ peerId, id })} onTakeOver={(where) => void takeAll(where)} onError={setToast} />;
   const lookAgain = useRef(takeAll);
   lookAgain.current = takeAll;
   // Closed there, and iAgentHub ended before they started here: they are offered again.
@@ -1987,7 +2001,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
         <SideResizer />
 
         <main className="main">
-          {remote && <RemoteChatPane key={remote.peerId + remote.id} chat={currentRemote} onClose={() => setRemote(null)} />}
+          {remote && <RemoteChatPane key={remote.peerId + remote.id} chat={currentRemote} top={wrapsHere} onClose={() => setRemote(null)} />}
           {selected && (
             <SessionHeader
               s={selected}
@@ -2079,6 +2093,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
               return t ? <TeamBar team={t} workers={sessions.filter((s) => s.team?.id === t.id && s.team.role === 'worker').length} onWrap={() => setWrapTeam(t.id)} onPlan={() => setPlanTeam(t.id)} onReview={() => setReviewOne(t.managerId)} onError={setToast} /> : null;
             })()}
           {!secondary && <MissedTasksBar onError={setToast} />}
+          {!remote && wrapsHere}
           {restoreItems.length > 0 && (
             <div className="restore-bar">
               <span>
@@ -2242,6 +2257,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
             if (!(await placeFirst(id, setToast))) throw new Error('No folder was chosen.');
             await hub.takeOverAgain(id, sizeRef.current.cols, sizeRef.current.rows);
           }}
+          teamOf={(id) => sessions.find((s) => s.id === id)?.team?.id}
           openDevices={() => {
             setTakeOverReport(null);
             setSettingsSection('devices');

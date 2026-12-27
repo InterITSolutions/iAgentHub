@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import type { RemoteChat, RemoteChatAction } from '../shared/types';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { RemoteChat, RemoteChatAction, RemoteWrap } from '../shared/types';
 import { AgentBadge } from './Agents';
 import { errorText, hub } from './api';
 import { ConfirmButton } from './ui';
@@ -24,6 +24,69 @@ export function RemoteRow({ chat, onOpen, selected }: { chat: RemoteChat; onOpen
         <span className="row-status">{status(chat)}</span>
       </span>
     </button>
+  );
+}
+
+/** Teams on other computers that are wrapped up from here: how far they are, what Cross-check found, and what to do. */
+export function RemoteWraps({ wraps, open, onOpen, onTakeOver, onError }: { wraps: RemoteWrap[]; open?: string; onOpen: (peerId: string, id: string) => void; onTakeOver: (where: string) => void; onError: (m: string) => void }) {
+  const go = (w: RemoteWrap, what: 'stop' | 'anyway') => void hub.remoteWrap(w.peerName, w.id, what, w.check?.at).catch((e) => onError(errorText(e)));
+  return (
+    <>
+      {wraps.map((w) => {
+        const failed = w.step !== 'done' && w.check?.status === 'failed';
+        return (
+          <div key={w.peerId + w.id} className={`rw-bar ${failed ? 'warn' : ''}`} role="status">
+            <div className="rw-line">
+              <span className="rw-text">
+                <strong>
+                  {w.name} on {w.peerName}
+                </strong>{' '}
+                {w.step === 'done'
+                  ? 'All of its work is on Git.'
+                  : failed
+                    ? 'Cross-check found problems before the push. The manager got them and fixes them.'
+                    : w.check
+                      ? 'Wrapping up, 2 of 2: Cross-check looks at it before the push'
+                      : w.step === 'workers'
+                        ? `Wrapping up, 1 of 2: ${w.note || 'the workers hand over'}`
+                        : `Wrapping up, 2 of 2: ${w.note || 'the manager merges and pushes'}`}
+              </span>
+              {w.manager && w.may.chats && w.manager !== open && (
+                <button className="btn small" onClick={() => onOpen(w.peerId, w.manager!)}>
+                  Open the manager
+                </button>
+              )}
+              {w.step === 'done' ? (
+                <button className="btn small primary" onClick={() => onTakeOver(w.peerName)}>
+                  Take over now…
+                </button>
+              ) : null}
+              <button className="btn small ghost" onClick={() => go(w, 'stop')}>
+                {w.step === 'done' ? 'OK' : 'Stop wrapping up'}
+              </button>
+            </div>
+            {failed && (
+              <details>
+                <summary>What it found</summary>
+                <div className="rw-found">{w.check?.answer || 'It gave no reason.'}</div>
+              </details>
+            )}
+            {failed &&
+              (w.may.answers ? (
+                <div className="rw-line">
+                  <span className="rw-text muted">You can also let this push go as it is.</span>
+                  <ConfirmButton label="Push anyway" confirmLabel="Push without the check?" danger onConfirm={() => go(w, 'anyway')} />
+                </div>
+              ) : (
+                <p className="rw-text muted">To let it go from here, turn on “…and answer the agent’s questions in those chats” on {w.peerName} (Settings → Devices).</p>
+              ))}
+            {w.step !== 'done' && !w.may.chats && (
+              <p className="rw-text muted">To read and answer its chats from here, turn on “Let … start chats on this computer” on {w.peerName} (Settings → Devices).</p>
+            )}
+          </div>
+        );
+      })}
+    </>
   );
 }
 
@@ -54,7 +117,7 @@ function useThread(chat?: RemoteChat) {
 const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 /** A chat that runs on another computer, in the main area like any chat: what was said, and a box to write the next message. */
-export function RemoteChatPane({ chat, onClose }: { chat?: RemoteChat; onClose: () => void }) {
+export function RemoteChatPane({ chat, top, onClose }: { chat?: RemoteChat; top?: ReactNode; onClose: () => void }) {
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -111,6 +174,7 @@ export function RemoteChatPane({ chat, onClose }: { chat?: RemoteChat; onClose: 
           <div className="rc-title"><strong>Chat on another computer</strong></div>
           <button className="icon-btn subtle" onClick={onClose} aria-label="Close" title="Back">×</button>
         </header>
+        {top}
         <div className="rc-thread"><p className="rc-gone">This chat is not available any more. It may have closed, or the other computer is not reachable right now.</p></div>
       </section>
     );
@@ -130,12 +194,13 @@ export function RemoteChatPane({ chat, onClose }: { chat?: RemoteChat; onClose: 
         </div>
         <div className="rc-actions">
           <button className="btn ghost small" disabled={busy || chat.status !== 'working'} onClick={() => void act('stop')}>Stop step</button>
-          <ConfirmButton label="Close chat" confirmLabel={`Close on ${chat.peerName}?`} danger disabled={busy} onConfirm={() => void act('close')} />
+          {!chat.team && <ConfirmButton label="Close chat" confirmLabel={`Close on ${chat.peerName}?`} danger disabled={busy} onConfirm={() => void act('close')} />}
           <button className="icon-btn subtle rc-x" onClick={onClose} aria-label="Back to your chats" title="Back to your chats">
             <svg width="11" height="11" viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
           </button>
         </div>
       </header>
+      {top}
 
       <div className="rc-thread" role="log" aria-live="polite">
         <div className="rc-inner">

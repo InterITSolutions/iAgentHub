@@ -82,3 +82,11 @@
 .rc-mic { flex: none; width: 30px; height: 30px; border-radius: 50%; border: none; background: transparent; color: var(--text-3); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
 .rc-mic:hover { color: var(--text); background: var(--ink-3); }
 .rc-mic:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus); }
+
+.rw-bar { display: grid; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--ink-1); font-size: 12.5px; }
+.rw-bar.warn { border-left: 3px solid var(--warn, #d9a441); }
+.rw-line { display: flex; align-items: center; gap: 10px; }
+.rw-line .rw-text { flex: 1; min-width: 0; }
+.rw-bar p { margin: 0; }
+.rw-bar summary { cursor: pointer; }
+.rw-found { margin-top: 6px; max-height: 220px; overflow: auto; white-space: pre-wrap; user-select: text; }

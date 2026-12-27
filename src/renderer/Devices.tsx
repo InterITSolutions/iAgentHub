@@ -521,7 +521,7 @@ function PeerRow({ p, busy, act, prefs, onPrefs }: { p: DevicePeer; busy: string
           />
           <span>Let {p.name} start chats on this computer</span>
         </div>
-        <div className="set-desc">It can read replies, send tasks, stop steps and close the chats it starts. App approvals stay here.</div>
+        <div className="set-desc">It can read replies, send tasks, stop steps and close the chats it starts, and read and write in the chats of a team while it wraps that team up from there. App approvals stay here.</div>
         {p.allowChats && (
           <>
             <div className="folder-row">
@@ -532,7 +532,7 @@ function PeerRow({ p, busy, act, prefs, onPrefs }: { p: DevicePeer; busy: string
               />
               <span>…and answer the agent’s questions in those chats</span>
             </div>
-            <div className="set-desc">This includes trusting folders and allowing agent commands. Server access, Cross-check and other iAgentHub approvals stay here.</div>
+            <div className="set-desc">This includes trusting folders and allowing agent commands. For a team that is wrapped up from there, also Push anyway when Cross-check stops its push. Other iAgentHub approvals stay here.</div>
           </>
         )}
         <div className="folder-row">

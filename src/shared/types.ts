@@ -408,6 +408,27 @@ export interface RemoteChatView {
   queued: number;
   paused?: boolean;
   conversation?: string;
+  /** Of a team that is wrapped up from here: it was not started here, so it is not closed from here either. */
+  team?: boolean;
+}
+
+/** A team on one computer that is wrapped up from another one, as that one sees it. */
+export interface TeamWrapView {
+  id: string;
+  name: string;
+  step: 'workers' | 'manager' | 'done';
+  note?: string;
+  /** The manager's chat there. */
+  manager?: string;
+  /** The Cross-check of the manager's push: still going on, or what it found. */
+  check?: { status: 'checking' | 'failed'; at: number; what: string; by: AgentKind; answer?: string };
+  /** What that computer lets this one do: read and write in its chats, answer its questions and let a push go. */
+  may: { chats: boolean; answers: boolean };
+}
+
+export interface RemoteWrap extends TeamWrapView {
+  peerId: string;
+  peerName: string;
 }
 
 export interface RemoteChat extends RemoteChatView {
@@ -1859,6 +1880,13 @@ export interface HubApi extends TriggerApi {
   devicesUseServices(peerId: string, use: boolean): Promise<DevicesState>;
   remoteChatAnswer(peerId: string, id: string, question: string, choice: number): Promise<void>;
   remoteChats(): Promise<RemoteChat[]>;
+  /** Teams on other computers that are wrapped up from here. */
+  remoteWraps(): Promise<RemoteWrap[]>;
+  onRemoteWraps(cb: (w: RemoteWrap[]) => void): () => void;
+  /** anyway: lets the push that Cross-check (of that time) stopped go out. */
+  remoteWrap(where: string, team: string, what: 'start' | 'stop' | 'anyway', check?: number): Promise<void>;
+  /** What of a team there is not on Git yet, in words; '' when all is, or when it can not be told. */
+  remoteTeamMissing(where: string, team: string): Promise<string>;
   onRemoteChats(cb: (chats: RemoteChat[]) => void): () => void;
   remoteChatStart(peerId: string, input: RemoteChatStart): Promise<string>;
   remoteChatAction(peerId: string, id: string, action: RemoteChatAction, text?: string): Promise<void>;

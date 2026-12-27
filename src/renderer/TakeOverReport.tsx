@@ -28,6 +28,7 @@ export function TakeOverReport({
   forget,
   restart,
   openDevices,
+  teamOf,
 }: {
   data: TakeOverReportData;
   onClose: () => void;
@@ -35,8 +36,10 @@ export function TakeOverReport({
   forget: () => void;
   restart: (id: string) => Promise<void>;
   openDevices: () => void;
+  /** The team of a chat, when it is in one. */
+  teamOf: (id: string) => string | undefined;
 }) {
-  return <DoneReport data={data} onClose={onClose} forget={forget} restart={restart} openDevices={openDevices} />;
+  return <DoneReport data={data} onClose={onClose} forget={forget} restart={restart} openDevices={openDevices} teamOf={teamOf} />;
 }
 
 function DoneReport({
@@ -45,6 +48,7 @@ function DoneReport({
   forget,
   restart,
   openDevices,
+  teamOf,
 }: {
   data: Extract<TakeOverReportData, { kind: 'done' }>;
   onClose: () => void;
@@ -52,6 +56,7 @@ function DoneReport({
   forget: () => void;
   restart: (id: string) => Promise<void>;
   openDevices: () => void;
+  teamOf: (id: string) => string | undefined;
 }) {
   // The same reason for several chats (a worker and the chats it opened on one branch) shows once.
   const groups = useMemo(() => {
@@ -95,6 +100,16 @@ function DoneReport({
     }
   };
 
+  const wrap = async (key: string, team: string) => {
+    set(key, { busy: 'wrap', err: undefined });
+    try {
+      await hub.remoteWrap(data.where, team, 'start');
+      set(key, { busy: undefined, done: true, note: `Started on ${data.where}. How far it is shows above your chats here; when all of it is on Git, Take over again.` });
+    } catch (e) {
+      set(key, { busy: undefined, err: errorText(e) });
+    }
+  };
+
   const total = data.failed.length + (data.notListed ?? 0);
   return (
     <Modal title={`Taken over from ${data.where}`} onClose={onClose} wide>
@@ -108,6 +123,7 @@ function DoneReport({
             const dir = emptyFolder(error);
             const there = list.every((f) => f.there);
             const behind = behindFolder(error);
+            const team = there && /not on Git yet|not pushed|not committed/.test(error) && !/ on this computer has /.test(error) ? list.map((f) => teamOf(f.id)).find(Boolean) : undefined;
             return (
               <div key={error} className={`takeover-group ${st.done ? 'done' : ''}`}>
                 <p className="takeover-why">{error}</p>
@@ -116,6 +132,13 @@ function DoneReport({
                 </p>
                 {st.note && <p className="takeover-note">{st.note}</p>}
                 {st.err && <p className="takeover-note err-text">{st.err}</p>}
+                {team && !st.done && (
+                  <div className="takeover-row">
+                    <button className="btn small primary" title="The workers there hand over, the manager merges and pushes everything once" disabled={!!st.busy} onClick={() => void wrap(error, team)}>
+                      {st.busy === 'wrap' ? 'Starting…' : `Wrap up and push on ${data.where}`}
+                    </button>
+                  </div>
+                )}
                 {behind && !st.fixed && (
                   <div className="takeover-row">
                     <button className="btn small primary" title="git pull, only when nothing here is in the way" disabled={!!st.busy} onClick={() => void pull(error, behind)}>

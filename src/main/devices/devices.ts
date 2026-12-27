@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { safeStorage } from 'electron';
 import { chatFolder, chatInput, chatView, localPath, message, type ChatHost } from './remoteChats';
-import type { AccessRequest, AgentKind, DevicePeer, DevicesState, HubSession, RemoteChat, RemoteChatAction, RemoteChatStart, RemoteChatView, SyncOptions } from '../../shared/types';
+import type { AccessRequest, AgentKind, DevicePeer, DevicesState, HubSession, RemoteChat, RemoteChatAction, RemoteChatStart, RemoteChatView, RemoteWrap, TeamWrapView, SyncOptions } from '../../shared/types';
 import { CODEX_HOME } from '../codex';
 import { computerName } from '../computerName';
 import { accept, connect, type Channel, type Hello, type Me } from './channel';
@@ -225,6 +225,10 @@ interface Live {
   /** That computer lets this one's Telegram see and type into its chats; and those chats. */
   control: boolean;
   controlChats: ControlChat[];
+  /** Teams there that are wrapped up from here. */
+  wraps?: TeamWrapView[];
+  /** What was last said of the teams here that are wrapped up from there. */
+  sentWraps?: string;
   /** Chats there that still run and used this computer's services (their approvals end with them). */
   served: Set<string>;
   /** What was last told to that computer, so the same is not sent again. */
@@ -381,12 +385,44 @@ function readIPv4(): { address: string; broadcast: string }[] {
 
 const platformName = () => (process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux');
 
+/** What another computer says of a team there, taken apart and checked. */
+function wrapView(v: unknown): TeamWrapView | undefined {
+  const w = (v ?? {}) as Partial<TeamWrapView>;
+  const text = (x: unknown, n: number) => (typeof x === 'string' ? x.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').slice(0, n) : '');
+  if (typeof w.id !== 'string' || !UUID_RE.test(w.id) || (w.step !== 'workers' && w.step !== 'manager' && w.step !== 'done')) return undefined;
+  const c = w.check;
+  const check =
+    c && (c.status === 'checking' || c.status === 'failed') && Number.isFinite(c.at)
+      ? { status: c.status, at: Number(c.at), what: text(c.what, 60), by: c.by === 'codex' || c.by === 'gemini' ? c.by : ('claude' as const), answer: text(c.answer, 20_000) || undefined }
+      : undefined;
+  return {
+    id: w.id,
+    name: text(w.name, 60) || 'Team',
+    step: w.step,
+    note: text(w.note, 600) || undefined,
+    manager: typeof w.manager === 'string' && UUID_RE.test(w.manager) ? w.manager : undefined,
+    check,
+    may: { chats: w.may?.chats === true, answers: w.may?.answers === true },
+  };
+}
+
 export class DeviceManager extends EventEmitter {
   private data: Saved;
   private state: Record<string, Record<string, ItemState>> = {};
   private live = new Map<string, Live>();
   // Bound to the peer and this run only. Never restored from sync.
-  private chatRuns = new Map<string, { peerId: string; completed: number; last?: string }>();
+  private chatRuns = new Map<string, { peerId: string; completed: number; last?: string; /** Of this team, wrapped up from there. */ team?: string }>();
+  /** Teams here that another computer wraps up: which one. */
+  private wrapFor = new Map<string, string>();
+  /** The teams here; set by the app. */
+  wraps?: {
+    list(): (Omit<TeamWrapView, 'may'> & { chats: string[] })[];
+    missing(team: string): Promise<string>;
+    start(team: string): Promise<void>;
+    stop(team: string): void;
+    /** Lets the push go that the check of this time stopped. */
+    anyway(team: string, check: number): void;
+  };
   /** Chats here whose question waits on the computer that started them. */
   private askedThere = new Set<string>();
   private chatTimer?: NodeJS.Timeout;
@@ -662,6 +698,7 @@ export class DeviceManager extends EventEmitter {
       throw e;
     }
     if (!p.allowChats) this.clearRuns(peerId);
+    this.pushWraps();
     this.changed();
     return this.getState();
   }
@@ -739,6 +776,7 @@ export class DeviceManager extends EventEmitter {
         this.host.chats.clearQuestion(id);
         this.pushChat(id);
       }
+      this.pushWraps();
       this.changed();
     }
     return this.getState();
@@ -778,12 +816,67 @@ export class DeviceManager extends EventEmitter {
     if (!view) return this.endChat(id);
     const l = this.live.get(run.peerId);
     if (!l || l.ch.isClosed) return;
+    if (run.team) view.team = true;
     if (view.hostApproval) view.reason = this.askedThere.has(id) ? 'Asks you to approve' : 'Waits for approval on ' + this.name;
     view.completed = run.completed;
     const state = JSON.stringify(view);
     if (state === run.last) return;
     run.last = state;
     l.ch.send({ t: 'chat-update', id, chat: view });
+  }
+
+  /** A chat of a team that another computer wraps up. */
+  wrapped(chatId: string): boolean {
+    return !!this.chatRuns.get(chatId)?.team;
+  }
+
+  /**
+   * Tells the computers that wrap up a team here how far it is. When they may use chats here, they also see the chats of
+   * that team while it lasts, as if they had started them.
+   */
+  pushWraps() {
+    const all = this.wraps?.list() ?? [];
+    for (const [team, peerId] of this.wrapFor) if (!all.some((w) => w.id === team) || !this.peer(peerId)) this.wrapFor.delete(team);
+    for (const [id, run] of this.chatRuns)
+      if (run.team && (this.wrapFor.get(run.team) !== run.peerId || !all.some((w) => w.id === run.team && w.chats.includes(id)))) this.endChat(id);
+    for (const [peerId, l] of this.live) {
+      if (l.ch.isClosed) continue;
+      const p = this.peer(peerId);
+      const may = { chats: p?.allowChats === true, answers: p?.allowChats === true && p.allowAnswers === true };
+      const mine = all.filter((w) => this.wrapFor.get(w.id) === peerId);
+      if (may.chats)
+        for (const w of mine)
+          for (const id of w.chats)
+            if (!this.chatRuns.has(id) && this.host.chats.view(id)) {
+              this.chatRuns.set(id, { peerId, completed: 0, team: w.id });
+              this.pushChat(id);
+            }
+      const list: TeamWrapView[] = mine.map(({ chats: _, ...w }) => ({ ...w, may }));
+      const key = JSON.stringify(list);
+      if (key === (l.sentWraps ?? '[]')) continue;
+      l.sentWraps = key;
+      l.ch.send({ t: 'team-wraps', list });
+    }
+  }
+
+  remoteWraps(): RemoteWrap[] {
+    const out: RemoteWrap[] = [];
+    for (const [peerId, l] of this.live) {
+      const p = this.peer(peerId);
+      if (p && !l.ch.isClosed) for (const w of l.wraps ?? []) out.push({ ...w, peerId, peerName: p.name });
+    }
+    return out;
+  }
+
+  /** Wraps up a team on another computer, stops that, or lets its push go. */
+  async wrapThere(peerId: string, team: string, what: string, check?: number) {
+    if (!['start', 'stop', 'anyway'].includes(what)) throw new Error('Unknown request.');
+    await this.chatRequest(peerId, 'team-wrap', { team, what, check });
+  }
+
+  async teamMissing(peerId: string, team: string): Promise<string> {
+    const r = await this.chatRequest<{ missing?: unknown }>(peerId, 'team-missing', { team });
+    return typeof r?.missing === 'string' ? r.missing.slice(0, 1000) : '';
   }
 
   remoteChats(): RemoteChat[] {
@@ -1219,6 +1312,7 @@ export class DeviceManager extends EventEmitter {
       }
       l.pending.clear();
       if (l.chats.size) this.emit('remote-chats');
+      if (l.wraps?.length) this.emit('remote-wraps');
       if (l.serves.access.length || l.served.size) this.emit('services', p.id);
       if (l.control) this.emit('control');
       this.changed();
@@ -1235,6 +1329,8 @@ export class DeviceManager extends EventEmitter {
       run.last = undefined;
       this.pushChat(id);
     }
+    this.pushWraps();
+    if (old?.wraps?.length) this.emit('remote-wraps');
     setTimeout(() => void this.syncWith(p.id).catch(() => {}), 1500);
   }
 
@@ -1279,6 +1375,18 @@ export class DeviceManager extends EventEmitter {
             this.emit('remote-waiting', this.peer(peerId)?.name, chat.reason || 'The agent needs an answer.');
         }
         this.emit('remote-chats');
+        return;
+      }
+      case 'team-wraps': {
+        const before = l.wraps ?? [];
+        l.wraps = (Array.isArray(m.list) ? (m.list as unknown[]) : []).map(wrapView).filter((x): x is TeamWrapView => !!x).slice(0, 20);
+        const name = this.peer(peerId)?.name ?? 'the other computer';
+        for (const w of l.wraps) {
+          const was = before.find((x) => x.id === w.id);
+          if (w.check?.status === 'failed' && (was?.check?.status !== 'failed' || was.check.at !== w.check.at)) this.emit('notice', `${w.name} on ${name}: Cross-check found problems before the push. The manager got them; you can read them here.`);
+          if (was && w.step === 'done' && was.step !== 'done') this.emit('notice', `${w.name} on ${name} is on Git. You can take it over now.`);
+        }
+        this.emit('remote-wraps');
         return;
       }
       case 'ping':
@@ -1425,6 +1533,29 @@ export class DeviceManager extends EventEmitter {
         }
         return { ok: await this.control.say(id, text) };
       }
+      case 'team-missing':
+        return { missing: UUID_RE.test(String(a.team)) ? ((await this.wraps?.missing(String(a.team))) ?? '') : '' };
+      case 'team-wrap': {
+        // As for Take over, being paired is enough to have the work here put on Git; its chats and questions need the switches.
+        const p = this.peer(peerId);
+        const team = String(a.team ?? '');
+        if (!p || !this.wraps || !UUID_RE.test(team)) throw new Error('That team is not there.');
+        const now = this.wraps.list().find((w) => w.id === team);
+        if (a.what === 'start') {
+          if (!now || now.step === 'done') await this.wraps.start(team);
+          this.wrapFor.set(team, peerId);
+          this.emit('notice', `${p.name} wraps up the team ${this.wraps.list().find((w) => w.id === team)?.name ?? ''} here: its work goes to Git.`);
+        } else {
+          if (!now || this.wrapFor.get(team) !== peerId) throw new Error(`This team is not wrapped up from ${p.name}.`);
+          if (a.what === 'stop') this.wraps.stop(team);
+          else if (a.what === 'anyway') {
+            if (p.allowChats !== true || p.allowAnswers !== true) throw new Error(`${this.name} does not let ${p.name} answer questions. Turn it on there in Settings → Devices.`);
+            this.wraps.anyway(team, Number(a.check));
+          } else throw new Error('Unknown request.');
+        }
+        this.pushWraps();
+        return { ok: true };
+      }
       case 'chat-start':
       case 'chat-answer':
       case 'chat-say':
@@ -1484,6 +1615,7 @@ export class DeviceManager extends EventEmitter {
           this.pushChat(id);
           return { ok: true };
         }
+        if (op === 'chat-close' && this.chatRuns.get(id)?.team) throw new Error(`It was not started from ${p.name}, so it is closed on ${this.name}, or with Take over.`);
         const action = op === 'chat-say' ? 'say' : op === 'chat-stop' ? 'stop' : 'close';
         this.host.chats.act(id, action, p.name, action === 'say' ? message(a.text) : undefined);
         if (action === 'close') this.endChat(id);

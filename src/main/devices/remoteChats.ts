@@ -162,6 +162,7 @@ export function chatView(v: Partial<RemoteChatView>): RemoteChatView | undefined
     answer: clip(v.answer, 20_000),
     queued: Number.isInteger(v.queued) ? Number(v.queued) : 0,
     paused: v.paused === true,
+    ...(v.team === true ? { team: true } : {}),
     conversation: typeof conversation === 'string' && UUID_RE.test(conversation) ? conversation : undefined,
   };
 }

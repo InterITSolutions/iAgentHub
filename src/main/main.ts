@@ -206,7 +206,7 @@ function guardAskSeen(p: HookPayload, hubId: string) {
 }
 
 function remoteApproval(id: string) {
-  return approvalReason(id) || (guardAsks.has(id) ? 'iAgentHub asks you to confirm this' : undefined) || (crossChecks?.list().some((c) => (c.author === id || c.reviewer === id) &&
+  return approvalReason(id) || (guardAsks.has(id) ? 'iAgentHub asks you to confirm this' : undefined) || (!devices?.wrapped(id) && crossChecks?.list().some((c) => (c.author === id || c.reviewer === id) &&
     (c.status === 'checking' || c.status === 'failed')) ? 'Cross-check' : undefined);
 }
 
@@ -1428,6 +1428,7 @@ async function init() {
     updateTray();
     send('hub:remoteChats', devices.remoteChats());
   });
+  devices.on('remote-wraps', () => send('hub:remoteWraps', devices.remoteWraps()));
   devices.on('remote-waiting', (device: string, reason: string) => {
     if (wantsNotice('waiting')) showNotice(`A chat on ${device} needs you`, reason);
   });
@@ -1495,7 +1496,36 @@ async function init() {
       n.show();
     },
   });
-  teams.on('changed', (t) => send('hub:teams', t));
+  teams.on('changed', (t) => {
+    send('hub:teams', t);
+    devices?.pushWraps();
+  });
+  devices.wraps = {
+    list: () =>
+      teams.all().flatMap((t) => {
+        if (!t.wrap) return [];
+        const c = crossChecks?.list().find((x) => x.author === t.managerId && x.at >= t.wrap!.at && (x.status === 'checking' || x.status === 'failed'));
+        return [
+          {
+            id: t.id,
+            name: t.name,
+            step: t.wrap.step,
+            note: t.wrap.note,
+            manager: t.managerId,
+            check: c ? { status: c.status as 'checking' | 'failed', at: c.at, what: c.what, by: c.reviewerAgent, answer: c.status === 'failed' ? c.answer?.slice(0, 20_000) : undefined } : undefined,
+            chats: manager.list().filter((s) => s.managed && s.alive && s.team?.id === t.id).map((s) => s.id),
+          },
+        ];
+      }),
+    missing: (id) => teams.missing(id),
+    start: (id) => teams.wrapUp(id),
+    stop: (id) => void teams.wrapStop(id),
+    anyway: (id, at) => {
+      const author = teams.managerOf(id);
+      if (!crossChecks?.list().some((c) => c.author === author && c.at === at && (c.status === 'checking' || c.status === 'failed'))) throw new Error('That check is over already. Look at what it says now.');
+      crossChecks.anyway(author);
+    },
+  };
   openChats = new OpenChats({
     devices,
     sessions: manager,
@@ -1549,6 +1579,7 @@ async function init() {
   });
   crossChecks.on('changed', (c) => {
     devices.chatsChanged();
+    devices.pushWraps();
     send('hub:crossChecks', c);
   });
   manager.on('agentCommand', (id: string, command: string) => void crossChecks?.onCommand(id, command).catch((e) => console.error('[cross-check]', e)));
@@ -3840,6 +3871,15 @@ function registerIpc() {
   ipcMain.handle('hub:remoteChatAnswer', (_e, peerId: string, id: string, question: string, choice: number) =>
     devices.answerChat(peerId, id, question, choice),
   );
+  const peerCalled = (where: string) => {
+    const p = devices.getState().peers.find((x) => x.name === where && x.online) ?? devices.getState().peers.find((x) => x.name === where);
+    if (!p) throw new Error(`${where} is not paired any more.`);
+    return p.id;
+  };
+  ipcMain.handle('hub:remoteWraps', () => devices.remoteWraps());
+  ipcMain.handle('hub:remoteWrap', (_e, where: string, team: string, what: string, check?: number) => devices.wrapThere(peerCalled(String(where)), String(team), String(what), Number(check) || undefined));
+  // An older iAgentHub there does not know it: each chat is then looked at by itself, as before.
+  ipcMain.handle('hub:remoteTeamMissing', (_e, where: string, team: string) => devices.teamMissing(peerCalled(String(where)), String(team)).catch(() => ''));
   ipcMain.handle('hub:remoteChats', () => devices.remoteChats());
   ipcMain.handle('hub:remoteChatStart', (_e, peerId: string, input: RemoteChatStart) => devices.startChat(peerId, input));
   ipcMain.handle('hub:remoteChatAction', (_e, peerId: string, id: string, action: RemoteChatAction, text?: string) =>

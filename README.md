@@ -379,9 +379,20 @@ Sit at one computer and let the other one do the work, for example the one that 
 
 4. Optional: to answer the agent's own questions (allow a command, trust a folder) from the computer that started the chat, turn on **…and answer the agent's questions in those chats** right under the switch of step 1, on the computer that runs the chat. It is off until you turn it on. The question and its choices then show as buttons in that chat under **On other computers**; the computer that runs it checks again that the same question is still on screen before it presses anything. When the screen changed or the choices can not be read, answer it there.
 
-The other computer controls only the chats it started there. Server access, maintenance times, scheduled tasks, opening another chat and Cross-check are always approved on the computer where the chat runs, and so are the agent's questions unless you turned on step 4. A chat never starts in a whole drive, a folder of the system or a hidden folder of the home folder. Turning the permission off ends the control at once; a chat that already runs goes on there. An agent can open such a chat too, when you ask it to, and you are asked every time.
+The other computer controls only the chats it started there, and those of a team while it wraps that team up (see below). Server access, maintenance times, scheduled tasks, opening another chat and Cross-check are always approved on the computer where the chat runs, and so are the agent's questions unless you turned on step 4. A chat never starts in a whole drive, a folder of the system or a hidden folder of the home folder. Turning the permission off ends the control at once; a chat that already runs goes on there. An agent can open such a chat too, when you ask it to, and you are asked every time.
 
 Turn on **Keep running in the background** (Settings → General) on that computer, so it goes on working with its window closed.
+
+### Forgot to wrap up a team on the other computer?
+
+You sit at one computer, and a team on the other one still has work that is not on Git. Take over then leaves the whole team open there, says what is missing, and offers **Wrap up and push on** *(the other computer)*. That starts it there; the other computer has to be on, with iAgentHub running and connected.
+
+A bar above your chats here shows how far it is: which worker it waits for, that the manager merges, and the Cross-check. When Cross-check finds problems, you read them here while the manager fixes them. When all of it is on Git, **Take over now…** brings the team here, each worker with its own work.
+
+- With **Let** *(this computer)* **start chats on this computer** turned on there, you also see the chats of that team here while it is wrapped up, and can write to them.
+- With **…and answer the agent's questions in those chats** on too, you answer their questions here, and can choose **Push anyway** when Cross-check stops the push.
+
+Starting it needs only the pairing, as Take over does. Turn the two switches on before you leave that computer: they can not be turned on from here.
 
 ### One main computer for servers, monitoring and Telegram
 

@@ -571,10 +571,18 @@ export class TeamManager extends EventEmitter {
   }
 
   /** What is not on the Git server yet, in words; '' when all of it is. */
-  private async missingOnGit(t: Team): Promise<string> {
+  /** What of a team is not on the Git server, before its chats go to another computer. Without a Git server there is nothing to say. */
+  async missing(teamId: string): Promise<string> {
+    const t = this.teams.find((x) => x.id === teamId);
+    if (!t || !this.manager(t) || !this.members(t).length) return '';
+    if (!(await git(t.cwd, ['remote', 'get-url', 'origin']).then(() => true, () => false))) return '';
+    return (await this.missingOnGit(t, true)).replace(/^[^:]*: /, '');
+  }
+
+  private async missingOnGit(t: Team, now = false): Promise<string> {
     const m = this.manager(t);
     if (!m) return 'The manager is not in the list any more';
-    if (m.status === 'working') return 'The manager merges and pushes';
+    if (m.status === 'working' && !now) return 'The manager merges and pushes';
     const dir = this.folder(m);
     const missing: string[] = [];
     for (const s of [m, ...this.members(t)]) {
@@ -590,7 +598,7 @@ export class TeamManager extends EventEmitter {
     const there = await git(dir, ['for-each-ref', '--contains', 'HEAD', '--format=%(refname)', 'refs/remotes/origin']).catch(() => '');
     if (!there.trim()) missing.push('the manager has not pushed yet');
     if (!missing.length) return '';
-    return m.status === 'waiting' ? `The manager waits for you in its terminal; ${missing.join(', ')}` : `Not on Git yet: ${missing.join(', ')}`;
+    return m.status === 'waiting' && !now ? `The manager waits for you in its terminal; ${missing.join(', ')}` : `Not on Git yet: ${missing.join(', ')}`;
   }
 
   /** A worker finished its turn: its answer goes to the manager. */
@@ -600,6 +608,11 @@ export class TeamManager extends EventEmitter {
     if (!t?.wrap) return;
     if (prev === 'working' && s.status === 'idle' && !s.queue?.some((q) => q.text === WRAP_WORKER)) this.turned.add(s.id);
     if (t.wrap.step === 'done') {
+      // Taken over, or closed: nothing more to say.
+      if (s.id === t.managerId && (!s.alive || s.status === 'ended')) {
+        t.wrap = undefined;
+        return this.save();
+      }
       if (s.status !== 'working') return;
       t.wrap = { ...t.wrap, step: 'manager', again: true, note: 'The team works on' };
       this.save();
