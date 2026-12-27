@@ -52,6 +52,23 @@ export interface WorkAt {
 /** A branch name another computer may name. */
 const BRANCH = /^(?!-)(?!.*\.\.)[\p{L}\p{N}._/-]{1,200}$/u;
 
+/** A branch on the Git server that has this commit. */
+async function branchWith(cwd: string, commit: string, ms: number): Promise<string | undefined> {
+  const r = await runGit(cwd, ['for-each-ref', '--contains', commit, '--format=%(refname)', 'refs/remotes/origin'], ms);
+  return r.stdout.split(/\r?\n/).map((x) => x.replace('refs/remotes/origin/', '')).find((x) => x && x !== 'HEAD' && BRANCH.test(x));
+}
+
+/** Where a worktree's work is on the Git server; undefined for any other folder, or when it is not all there. */
+export async function worktreeWork(cwd: string): Promise<WorkAt | undefined> {
+  if (!worktreeOf(cwd)) return undefined;
+  const ask = async (...a: string[]) => (await runGit(cwd, a, 10_000)).stdout.trim();
+  const [commit, branch] = [await ask('rev-parse', '--verify', '-q', 'HEAD'), await ask('symbolic-ref', '-q', '--short', 'HEAD')];
+  if (!commit || !branch) return undefined;
+  if ((await ask('rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`)) === commit) return { branch, commit };
+  const via = await branchWith(cwd, commit, 20_000);
+  return via ? { branch, commit, via } : undefined;
+}
+
 /**
  * Looks whether all work of this folder is on the Git server, and gives the commit it is. Undefined without Git: there is
  * nothing to commit. Throws with what to do there when something is missing. `here`: this computer's name; `synced`: the
@@ -104,8 +121,7 @@ export async function workReady(cwd: string, here: string, left: Left = (ms) => 
     const there = (await runGit(cwd, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`], left(10_000))).stdout.trim();
     if (there !== commit) {
       // Or from another branch that has its commits: the manager's, when it merged them.
-      const others = await runGit(cwd, ['for-each-ref', '--contains', commit, '--format=%(refname)', 'refs/remotes/origin'], left(20_000));
-      via = others.stdout.split(/\r?\n/).map((x) => x.replace('refs/remotes/origin/', '')).find((x) => x && x !== 'HEAD' && BRANCH.test(x));
+      via = await branchWith(cwd, commit, left(20_000));
       if (!via) missing.push(`the branch ${branch} not pushed`);
     }
   } else if (st.ahead) missing.push(`${plural(st.ahead, 'commit')} not pushed`);
@@ -124,6 +140,44 @@ export async function noEditsHere(cwd: string, from: string): Promise<void> {
   if (!st) throw new Error(`Git on this computer could not say what is changed in ${where}. Look at it here first.`);
   if (st.changed)
     throw new Error(`${where} on this computer has ${plural(st.changed, 'changed file')} not committed, and the work from ${from} would get mixed with ${st.changed === 1 ? 'it' : 'them'}. Commit and push everything to Git here first, then Take over again.`);
+}
+
+/** Which folder here waits for which work: for the button that gets it (Get the new commits). */
+const waitsFor = new Map<string, WorkAt>();
+
+/** How many commits a folder here is behind that work, when it can simply go forward to it; otherwise 0. Only fetches. */
+async function behindWork(cwd: string, at: WorkAt): Promise<number> {
+  const from = at.via ?? at.branch;
+  if (!BRANCH.test(from) || !worktreeOf(cwd)) return 0;
+  if ((await runGit(cwd, ['symbolic-ref', '-q', '--short', 'HEAD'], 10_000)).stdout.trim() !== at.branch) return 0;
+  await runGit(cwd, ['fetch', '--quiet', 'origin', `+refs/heads/${from}:refs/remotes/origin/${from}`], 90_000);
+  const inside = async (a: string, b: string) => (await runGit(cwd, ['merge-base', '--is-ancestor', a, b], 20_000)).code === 0;
+  if (!(await inside(at.commit, `refs/remotes/origin/${from}`)) || !(await inside('HEAD', at.commit))) return 0;
+  waitsFor.set(path.resolve(cwd), at);
+  return Number((await runGit(cwd, ['rev-list', '--count', `HEAD..${at.commit}`], 20_000)).stdout.trim()) || 0;
+}
+
+/** The user wants the commits a worktree here waits for: only forward, and only when nothing here is in the way. Undefined: it waits for none. */
+export async function getWork(cwd: string): Promise<string | undefined> {
+  const at = waitsFor.get(path.resolve(cwd));
+  if (!at) return undefined;
+  const where = folderLabel(cwd);
+  const n = await behindWork(cwd, at);
+  if (n) {
+    const st = await realStatus(cwd);
+    if (!st) throw new Error(`Git could not say what is changed in ${where}.`);
+    if (st.changed) throw new Error(`Not updated: ${plural(st.changed, 'changed file')} in ${where} here not committed.`);
+    const r = await runGit(cwd, ['merge', '--ff-only', '--quiet', at.commit], 120_000);
+    if (r.code !== 0) throw new Error(`Not updated: ${last(r.out)}`);
+  } else if ((await runGit(cwd, ['merge-base', '--is-ancestor', at.commit, 'HEAD'], 20_000)).code !== 0) throw new Error(`Not updated: ${where} here has commits of its own. Merge ${at.commit.slice(0, 12)} into it yourself.`);
+  waitsFor.delete(path.resolve(cwd));
+  return `Got ${plural(n, 'new commit')} in ${where}`;
+}
+
+/** For one chat that goes on here: what of its worktree's work is not here, in words. Makes its branch here when only the manager's has it. */
+export async function workGap(cwd: string, at: WorkAt, from: string): Promise<string> {
+  if (/^[0-9a-f]{40,64}$/.test(at.commit) && fs.existsSync(cwd) && (await runGit(cwd, ['merge-base', '--is-ancestor', at.commit, 'HEAD'], 20_000)).code === 0) return '';
+  return checkWorkHere(cwd, at, from).then(() => '', (e) => (e as Error).message);
 }
 
 /** Makes sure the work of the other computer is in this folder before its chat goes on here. Throws with what to do. */
@@ -158,6 +212,9 @@ export async function checkWorkHere(cwd: string, at: WorkAt, from: string): Prom
     throw new Error(`The branch ${branch} here has commits of its own, so the work from ${from} is not in it. Merge origin/${branch} into it here first.`);
   }
   if (await has(cwd, 'HEAD')) return noEditsHere(cwd, from);
+  // The work is on the server and this folder is only behind: said with how many commits, and got when the user says so.
+  const n = await behindWork(cwd, at);
+  if (n) throw new Error(`${where} here (${cwd}) is ${plural(n, 'commit')} behind its Git server. Taking over a chat never pulls by itself: get them here first, then try again.`);
   if (!(await topOf(cwd))) throw new Error(`${cwd} on this computer is not the project's Git copy, so the work from ${from} is not in it. Get the project from Git here first (Settings → Devices).`);
   const here = (await runGit(cwd, ['symbolic-ref', '-q', '--short', 'HEAD'], 10_000)).stdout.trim();
   throw new Error(

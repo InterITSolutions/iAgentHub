@@ -8,6 +8,11 @@ import { git } from './git';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 import { HOOK_PORT } from './hooks';
 
+/** How the messages to the manager begin while the team is wrapped up: taken back when the user stops it. */
+const WRAP_WAIT = 'The user wraps the team up for now:';
+const WRAP_MERGE = 'All workers have handed over.';
+const WRAP_BACK = 'These messages of yours were taken back before the workers got them; keep them for later:';
+
 /** Workers one plan may start. */
 export const MAX_WORKERS = 8;
 const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,39}$/u;
@@ -459,16 +464,17 @@ export class TeamManager extends EventEmitter {
         this.d.sessions.patch(s.id, { queue: (s.queue ?? []).filter((q) => q.from !== 'Manager') });
         back.push(...mine.map((q) => `- ${s.team!.name}: ${q.text.slice(0, 1500)}`));
       }
-      if (this.reachable(s) && (s.status !== 'idle' || (await this.dirty(s)))) {
+      // Also when Git can not say: the worker looks itself.
+      if (this.reachable(s) && (s.status !== 'idle' || (await this.dirty(s)) !== 0)) {
         this.asked.add(s.id);
         this.d.queue(s.id, WRAP_WORKER, 'iAgentHub');
       }
     }
     this.d.queue(
       t.managerId,
-      'The user wraps the team up for now: everything goes to Git, for example to go on on another computer. Give the workers no new tasks. iAgentHub has told them to finish or stop at a safe point and to commit. ' +
+      `${WRAP_WAIT} everything goes to Git, for example to go on on another computer. Give the workers no new tasks. iAgentHub has told them to finish or stop at a safe point and to commit. ` +
         'End your turn and wait: iAgentHub tells you when all of them have handed over, and what to do then.' +
-        (back.length ? `\nThese messages of yours were taken back before the workers got them; keep them for later:\n${back.join('\n')}` : ''),
+        (back.length ? `\n${WRAP_BACK}\n${back.join('\n')}` : ''),
       'iAgentHub',
     );
     this.save();
@@ -486,14 +492,33 @@ export class TeamManager extends EventEmitter {
       const queue = s.queue ?? [];
       if (queue.some((q) => q.text === WRAP_WORKER)) this.d.sessions.patch(s.id, { queue: queue.filter((q) => q.text !== WRAP_WORKER) });
     }
-    this.d.queue(t.managerId, 'The user does not wrap the team up after all. Go on with the work; push nothing unless the user asks for it.', 'iAgentHub');
+    // What still waits for the manager must not start the merge and the push after this; the tasks it was given back stay known.
+    const m = this.manager(t);
+    const ours = (text: string) => text.startsWith(WRAP_WAIT) || text.startsWith(WRAP_MERGE);
+    const waiting = (m?.queue ?? []).filter((q) => q.from === 'iAgentHub' && ours(q.text));
+    const back = waiting.map((q) => q.text.split(WRAP_BACK)[1]?.trim()).filter(Boolean);
+    if (m && waiting.length) this.d.sessions.patch(m.id, { queue: m.queue!.filter((q) => !waiting.includes(q)) });
+    // It has the message already: its step ends here, before it pushes.
+    if (m?.status === 'working' && was.step === 'manager' && !waiting.some((q) => q.text.startsWith(WRAP_MERGE))) this.d.interrupt(m.id);
+    this.d.queue(
+      t.managerId,
+      'The user does not wrap the team up after all. The push the user asked for with it is called off: do not push, also not when Cross-check says to run it again. Go on with the work; push only when the user asks for it anew.' +
+        (back.length ? `\n${WRAP_BACK}\n${back.join('\n')}` : ''),
+      'iAgentHub',
+    );
+    // Read before anything else that waits, such as an answer of Cross-check.
+    const queue = this.manager(t)?.queue ?? [];
+    if (queue.length > 1) this.d.sessions.patch(t.managerId, { queue: [queue[queue.length - 1], ...queue.slice(0, -1)] });
   }
 
   private manager = (t: Team) => this.d.sessions.list().find((s) => s.id === t.managerId);
   /** Takes a message now or soon: not closed, not stopped at an error or a usage limit. */
   private reachable = (s: HubSession) => s.alive && s.status !== 'ended' && s.status !== 'error' && !s.limit;
   private folder = (s: HubSession) => s.worktreePath || s.cwd;
-  private dirty = (s: HubSession) => git(this.folder(s), ['status', '--porcelain']).then((x) => x.split('\n').filter(Boolean).length, () => 0);
+  /** How many files are not committed; undefined when Git could not say, which is never the same as none. */
+  private dirty = (s: HubSession): Promise<number | undefined> => git(this.folder(s), ['status', '--porcelain']).then((x) => x.split('\n').filter(Boolean).length, () => undefined);
+  /** The commit a branch stands on: '' when there is no such branch, undefined when Git could not say. */
+  private tip = (dir: string, branch: string): Promise<string | undefined> => git(dir, ['for-each-ref', '--format=%(objectname)', `refs/heads/${branch}`]).then((x) => x.trim(), () => undefined);
   /** Workers that ended a turn since the wrap up began. */
   private turned = new Set<string>();
   /** Workers that were asked to hand over; the others had nothing open. */
@@ -552,16 +577,20 @@ export class TeamManager extends EventEmitter {
     const lines: string[] = [];
     for (const s of this.members(t)) {
       const branch = branchOf(s);
-      const [open, ahead] = await Promise.all([this.dirty(s), branch ? git(mine, ['rev-list', '--count', `HEAD..${branch}`]).then((x) => Number(x.trim()) || 0, () => 0) : 0]);
+      const [open, ahead] = await Promise.all([this.dirty(s), branch ? git(mine, ['rev-list', '--count', `HEAD..${branch}`]).then((x) => Number(x.trim()) || 0, () => undefined) : 0]);
+      if (open === undefined || ahead === undefined) {
+        lines.push(`- ${s.team!.name}, branch ${branch || '(none)'}: Git could not say what is there. Look at it yourself, in its folder ${this.folder(s)}; when its folder or branch is gone, tell the user.`);
+        continue;
+      }
       if (!open && !ahead) continue;
       lines.push(
         `- ${s.team!.name}, branch ${branch}: ${ahead} commit${ahead === 1 ? '' : 's'} you do not have yet` +
-          (open ? `, and ${open} changed file${open === 1 ? '' : 's'} not committed (the worker ${this.reachable(s) ? 'left them' : 'is closed or stopped'}). Commit them there for it, after a look at what they are: git -C "${this.folder(s)}" add -A, then git -C "${this.folder(s)}" commit` : ''),
+          (open ? `, and ${open} changed file${open === 1 ? '' : 's'} not committed (the worker ${this.reachable(s) ? 'left them' : 'is closed or stopped'}). Commit them there for it (git add -A, then git commit), after a look at what they are. Its folder: ${this.folder(s)}` : ''),
       );
     }
     const branch = branchOf(this.manager(t));
     return (
-      `All workers have handed over. ${lines.length ? `Bring their work together now:\n${lines.join('\n')}` : 'You have all of their commits already.'}\n` +
+      `${WRAP_MERGE} ${lines.length ? `Bring their work together now:\n${lines.join('\n')}` : 'You have all of their commits already.'}\n` +
       '1) Merge each of these branches into yours with git merge. No squash and no rebase: each worker goes on from its own commits later. Solve conflicts.\n' +
       '2) See that it still builds and its tests run. When unfinished work breaks something, have that worker put it into a state that builds, and merge again.\n' +
       `3) Commit everything, then push your own branch once: git push -u origin ${branch || '<your branch>'}. The user asked for this push. Do not push to the main branch, and make no release or deploy.\n` +
@@ -570,7 +599,6 @@ export class TeamManager extends EventEmitter {
     );
   }
 
-  /** What is not on the Git server yet, in words; '' when all of it is. */
   /** What of a team is not on the Git server, before its chats go to another computer. Without a Git server there is nothing to say. */
   async missing(teamId: string): Promise<string> {
     const t = this.teams.find((x) => x.id === teamId);
@@ -579,6 +607,7 @@ export class TeamManager extends EventEmitter {
     return (await this.missingOnGit(t, true)).replace(/^[^:]*: /, '');
   }
 
+  /** What is not on the Git server yet, in words; '' when all of it is. `now`: as it stands, whatever the manager is doing. */
   private async missingOnGit(t: Team, now = false): Promise<string> {
     const m = this.manager(t);
     if (!m) return 'The manager is not in the list any more';
@@ -587,12 +616,17 @@ export class TeamManager extends EventEmitter {
     const missing: string[] = [];
     for (const s of [m, ...this.members(t)]) {
       if (s !== m && this.reachable(s) && s.status === 'working') missing.push(`${s.team!.name} still works`);
-      const n = await this.dirty(s);
-      if (n) missing.push(`${s.team!.name} has ${n} changed file${n === 1 ? '' : 's'} not committed`);
       const branch = branchOf(s);
-      if (s === m || !branch) continue;
-      const tip = await git(dir, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]).then((x) => x.trim(), () => '');
-      if (tip && !(await git(dir, ['merge-base', '--is-ancestor', tip, 'HEAD']).then(() => true, () => false))) missing.push(`${s.team!.name} is not merged yet`);
+      const [n, tip] = await Promise.all([this.dirty(s), s === m || !branch ? 'none' : this.tip(dir, branch)]);
+      if (n === undefined || !tip) {
+        // Never on this computer, or cleaned up: nothing of it can go from here, so it does not hold back the others.
+        if (now && s !== m && !fs.existsSync(this.folder(s)) && tip === '') continue;
+        missing.push(`${s.team!.name} could not be checked (its ${n === undefined ? 'folder' : 'branch'} is not here or Git can not read it; if it is not needed any more, remove that chat from the list)`);
+        continue;
+      }
+      if (n) missing.push(`${s.team!.name} has ${n} changed file${n === 1 ? '' : 's'} not committed`);
+      if (tip === 'none') continue;
+      if (!(await git(dir, ['merge-base', '--is-ancestor', tip, 'HEAD']).then(() => true, () => false))) missing.push(`${s.team!.name} is not merged yet`);
     }
     // Git notes what is on the server after each push that went through.
     const there = await git(dir, ['for-each-ref', '--contains', 'HEAD', '--format=%(refname)', 'refs/remotes/origin']).catch(() => '');

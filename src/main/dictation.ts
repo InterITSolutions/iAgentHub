@@ -330,15 +330,15 @@ export class Dictation {
     }
   }
 
-  /** What was said, without what the model made up. When it got stuck on a word, it is asked again without the text before, which is what mostly gets it stuck. */
+  /** What was said, without what the model made up. When it got stuck on a word, it is asked once more: without the text before, which is what mostly gets it stuck, and less set on its first choice. */
   private async said(p: Provider, audio: Buffer, mime: string, name: string, quick: boolean, context: string): Promise<string> {
     const a = heard(await this.once(p, audio, mime, name, quick, context));
-    if (!a.looped || !context) return a.text;
-    const b = await this.once(p, audio, mime, name, quick).then(heard, () => null);
+    if (!a.looped) return a.text;
+    const b = await this.once(p, audio, mime, name, quick, '', true).then(heard, () => null);
     return b && (!b.looped || b.text.length > a.text.length) ? b.text : a.text;
   }
 
-  private async once(p: Provider, audio: Buffer, mime: string, name: string, quick: boolean, context = ''): Promise<string> {
+  private async once(p: Provider, audio: Buffer, mime: string, name: string, quick: boolean, context = '', again = false): Promise<string> {
     const d = this.data;
     const openai = p === 'openai';
     const who = LABEL[p];
@@ -357,6 +357,8 @@ export class Dictation {
     form.append('file', new Blob([new Uint8Array(audio)], { type: mime || 'audio/webm' }), name);
     form.append('model', openai ? d.openaiModel : d.serverModel);
     form.append('response_format', 'json');
+    // The same question gives the same answer, stuck again, unless it may choose more freely.
+    if (again) form.append('temperature', '0.4');
     if (d.language !== 'auto') form.append('language', d.language);
     // Words it should know (names, products, terms): Whisper and OpenAI both take them as a prompt.
     const words = d.words

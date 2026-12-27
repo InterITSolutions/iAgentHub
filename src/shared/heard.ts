@@ -21,8 +21,8 @@ const THANKS = /^((hvala( vam| ti| lepa| lepo| lijepa| lijepo| puno)?|thank you(
 
 export const onlyThanks = (text: string) => THANKS.test(plain(text));
 
-/** How often in a row a phrase of so many words has to come to be a loop: "ne, ne, ne" is said by people. */
-const enough = (words: number) => (words === 1 ? 5 : words === 2 ? 4 : 3);
+/** How often in a row a phrase of so many words has to come to be a loop: "ne, ne, ne" is said by people, a thanks three times is not. */
+const enough = (words: number, first: string) => (words > 2 || THANKS.test(first) ? 3 : words === 1 ? 5 : 4);
 
 /** Takes out a phrase that is written over and over: one of it stays, of a thanks none. */
 export function unloop(text: string): { text: string; looped: boolean } {
@@ -30,13 +30,13 @@ export function unloop(text: string): { text: string; looped: boolean } {
   let p = words.map(plain);
   let looped = false;
   for (let i = 0; i < words.length; i++) {
-    for (let size = 1; size <= 8 && i + size * enough(size) <= words.length; size++) {
+    for (let size = 1; size <= 8 && i + size * 3 <= words.length; size++) {
       const first = p.slice(i, i + size).join(' ');
       // Figures are read out in a row by people.
       if (!first.trim() || /^[\d\s]+$/.test(first)) continue;
       let n = 1;
       while (i + (n + 1) * size <= words.length && p.slice(i + n * size, i + (n + 1) * size).join(' ') === first) n++;
-      if (n < enough(size)) continue;
+      if (n < enough(size, first)) continue;
       looped = true;
       const thanks = THANKS.test(first);
       // It often begins or ends in the middle of the word ("Hval Hvala! … Hv").

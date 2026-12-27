@@ -45,7 +45,7 @@ import {
   type ConvKind,
   type FileTreeSpec,
 } from './syncdata';
-import { checkWorkHere, folderLabel, isHome, noEditsHere, topOf, workReady, type WorkAt } from './handover';
+import { checkWorkHere, folderLabel, getWork, isHome, noEditsHere, topOf, workGap, workReady, worktreeWork, type WorkAt } from './handover';
 import { behindServer, gitState, hasGit, hasRemote, onServer, pullRepo, runGit } from './gitsync';
 import { chatRepo, cleanPlace, cleanUrl, inProject, listRepos, placeOf, maybeSame, repoAt, repoKey, sameFolder, type ChatPlace, type Repo } from './place';
 import { cleanAlso, dropEmptyParents, fileIn, folderProblem, hashFile, leftOutFolders, type LeftOut, PART, readPiece, scanFolder, sizeLabel, stash, stateKey, staysIn, type FolderState, type FState } from './filesync';
@@ -1743,7 +1743,7 @@ export class DeviceManager extends EventEmitter {
         // A team worker's worktree is named with its project, so the user knows where to push.
         const wt = /^(.*)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)$/.exec(cwd);
         const folder = wt ? `${path.basename(wt[1])} (worktree ${wt[2]})` : path.basename(cwd);
-        return { branch: s.branch, ahead: s.ahead && wt && (await onServer(cwd)) ? 0 : s.ahead, changed: s.changed + s.untracked, upstream, folder };
+        return { branch: s.branch, ahead: s.ahead && wt && (await onServer(cwd)) ? 0 : s.ahead, changed: s.changed + s.untracked, upstream, folder, work: await worktreeWork(cwd) };
       }
       case 'files-on':
         return this.filesOnRequest(peerId, String(a.folder ?? ''), String(a.theirs ?? ''));
@@ -2832,6 +2832,9 @@ export class DeviceManager extends EventEmitter {
     const top = repoAt(dir)?.top;
     if (!top) throw new Error(`${dir} is not a project with a Git server.`);
     if (this.gitRunning) await within(this.gitRunning, 60_000, '').catch(() => {});
+    // A worker's worktree here that waits for its commits, which may be in its manager's branch.
+    const got = await getWork(top);
+    if (got) return got;
     const r = await within(pullRepo(top, true), 150_000, 'Git took too long');
     this.noteGit(top, r);
     if (!r.ok) throw new Error(r.result);
@@ -2987,7 +2990,7 @@ export class DeviceManager extends EventEmitter {
     let closed = 0;
     const there = [...this.live].filter(([, l]) => !l.ch.isClosed && items.some((x) => l.open.has(`${x.kind}:${x.id}`))).map(([id]) => this.peer(id)?.name ?? 'the other computer');
     if (there.length) {
-      const first = (await this.gitProblems(items, progress)).filter((x) => !seen.includes(x));
+      const first = (await this.gitProblems(items, progress, there)).filter((x) => !seen.includes(x));
       if (first.length) throw new Error(`${first.join('\n\n')}\n\n${NOT_CLOSED} ${there.join(' and ')}.`);
     }
     for (const { kind, id } of items) {
@@ -3029,12 +3032,12 @@ export class DeviceManager extends EventEmitter {
     // Its project may be known only now. When its folder has to be chosen, that is asked before it opens.
     for (const x of items) await this.host.settle?.(x.kind, x.id).catch(() => {});
     if (failed.length) problems.push(`The latest state could not be brought here from ${failed.join(', ')}. What was written there since is not in the conversation here.`);
-    problems.push(...(await this.gitProblems(items, progress)).filter((x) => !seen.includes(x)));
+    problems.push(...(await this.gitProblems(items, progress, there)).filter((x) => !seen.includes(x)));
     if (problems.length) throw new Error(problems.join('\n\n'));
   }
 
   /** Whether each project is as on the Git server, once per project, here and there. Only said, nothing is pulled; also when keeping Git projects up to date is off. */
-  private async gitProblems(items: { kind: ConvKind; id: string }[], progress?: (text: string) => void): Promise<string[]> {
+  private async gitProblems(items: { kind: ConvKind; id: string }[], progress?: (text: string) => void, open: string[] = []): Promise<string[]> {
     const problems: string[] = [];
     const list = await this.index.list();
     const byCwd = new Map<string, { kind: ConvKind; id: string; cwd: string }>();
@@ -3052,13 +3055,15 @@ export class DeviceManager extends EventEmitter {
         if (r.behind) problems.push(behindText(top, r.behind));
         else if (r.error) problems.push(`Git (${path.basename(top)}): ${r.error}.`);
       }
+      const works: { name: string; work: WorkAt }[] = [];
       // Also for a chat in a team worker's worktree, which is not on this computer yet: its branch must be on the
       // Git server, with all its commits, for the worktree to be made here.
       await Promise.all(
         [...this.live.entries()]
           .filter(([, l]) => !l.ch.isClosed)
           .map(async ([peerId, l]) => {
-            const st = await this.request<{ branch: string; ahead: number; changed: number; upstream: boolean; folder: string } | null>(l, 'git-state', { kind, id }, 20_000).catch(() => null);
+            const st = await this.request<{ branch: string; ahead: number; changed: number; upstream: boolean; folder: string; work?: WorkAt } | null>(l, 'git-state', { kind, id }, 20_000).catch(() => null);
+            if (st?.work && !st.changed) works.push({ name: this.peer(peerId)?.name ?? 'the other computer', work: st.work });
             if (!st || (!st.ahead && !st.changed && st.upstream)) return;
             const name = this.peer(peerId)?.name ?? 'the other computer';
             const what: string[] = [];
@@ -3071,6 +3076,12 @@ export class DeviceManager extends EventEmitter {
             );
           }),
       );
+      // A worktree here that is there already may be ahead of one that is only left on another computer: only looked at when the chat is open there.
+      for (const { name, work } of works) {
+        if (fs.existsSync(cwd) && !open.includes(name)) continue;
+        const gap = await workGap(cwd, work, name);
+        if (gap) problems.push(gap);
+      }
     }
     return problems;
   }
