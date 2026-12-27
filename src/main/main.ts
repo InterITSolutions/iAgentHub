@@ -65,7 +65,7 @@ import { branchInfo, mergeBranch, removeCopy } from './team';
 import { managerPrompt, TeamManager } from './teams';
 import { OpenChats, fromChatPrompt, openChatsPrompt, type Ask } from './openchats';
 import { ChatManager, conversationFile, recentTurns, turnsText } from './chats';
-import { readAllOf, talkAnswer, talkList } from './talk';
+import { findProject, projectList, projects, readAllOf, talkAnswer, talkList, talkSearch, type Project } from './talk';
 import { agentChoiceLabel, AGENT_KINDS, AGENT_LABEL, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
 import type { AccessMaintSnapshot, AgentKind, AgentRole, IMonitoringWatch, MovePreview, MoveResult, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
@@ -2930,13 +2930,29 @@ async function handleNotes(c: AccessCall & { method: string }): Promise<{ status
   const me = manager.list().find((x) => x.id === c.hubId && x.managed);
   if (!me || !notes || !manager.notesTokenMatches(c.hubId, token))
     return { status: 403, text: 'Only a chat started in iAgentHub can use project notes. Send the headers X-iAgentHub-Id and X-iAgentHub-Notes.' };
+  // Its own project, or the one it names; a Cross-check's own talk is nothing to go on with.
+  const others = (key: string) => manager.list().filter((x) => x.managed && x.id !== me.id && !x.reviewerOf && (key === '*' || projectKey(x.cwd).toLowerCase() === key.toLowerCase()));
+  const known = () => projects(manager.list(), projectKey, notes.groups());
+  if (c.route === '/notes/projects') return { status: 200, text: projectList(known()) };
+  const want = c.method === 'GET' ? c.query.get('project')?.trim() : undefined;
+  const everywhere: Project = { path: '*', name: '*', chats: 0, at: 0 };
+  const found = !want ? [] : want === '*' && c.route !== '/notes' ? [everywhere] : findProject(known(), want);
+  if (want && found.length !== 1) return { status: found.length ? 409 : 404, text: `${found.length ? 'More than one project fits; use its folder.' : 'No project is called that.'}\n${projectList(found.length ? found : known())}` };
+  const of = found[0];
+  const project = of?.path ?? projectKey(me.cwd);
   if (c.route === '/notes/chats' || c.route === '/notes/chat') {
-    // Only chats of the same project; a Cross-check's own talk is nothing to go on with.
-    const project = projectKey(me.cwd);
-    const others = manager.list().filter((x) => x.managed && x.id !== me.id && !x.reviewerOf && projectKey(x.cwd) === project);
-    return c.route === '/notes/chats' ? { status: 200, text: talkList(others, displayName) } : talkAnswer(others, c.query, displayName);
+    const q = c.query.get('q')?.trim();
+    if (c.route === '/notes/chats' && q) return { status: 200, text: await talkSearch(others(project), q, displayName, of) };
+    return c.route === '/notes/chats' ? { status: 200, text: talkList(others(project), displayName, of) } : talkAnswer(others(project), c.query, displayName, of);
   }
-  if (c.method === 'GET') return { status: 200, text: notes.answer(me.cwd, { query: c.query.get('q') ?? undefined, all: c.query.get('all') === '1' }) };
+  if (c.method === 'GET') {
+    const q = c.query.get('q') ?? undefined;
+    // Its own folder, or the one that stands for the other project.
+    const text = notes.answer(!of ? me.cwd : of.path === '~' ? os.homedir() : of.path, { query: q, all: c.query.get('all') === '1' });
+    // An agent reads this at its start: so it knows at once what else was worked on here.
+    const chats = q ? [] : others(project);
+    return { status: 200, text: chats.length ? `${text}\n\n${talkList(chats, displayName, of, 10)}` : text };
+  }
   if (c.route === '/notes/delete') {
     const h = c.headers['x-id'];
     const id = notes.resolve(me.cwd, String((Array.isArray(h) ? h[0] : h) ?? ''));

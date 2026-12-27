@@ -14,6 +14,7 @@ export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
       "Cross-check looks at exactly what goes out: the branch or tag that is pushed, also when another one is checked out, and the files of a release. An answer counts only for the commit it was about",
       "Teams: workers, and chats another chat opened, no longer push, release or deploy. They report to the manager (or the chat that opened them), which sends everything out after one check",
       "Every agent can read what was said in the other chats of the project, whole and with a search. Tell a Codex chat to look at what you did with Claude, and it can; + Agent and New chat from here use it too",
+      "Another project too: tell an agent to look how something was solved in another project, and it reads the chats and notes of that one. At its start every agent gets a list of the last chats of its project",
       "Sync files: the folders dist and release, or folders in them, can be kept the same on both computers. Choose them under Project files kept the same in Settings → Devices",
       "A group in the list shows the project of its chats, with the + for a new chat there; the new chat goes into the group. With chats of several projects in it, each project has its own part. The Active list shows the project also when there is only one",
       "Keeping both versions of a big conversation when two computers changed it no longer stops iAgentHub for seconds",

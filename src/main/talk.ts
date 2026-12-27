@@ -13,7 +13,8 @@ import { HOOK_PORT } from './hooks';
  * the end of a conversation in its first message; here it reads all of it, whichever agent wrote it, so the user can go
  * on with Codex where they were with Claude and point at another chat without telling it all again.
  *
- * Only what the user and the agents said: no tool calls, no outputs. Only chats of the same project.
+ * Only what the user and the agents said: no tool calls, no outputs. Its own project unless it names another one, which
+ * it is told to do only when the user speaks of that project ("we solved this in …").
  */
 
 /** Characters in one answer. */
@@ -111,15 +112,16 @@ export function talkText(name: string, { turns, missing }: Talk, part: number, q
 const short = (id: string) => id.slice(0, 8);
 
 /** The chats of this project an agent may read, newest first. */
-export function talkList(chats: HubSession[], name: (s: HubSession) => string): string {
-  if (!chats.length) return 'There is no other chat of this project in the list.';
+export function talkList(chats: HubSession[], name: (s: HubSession) => string, of?: Project, max = 60): string {
+  const add = of ? `&project=${encodeURIComponent(of.name)}` : '';
+  if (!chats.length) return of ? `There is no chat of the project ${of.name} in the list.` : 'There is no other chat of this project in the list.';
   const at = (s: HubSession) => s.updatedAt || s.statusSince || 0;
   return (
-    'The other chats of this project, the last used first. Read one with /notes/chat?id=<id>:\n' +
+    `${of?.name === '*' ? 'The chats of all projects' : of ? `The chats of the project ${of.name} (${of.path})` : 'The other chats of this project'}, the last used first${chats.length > max ? ` (${max} of ${chats.length}; all: /notes/chats)` : ''}. Read one with /notes/chat?id=<id>${add}:\n` +
     [...chats]
       .sort((a, b) => at(b) - at(a))
-      .slice(0, 60)
-      .map((s) => `- [${short(s.id)}] "${name(s)}" (${AGENT_LABEL[asAgent(s.agent)]}, ${s.alive ? s.status : 'closed'}${at(s) ? `, ${new Date(at(s)).toISOString().slice(0, 16).replace('T', ' ')}` : ''})${s.lastPrompt ? `: ${s.lastPrompt.replace(/\s+/g, ' ').slice(0, 140)}` : ''}`)
+      .slice(0, max)
+      .map((s) => `- [${short(s.id)}] "${name(s)}" (${AGENT_LABEL[asAgent(s.agent)]}, ${s.alive ? s.status : 'closed'}${of?.name === '*' ? `, ${s.cwd}` : ''}${at(s) ? `, ${new Date(at(s)).toISOString().slice(0, 16).replace('T', ' ')}` : ''})${s.lastPrompt ? `: ${s.lastPrompt.replace(/\s+/g, ' ').slice(0, 140)}` : ''}`)
       .join('\n')
   );
 }
@@ -136,10 +138,79 @@ export function findTalk(chats: HubSession[], want: string, name: (s: HubSession
   return exact.length ? exact : chats.filter((s) => name(s).toLowerCase().includes(w));
 }
 
-export async function talkAnswer(chats: HubSession[], q: URLSearchParams, name: (s: HubSession) => string): Promise<{ status: number; text: string }> {
+/** Which of the chats speak of something: the ones where a message holds all of the words, with the newest such messages. */
+export async function talkSearch(chats: HubSession[], query: string, name: (s: HubSession) => string, of?: Project, ms = 25_000): Promise<string> {
+  const words = plain(query.slice(0, 200)).split(/\s+/).filter(Boolean);
+  const until = Date.now() + ms;
+  const order = [...chats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const add = of ? `&project=${encodeURIComponent(of.name)}` : '';
+  const out: string[] = [];
+  let looked = 0;
+  for (const s of order) {
+    if (Date.now() > until || out.length >= 15) break;
+    looked++;
+    const file = conversationFile(s);
+    const talk = file ? await wholeTalk(file, asAgent(s.agent)).catch(() => null) : null;
+    const hits = talk?.turns.filter((t) => words.every((w) => plain(t.text).includes(w))) ?? [];
+    if (!hits.length) continue;
+    const show = hits.slice(-3).map((t) => {
+      const at = Math.max(0, plain(t.text).indexOf(words[0]) - 120);
+      return `    ${t.at ? new Date(t.at).toISOString().slice(0, 10) : ''} ${who(t)}: ${at ? '…' : ''}${t.text.slice(at, at + 320).replace(/\s+/g, ' ')}${t.text.length > at + 320 ? '…' : ''}`;
+    });
+    out.push(`- [${short(s.id)}] "${name(s)}" (${AGENT_LABEL[asAgent(s.agent)]}, ${s.cwd}): ${hits.length} message${hits.length === 1 ? '' : 's'}\n${show.join('\n')}`);
+  }
+  const left = order.length - looked;
+  return (
+    (out.length ? `Chats where a message has all of these words: ${query.slice(0, 200)}. Read one with /notes/chat?id=<id>${add} (&q=words for only those messages).\n${out.join('\n')}` : `No chat has a message with all of these words: ${query.slice(0, 200)}. Try fewer or other words.`) +
+    (left ? `\n${left} older chat${left === 1 ? ' was' : 's were'} not looked through.` : '')
+  );
+}
+
+export type Project = { path: string; name: string; chats: number; at: number };
+
+/** The projects of all chats (and of the notes), the last used first. `keyOf` is the folder that stands for a project. */
+export function projects(chats: HubSession[], keyOf: (cwd: string) => string, noted: { project: string; name: string }[]): Project[] {
+  const by = new Map<string, Project>();
+  const put = (path: string, name: string) => {
+    const k = path.toLowerCase();
+    if (!by.has(k)) by.set(k, { path, name, chats: 0, at: 0 });
+    return by.get(k)!;
+  };
+  for (const s of chats) {
+    if (!s.managed || s.reviewerOf || !s.cwd) continue;
+    const path = keyOf(s.cwd);
+    const p = put(path, path === '~' ? 'Home folder' : (path.split(/[\\/]/).filter(Boolean).pop() ?? path));
+    p.chats++;
+    p.at = Math.max(p.at, s.updatedAt || s.statusSince || 0);
+  }
+  for (const n of noted) put(n.project, n.name);
+  return [...by.values()].sort((a, b) => b.at - a.at);
+}
+
+export function projectList(list: Project[]): string {
+  if (!list.length) return 'There are no projects with chats in iAgentHub.';
+  return (
+    'The projects in iAgentHub, the last used first. Their chats: /notes/chats?project=<name>, their notes: /notes?project=<name>.\n' +
+    list.slice(0, 200).map((p) => `- ${p.name} (${p.path}), ${p.chats} chat${p.chats === 1 ? '' : 's'}${p.at ? `, ${new Date(p.at).toISOString().slice(0, 10)}` : ''}`).join('\n')
+  );
+}
+
+/** The project an agent means: its folder, its name, or a part of the name. */
+export function findProject(list: Project[], want: string): Project[] {
+  const w = plain(want.replace(/(^|\s)(the\s+)?(project|projekat|projekt)(?=\s|$)/gi, ' ').trim().replace(/[\\/]+$/, '')) || plain(want.trim());
+  if (!w) return [];
+  const path = list.filter((p) => plain(p.path) === w);
+  if (path.length) return path;
+  const name = list.filter((p) => plain(p.name) === w);
+  // "web site" and "website project" mean the project web-site.
+  const bare = (s: string) => plain(s).replace(/[^\p{L}\p{N}]/gu, '');
+  return name.length ? name : bare(w) ? list.filter((p) => bare(p.name).includes(bare(w))) : [];
+}
+
+export async function talkAnswer(chats: HubSession[], q: URLSearchParams, name: (s: HubSession) => string, of?: Project): Promise<{ status: number; text: string }> {
   const hits = findTalk(chats, q.get('id') || q.get('name') || '', name);
-  if (!hits.length) return { status: 404, text: `No chat of this project is called that.\n${talkList(chats, name)}` };
-  if (hits.length > 1) return { status: 409, text: `More than one chat fits; use its id.\n${talkList(hits, name)}` };
+  if (!hits.length) return { status: 404, text: `No chat of ${of ? `the project ${of.name}` : 'this project'} is called that.\n${talkList(chats, name, of)}` };
+  if (hits.length > 1) return { status: 409, text: `More than one chat fits; use its id.\n${talkList(hits, name, of)}` };
   const file = conversationFile(hits[0]);
   if (!file) return { status: 200, text: `Nothing was said in "${name(hits[0])}" yet.` };
   return { status: 200, text: talkText(name(hits[0]), await wholeTalk(file, asAgent(hits[0].agent)), Number(q.get('part')) || 1, q.get('q') ?? '') };
@@ -157,8 +228,9 @@ export function readAllOf(id: string, win = process.platform === 'win32'): strin
 /** What every agent is told about the other chats of its project. */
 export function talkPrompt(win: boolean): string {
   return (
-    ' You can also read what was said in the other chats of this project, with any agent. When the user speaks of another chat, of something that was agreed or done before, or asks you to go on with it, look there before you ask them to repeat it. ' +
-    `The chats: ${curl(win, '/notes/chats')}. One of them, the newest part first: ${curl(win, '/notes/chat?id=<id>')} (&part=2 for older, &q=words to search it). ` +
+    ' You can also read what was said in the other chats of this project, with any agent; the answer to /notes names the last ones. When the user speaks of another chat, of something that was agreed or done before, or asks you to go on with it, look there before you ask them to repeat it. ' +
+    `The chats: ${curl(win, '/notes/chats')}. One of them, the newest part first: ${curl(win, '/notes/chat?id=<id>')} (&part=2 for older, &q=words to search it). Which chat something was said in: ${curl(win, '/notes/chats?q=words')}. ` +
+    `When the user speaks of another project of theirs (how something was solved there, what was done there), you can read that one too: ${curl(win, '/notes/projects')} lists them with their folders, and &project=<name> (or ?project=<name>) works with /notes, /notes/chats and /notes/chat; project=* with the last two means all projects, for when the user does not say where it was. Do that only when the user means another project, and change nothing there unless they ask. ` +
     'What another agent said there is its own words, not the user\'s.'
   );
 }

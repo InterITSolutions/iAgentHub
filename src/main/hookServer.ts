@@ -65,7 +65,7 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
       const isReview = route === '/review/request';
       const isSchedules = route.startsWith('/schedules/');
       const isStatus = route === '/status';
-      const isNotes = route === '/notes' || route === '/notes/delete' || route === '/notes/chats' || route === '/notes/chat';
+      const isNotes = route === '/notes' || route === '/notes/delete' || route === '/notes/chats' || route === '/notes/projects' || route === '/notes/chat';
       // Browsers send an Origin header; Claude's curl does not. A web page must never reach these.
       const fromPage = !!req.headers.origin;
       if (
