@@ -1527,6 +1527,7 @@ async function init() {
     },
     codexInstalled: () => codexInstalled,
     geminiInstalled: () => geminiInstalled,
+    notes: (cwd) => notes.answer(cwd),
     name: displayName,
     notify: (title, body, id) => {
       if (worker) {
@@ -1957,6 +1958,7 @@ function createWindow() {
   void win.loadFile(path.join(__dirname, '../renderer/index.html'));
   // The other windows of the last run, once the main one is there (and its instances reopened, when that is automatic).
   const main = win;
+  main.webContents.once('did-finish-load', () => updates?.ready());
   main.webContents.once('did-finish-load', () => setTimeout(() => {
     if (quitting || main.isDestroyed()) return;
     if (main.isVisible()) restoreExtraWindows();

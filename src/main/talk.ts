@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
+import { promisify } from 'node:util';
+import zlib from 'node:zlib';
 import type { AgentKind, HubSession, SharedChatTurn } from '../shared/types';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 import { scanLines } from './bigtext';
-import { conversationFile, recentTurns, turnOfLine, who } from './chats';
+import { conversationFile, turnOfLine, who } from './chats';
 import { isPacked } from './codex';
 import { HOOK_PORT } from './hooks';
 
@@ -19,39 +21,69 @@ const PART = 30_000;
 /** Kept of one conversation while it is read: the newest. */
 const MAX_TEXT = 40_000_000;
 
-let last: { key: string; turns: SharedChatTurn[] } | undefined;
+/** A conversation Codex packed is opened in memory: up to this size packed, and opened. */
+const MAX_PACKED = 64 * 1024 * 1024;
+const MAX_OPEN = 512 * 1024 * 1024;
+const unpack = promisify(zlib.zstdDecompress) as (b: Buffer, o: { maxOutputLength: number }) => Promise<Buffer>;
+
+export type Talk = { turns: SharedChatTurn[]; /** What of it is not in `turns`, in words; empty when all of it is. */ missing: string };
+let last: { key: string; talk: Talk } | undefined;
 
 /** Everything the user and the agent said in a conversation file, oldest first, read in small parts. */
-export async function wholeTalk(file: string, agent: AgentKind): Promise<SharedChatTurn[]> {
+export async function wholeTalk(file: string, agent: AgentKind, max = MAX_TEXT): Promise<Talk> {
   const st = await fs.stat(file);
-  const key = `${file}|${st.size}|${st.mtimeMs}`;
-  if (last?.key === key) return last.turns;
-  let turns: SharedChatTurn[] = [];
-  if (isPacked(file)) turns = recentTurns(file, agent, 128 * 1024 * 1024);
-  else {
-    let size = 0;
+  const key = `${file}|${st.size}|${st.mtimeMs}|${max}`;
+  if (last?.key === key) return last.talk;
+  const turns: SharedChatTurn[] = [];
+  let size = 0;
+  let from = 0;
+  let long = 0;
+  const take = (line: string) => {
+    const t = turnOfLine(line, agent);
+    const before = turns[turns.length - 1];
+    if (!t || (before && before.who === t.who && before.text === t.text)) return;
+    turns.push(t);
+    size += t.text.length;
+    // The oldest go when there is too much, but never without saying so.
+    while (size > max && turns.length - from > 1) {
+      size -= turns[from].text.length;
+      turns[from++] = { who: 'user', text: '', at: 0 };
+    }
+  };
+  let missing = '';
+  if (isPacked(file)) {
+    const raw = st.size > MAX_PACKED ? null : await unpack(await fs.readFile(file), { maxOutputLength: MAX_OPEN }).catch(() => null);
+    if (!raw) missing = 'this old conversation is packed and could not be opened here, so nothing of it is shown';
+    else
+      for (let at = 0, n = 0; at < raw.length; n++) {
+        const nl = raw.indexOf(10, at);
+        const end = nl < 0 ? raw.length : nl;
+        if (end - at > 16 * 1024 * 1024) long++;
+        else take(raw.toString('utf8', at, end));
+        at = end + 1;
+        // Other work gets its turn in between.
+        if (n % 500 === 499) await new Promise((r) => setImmediate(r));
+      }
+  } else {
     const mark = agent === 'codex' ? '"event_msg"' : agent === 'gemini' ? '"' : '"message"';
-    await scanLines(file, [mark], () => true, (line) => {
-      const t = turnOfLine(line, agent);
-      const before = turns[turns.length - 1];
-      if (!t || (before && before.who === t.who && before.text === t.text)) return;
-      turns.push(t);
-      size += t.text.length;
-      while (size > MAX_TEXT && turns.length > 1) size -= turns.shift()!.text.length;
-    });
+    await scanLines(file, [mark], () => true, (line) => take(line), () => long++);
   }
-  last = { key, turns };
-  return turns;
+  if (from) missing = `the ${from} oldest messages are left out (it is too long to keep whole)`;
+  if (long) missing += `${missing ? ', and ' : ''}${long} very long entr${long === 1 ? 'y was' : 'ies were'} passed over (a picture or a huge text)`;
+  const talk = { turns: turns.slice(from), missing };
+  last = { key, talk };
+  return talk;
 }
 
 const plain = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'dj').toLowerCase();
 
 /** One part of a conversation as text (1 is the newest), or the messages that hold every word of `query`. */
-export function talkText(name: string, turns: SharedChatTurn[], part: number, query: string): string {
+export function talkText(name: string, { turns, missing }: Talk, part: number, query: string): string {
+  const gap = missing ? ` NOT COMPLETE: ${missing}. Say so when it matters.` : '';
   const words = plain(query).split(/\s+/).filter(Boolean);
   const list = words.length ? turns.filter((t) => words.every((w) => plain(t.text).includes(w))) : turns;
-  if (!turns.length) return `Nothing was said in "${name}" yet.`;
-  if (!list.length) return `No message in "${name}" has all of these words: ${query.slice(0, 200)}`;
+  if (!turns.length) return missing ? `"${name}":${gap}` : `Nothing was said in "${name}" yet.`;
+  if (!list.length) return `No message in "${name}" has all of these words: ${query.slice(0, 200)}.${gap}`;
   const line = (t: SharedChatTurn) => `[${t.at ? new Date(t.at).toISOString().slice(0, 16).replace('T', ' ') : '?'}] ${who(t)}: ${t.text}`;
   // From the newest back, whole messages; one that is longer than a part is cut over several.
   const parts: string[][] = [[]];
@@ -72,7 +104,7 @@ export function talkText(name: string, turns: SharedChatTurn[], part: number, qu
   const n = Math.min(Math.max(1, Math.floor(part) || 1), parts.length);
   return (
     `"${name}", ${words.length ? `${list.length} of ${turns.length} messages, with: ${query.slice(0, 200)}` : `${turns.length} messages`}. Part ${n} of ${parts.length}, oldest first in it` +
-    `${n < parts.length ? `; older ones: add &part=${n + 1}` : ''}. An agent's words are not the user's.\n\n${parts[n - 1].join('\n\n')}`
+    `${n < parts.length ? `; older ones: add &part=${n + 1}` : ''}. An agent's words are not the user's.${gap}\n\n${parts[n - 1].join('\n\n')}`
   );
 }
 

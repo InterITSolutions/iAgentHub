@@ -6,7 +6,8 @@ import path from 'node:path';
 /**
  * Installing a new version on a Mac by itself: the disk image is opened out of sight, the app in it is checked and copied
  * next to the installed one, and once iAgentHub has closed a small script puts the new one in its place and opens it.
- * The old one is only removed after that; when anything goes wrong before, it is put back.
+ * The old one is only removed once the new one says that its window is there; when it does not get that far, the old one
+ * is put back.
  */
 
 const run = (file: string, args: string[], timeout = 180_000) =>
@@ -62,7 +63,7 @@ export async function stageMacUpdate(dmg: string, app: string, version: string, 
   }
 }
 
-/** $1 the program to wait for, $2 the app, $3 the new one, $4 the old one's name meanwhile, $5 the note for the next start, $6 how to open it. */
+/** $1 the program to wait for, $2 the app, $3 the new one, $4 the old one's name meanwhile, $5 the note for the next start, $6 how to open it, $7 where the new one says it runs, $8 seconds to wait for that. */
 const SWAP = `
 n=0
 while kill -0 "$1" 2>/dev/null; do
@@ -71,15 +72,26 @@ while kill -0 "$1" 2>/dev/null; do
   sleep 0.2
 done
 rm -rf "$4"
+rm -f "$7"
+running() { ps -axww -o command= | grep -F "$2/Contents/MacOS/" | grep -v "grep -F" >/dev/null; }
 fail() { echo "$1" > "$2"; }
 if mv "$2" "$4"; then
   if mv "$3" "$2"; then
     ok=
     for i in 1 2 3; do if "$6" "$2"; then ok=1; break; fi; sleep 1; done
-    if [ -n "$ok" ]; then rm -rf "$4"; exit 0; fi
+    if [ -n "$ok" ]; then
+      i=0; gone=0
+      while [ $i -lt "$8" ] && [ $gone -lt "$9" ]; do
+        if [ -f "$7" ]; then rm -rf "$4"; exit 0; fi
+        if running "$1" "$2"; then gone=0; else gone=$((gone+1)); fi
+        i=$((i+1)); sleep 1
+      done
+      if [ -f "$7" ]; then rm -rf "$4"; exit 0; fi
+      if running "$1" "$2"; then exit 0; fi
+    fi
     rm -rf "$2"
     mv "$4" "$2"
-    fail "The new version could not be opened, so the one before was put back." "$5"
+    fail "The new version did not start, so the one before was put back." "$5"
   else
     mv "$4" "$2"
     rm -rf "$3"
@@ -93,9 +105,19 @@ fi
 `;
 
 /** Starts the script that puts the new version in place once this program (`pid`) has closed, and opens it. */
-export function swapWhenClosed(o: { pid: number; app: string; staged: string; note: string; open?: string }): void {
+export function swapWhenClosed(o: { pid: number; app: string; staged: string; note: string; ready: string; open?: string; wait?: number; gone?: number }): void {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ELECTRON_|IAGENTHUB_)/.test(k)));
-  spawn('/bin/sh', ['-c', SWAP, 'iagenthub-update', String(o.pid), o.app, o.staged, oldName(o.app), o.note, o.open ?? '/usr/bin/open'], { detached: true, stdio: 'ignore', cwd: '/', env }).unref();
+  spawn('/bin/sh', ['-c', SWAP, 'iagenthub-update', String(o.pid), o.app, o.staged, oldName(o.app), o.note, o.open ?? '/usr/bin/open', o.ready, String(o.wait ?? 180), String(o.gone ?? 30)], { detached: true, stdio: 'ignore', cwd: '/', env }).unref();
+}
+
+/** The new version runs: the script removes the old one. One that was left (it waited too long) goes a little later. */
+export function saysReady(ready: string, version: string, app: string | null): void {
+  try {
+    fs.writeFileSync(ready, version);
+  } catch (e) {
+    console.error('[update] could not note that this version runs', (e as Error).message);
+  }
+  if (app) setTimeout(() => void fsp.rm(oldName(app), { recursive: true, force: true }).catch(() => {}), 60_000).unref();
 }
 
 /** Why the last update did not work, once; undefined when it did (or there was none). */

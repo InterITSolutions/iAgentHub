@@ -129,6 +129,25 @@ export function fileIn(root: string, rel: unknown, also: string[] = []): string 
 }
 
 /**
+ * Whether the way to a file stays in the folder: no folder on it (nor the file itself) is a link or a junction to another
+ * place. A sync passes links over, so one is only here when somebody asks for a path by hand.
+ */
+export async function staysIn(root: string, abs: string): Promise<boolean> {
+  const top = path.resolve(root);
+  let there = '';
+  for (let p = path.resolve(abs); p !== top; p = path.dirname(p)) {
+    if (p === path.dirname(p)) return false;
+    const s = await fsp.lstat(p).catch((e: NodeJS.ErrnoException) => (e.code === 'ENOENT' ? null : undefined));
+    if (s === undefined || s?.isSymbolicLink()) return false;
+    if (s && !there) there = p;
+  }
+  if (!there) return true;
+  const [a, b] = await Promise.all([fsp.realpath(top), fsp.realpath(there)]).catch(() => ['', '']);
+  const rel = a && b ? path.relative(a, b) : '..';
+  return !!rel && rel.split(path.sep)[0] !== '..' && !path.isAbsolute(rel);
+}
+
+/**
  * Why a folder can not have its files synced, or null when it can. A whole drive, the home folder, the
  * system's own folders and hidden folders of the home folder (sign-ins, keys) are never synced, on either side.
  */

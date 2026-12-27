@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { app, shell } from 'electron';
 import type { UpdateState } from '../shared/types';
-import { lastUpdateProblem, replaceableApp, stageMacUpdate, swapWhenClosed } from './macUpdate';
+import { lastUpdateProblem, replaceableApp, saysReady, stageMacUpdate, swapWhenClosed } from './macUpdate';
 
 /** Where new versions are published. */
 const REPO = 'InterITSolutions/iAgentHub';
@@ -39,6 +39,7 @@ export class UpdateChecker extends EventEmitter {
   /** The installed app, when it can be replaced by itself on this Mac. */
   private readonly macApp = process.platform === 'darwin' && app.isPackaged ? replaceableApp(process.execPath) : null;
   private readonly note = path.join(app.getPath('userData'), 'update-problem.txt');
+  private readonly runs = path.join(app.getPath('userData'), 'update-runs.txt');
 
   constructor(private enabled: () => boolean) {
     super();
@@ -48,6 +49,11 @@ export class UpdateChecker extends EventEmitter {
     setTimeout(() => this.enabled() && void this.check().catch(() => {}), 15_000).unref();
     this.timer = setInterval(() => this.enabled() && void this.check().catch(() => {}), EVERY);
     this.timer.unref();
+  }
+
+  /** The window is there: this version works, so the one before it is not needed any more. */
+  ready() {
+    if (this.macApp) saysReady(this.runs, this.st.current, this.macApp);
   }
 
   state(): UpdateState {
@@ -146,7 +152,7 @@ export class UpdateChecker extends EventEmitter {
     } else if (this.macApp) {
       try {
         const staged = await stageMacUpdate(file, this.macApp, this.st.latest!);
-        swapWhenClosed({ pid: process.pid, app: this.macApp, staged, note: this.note });
+        swapWhenClosed({ pid: process.pid, app: this.macApp, staged, note: this.note, ready: this.runs });
       } catch (e) {
         console.error('[update]', (e as Error).message);
         this.set({ downloading: undefined, error: `It could not be installed by itself: ${(e as Error).message} The disk image was opened instead: drag iAgentHub to Applications.` });

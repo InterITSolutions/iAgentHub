@@ -8,9 +8,12 @@
 - Mac: a new version installs with one click. It is downloaded, checked, put in place of the old one and opened, without the disk image. If the new one can not be opened, the old one comes back
 - Cross-check holds only commands that really push, release or deploy. A search, a script, a commit message or a file that only speaks of a push goes on
 - Cross-check uses the same checking chat every time, also after a restart, and after a fix it looks only at the fix. It stops the work only for real problems; what passed is remembered
+- The name of a checking chat says who checks whom and in which chat (Cross-check: Codex checks Claude, website), also in Telegram, and Codex no longer asks for permission while it checks: it can only read
+- Cross-check looks at exactly what goes out: the branch or tag that is pushed, also when another one is checked out, and the files of a release. An answer counts only for the commit it was about
 - Teams: workers, and chats another chat opened, no longer push, release or deploy. They report to the manager (or the chat that opened them), which sends everything out after one check
 - Every agent can read what was said in the other chats of the project, whole and with a search. Tell a Codex chat to look at what you did with Claude, and it can; + Agent and New chat from here use it too
 - Sync files: the folders dist and release, or folders in them, can be kept the same on both computers. Choose them under Project files kept the same in Settings → Devices
+- A group in the list shows the project of its chats, with the + for a new chat there; the new chat goes into the group. With chats of several projects in it, each project has its own part. The Active list shows the project also when there is only one
 - Keeping both versions of a big conversation when two computers changed it no longer stops iAgentHub for seconds
 - The log notes the graphics card a few seconds after the start; before, it always said that it was off
 

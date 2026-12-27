@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,7 +7,7 @@ import type { AgentKind, CreateOptions, CrossCheck, HubSession } from '../shared
 import { git } from './git';
 import { HOOK_PORT } from './hooks';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
-import { outgoing, type Outgoing, type Shell } from './outgoing';
+import { outgoing, type Outgoing, type OutRef, type Shell } from './outgoing';
 import { ownRequest } from './ownRequest';
 import { readOnlyReason } from './readonly';
 
@@ -395,21 +395,50 @@ const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 const MAX_FAILS = 3;
 
 const agentName = (a: AgentKind) => AGENT_LABEL[a] ?? 'Claude';
+
+/** Says who checks whom and which chat, so a question from it (also in Telegram) can be answered without looking. */
+export const checkName = (by: AgentKind, author: AgentKind, chat: string) =>
+  `Cross-check: ${agentName(by)} checks ${agentName(author)}, ${chat.replace(/\s+/g, ' ').trim().slice(0, 50)}`;
 const SHA = /^[0-9a-f]{40,64}$/;
 /** A folder as a key: the same on Windows and Mac whatever its upper and lower case. */
 const keyOf = (folder: string) => (process.platform === 'linux' ? path.resolve(folder) : path.resolve(folder).toLowerCase());
 const sha = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16);
 
-type GitNow = { head: string; base: string; commits: number; dirty: boolean; key: string };
-type Run = CrossCheck & { key: string; folder: string; base: string; head: string; nudged: number };
+type GitNow = { head: string; base: string; commits: number; dirty: boolean; key: string; files?: Asset[]; filesKey?: string; other?: boolean };
+type Run = CrossCheck & {
+  /** Stands in the last line of the answer, so an answer to something else is never taken for this check's. */
+  id: string;
+  key: string;
+  folder: string;
+  base: string;
+  head: string;
+  nudged: number;
+  /** What it said before it was asked for its last line. */
+  said?: string;
+  /** Files of a release: what they are, and the key they pass under. */
+  files?: Asset[];
+  filesKey?: string;
+  /** The checked commit is not the one that is checked out. */
+  other?: boolean;
+  /** The user let it go out once, and it did. */
+  used?: boolean;
+  told?: boolean;
+  /** Codex sent something newer meanwhile: checked after this. */
+  then?: () => Promise<unknown>;
+};
+type Asset = { path: string; size: number; hash: string };
+/** One commit that goes out, and where to. */
+type Target = { head: string; name: string; to?: string; remote?: string; other: boolean };
 /** What a folder's last check looked at and found, so the next one goes on from there. */
 type Seen = { head: string; at: number; open?: string; fails: number };
 /** Folders remembered between starts. */
-const MAX_SEEN = 200;
+const MAX_SEEN = 500;
 
 export type CrossCheckDeps = {
   enabled: () => boolean;
-  sessions: { list(): HubSession[]; create(o: CreateOptions): string; setGroup(ids: string[], group: string): void };
+  sessions: { list(): HubSession[]; create(o: CreateOptions): string; setGroup(ids: string[], group: string): void; rename?(id: string, name: string): void };
+  /** The notes of the project in a folder: the checking chat gets them with its task, so it needs no command for them. */
+  notes?: (cwd: string) => string;
   /** Opens a closed chat again with its conversation (throws when it can not). */
   reopen?: (id: string) => void;
   /** Where what passed is kept between starts. */
@@ -459,10 +488,13 @@ export class CrossChecks extends EventEmitter {
     }
   }
 
-  private passed(folder: string, head: string) {
-    const k = keyOf(folder);
-    this.passedAt.delete(k);
-    this.passedAt.set(k, head);
+  private passed(r: Pick<Run, 'folder' | 'head' | 'filesKey'>) {
+    const k = keyOf(r.folder);
+    // The commit by itself too: with two branches, the check of one must not make the other one new again.
+    for (const x of [k, `commit:${r.head}`, ...(r.filesKey ? [r.filesKey] : [])]) {
+      this.passedAt.delete(x);
+      this.passedAt.set(x, r.head);
+    }
     this.seen.delete(k);
     this.save();
   }
@@ -479,7 +511,10 @@ export class CrossChecks extends EventEmitter {
   }
 
   list(): CrossCheck[] {
-    return [...this.runs.values()].map(({ key: _k, folder: _f, base: _b, head: _h, nudged: _n, ...c }) => c);
+    return [...this.runs.values()].map((r) => ({
+      author: r.author, reviewer: r.reviewer, reviewerAgent: r.reviewerAgent, status: r.status, what: r.what, command: r.command,
+      commits: r.commits, uncommitted: r.uncommitted, at: r.at, answer: r.answer,
+    }));
   }
 
   private changed() {
@@ -502,7 +537,7 @@ export class CrossChecks extends EventEmitter {
       return (
         ' iAgentHub Cross-check is on: before a push, a release or a deploy goes out, a second agent checks your latest changes. ' +
         'When iAgentHub stops such a command for that, end your turn and wait: the result comes to you as a message that starts with "Cross-check". ' +
-        'Do not try another way to push or deploy meanwhile. Push when a piece of work is done, not after every small change: each push is checked.'
+        'Do not try another way to push or deploy meanwhile. Push when a piece of work is done, not after every small change: each push is checked. Commit in one command and push in the next, never both in one.'
       );
     const win = process.platform === 'win32';
     const c = win ? 'curl.exe -s' : 'curl -s';
@@ -513,7 +548,7 @@ export class CrossChecks extends EventEmitter {
       ' iAgentHub Cross-check is on: before a push, a release or a deploy goes out (git push, gh release, npm run deploy, docker push, a deploy script and the like), a second agent checks your latest changes. ' +
       `Before such a command, write the command to a file and send it: ${c} -X POST http://127.0.0.1:${HOOK_PORT}/review/request ${h} --data-binary "@<file>". ` +
       'Run the command only when the answer starts with "Go ahead". Otherwise end your turn and wait: the result comes to you as a message that starts with "Cross-check". ' +
-      'Do not try another way to push or deploy meanwhile.'
+      'Do not try another way to push or deploy meanwhile. Commit in one command and push in the next, never both in one.'
     );
   }
 
@@ -537,9 +572,11 @@ export class CrossChecks extends EventEmitter {
       if (EDIT_TOOLS.has(tool)) return { decision: 'deny', reason: 'iAgentHub: you are the cross-check of another chat and only read. Write what should change in your answer instead.' };
       if (command && (goesOut(command) || CHANGES_GIT.test(command)))
         return { decision: 'deny', reason: 'iAgentHub: you are the cross-check of another chat and only read: no commits, pushes or deploys. Write what should change in your answer instead.' };
-      // Only commands known to read run by themselves (an allowlist, not a list of what is forbidden); anything else
-      // waits for the user, and PowerShell always does (its commands are not checked here).
-      if (command && (tool !== 'Bash' || !reviewerReads(command)))
+      // Only commands known to read run (an allowlist, not a list of what is forbidden). Anything else is refused, not
+      // asked: a check the user did not start must not wait for the user. PowerShell is not read here, so it still asks.
+      if (command && tool === 'Bash' && !reviewerReads(command))
+        return { decision: 'deny', reason: 'iAgentHub: the cross-check only reads, and this command is not one that is known to only read. Do not ask the user: use single plain commands such as git diff, git show, git log, git status, cat, grep or ls, or your tools for reading files.' };
+      if (command && tool !== 'Bash')
         return { decision: 'ask', reason: 'iAgentHub: the cross-check only reads, and this command may change something. Allow it only if it does not.' };
       return null;
     }
@@ -593,38 +630,68 @@ export class CrossChecks extends EventEmitter {
     const sender = this.sender(me);
     if (!this.d.enabled() && !sender) return { ok: true, reason: 'Cross-check is off.' };
     if (me.reviewerOf) return { ok: false, reason: 'iAgentHub: you are the cross-check of another chat and only read: no pushes or deploys.' };
+    if (sender) return this.held(me, command, out, sender);
     let reason = 'nothing changed since the last check.';
     // Pushes from more than one folder are checked one after the other; what passed is remembered for each.
     for (const o of out) {
-      const r = await this.gateFolder(me, command, o, sender);
+      const r = await this.gateFolder(me, command, o);
       if (!r.ok) return r;
       reason = r.reason;
     }
     return { ok: true, reason };
   }
 
-  private async gateFolder(me: HubSession, command: string, { what, folder: at }: Outgoing, sender?: string): Promise<{ ok: boolean; reason: string }> {
-    if (at === null && what === 'git push') return { ok: false, reason: 'iAgentHub Cross-check could not see which folder this pushes from. Write it out: cd "<folder>" && git push' };
-    const folder = at ?? (me.worktreePath || me.cwd);
-    // Only a deploy can take files that are not committed: a push and a release send commits.
-    const now = await this.gitNow(folder, what === 'git push' || what === 'a release');
+  /** A worker, or a chat another one opened: its sender does it, unless the user lets this very thing go, once. */
+  private async held(me: HubSession, command: string, out: Outgoing[], sender: string): Promise<{ ok: boolean; reason: string }> {
+    const at = (o: Outgoing) => o.folder ?? (me.worktreePath || me.cwd);
+    const heads = await Promise.all(out.map((o) => this.commit(at(o), 'HEAD')));
+    const key = sha(JSON.stringify([out, heads]));
     const run = this.runs.get(me.id);
-    if (sender) {
-      const key = now?.key ?? '';
-      if (run?.status === 'anyway' && run.key === key) return { ok: true, reason: 'the user lets it go.' };
-      if (run?.status !== 'held' || run.key !== key) {
-        this.runs.set(me.id, { author: me.id, reviewerAgent: asAgent(me.agent), status: 'held', what, command: command.slice(0, 300), commits: now?.commits ?? 0, uncommitted: false, at: Date.now(), key, folder, base: '', head: now?.head ?? '', nudged: 0 });
-        this.changed();
-      }
-      return {
-        ok: false,
-        reason:
-          `iAgentHub: you do not send work out yourself; ${sender} does, once for everything together, and it is checked there. ` +
-          `Commit on your own branch when you have one, do not try another way to do ${what}, and end your turn with your report: what is ready, on which branch, and that it still has to go out. Only the user can let you send it yourself.`,
-      };
+    if (run?.status === 'anyway' && run.key === key && !run.used) {
+      run.used = true;
+      return { ok: true, reason: 'the user lets it go this once.' };
     }
-    if (!now) return { ok: true, reason: 'the folder is not a Git repository, so there is nothing to compare.' };
-    if (!now.commits && !now.dirty) return { ok: true, reason: 'nothing changed since the last check.' };
+    const what = out[0].what;
+    if (run?.status !== 'held' || run.key !== key) {
+      const now = await this.gitNow(at(out[0]), true);
+      this.runs.set(me.id, { id: '', author: me.id, reviewerAgent: asAgent(me.agent), status: 'held', what, command: command.slice(0, 300), commits: now?.commits ?? 0, uncommitted: false, at: Date.now(), key, folder: at(out[0]), base: '', head: heads[0], nudged: 0 });
+      this.changed();
+    }
+    return {
+      ok: false,
+      reason:
+        `iAgentHub: you do not send work out yourself; ${sender} does, once for everything together, and it is checked there. ` +
+        `Commit on your own branch when you have one, do not try another way to do ${what}, and end your turn with your report: what is ready, on which branch, and that it still has to go out. Only the user can let you send it yourself.`,
+    };
+  }
+
+  private async gateFolder(me: HubSession, command: string, o: Outgoing): Promise<{ ok: boolean; reason: string }> {
+    const { what } = o;
+    if (o.folder === null && what === 'git push') return { ok: false, reason: 'iAgentHub Cross-check could not see which folder this pushes from. Write it out: cd "<folder>" && git push' };
+    const folder = o.folder ?? (me.worktreePath || me.cwd);
+    if (!(await this.commit(folder, 'HEAD')) && !(await git(folder, ['rev-parse', '--git-dir'], 15_000).then(() => true, () => false)))
+      return { ok: true, reason: 'the folder is not a Git repository, so there is nothing to compare.' };
+    if (o.late) return { ok: false, reason: `iAgentHub Cross-check: this command changes what is checked out and sends it out in one go, so what goes out can not be checked before. Do the first part in a command of its own, then run the ${what} by itself.` };
+    const files = o.files?.length ? await this.assets(folder, o.files) : [];
+    if (typeof files === 'string') return { ok: false, reason: `iAgentHub Cross-check: ${files}` };
+    if (what !== 'git push' && what !== 'a release') return this.gateOne(me, command, what, folder, undefined, files);
+    const targets = await this.targets(folder, o);
+    if (typeof targets === 'string') return { ok: false, reason: `iAgentHub Cross-check: ${targets}` };
+    let reason = 'nothing changed since the last check.';
+    for (const t of targets) {
+      const r = await this.gateOne(me, command, what, folder, t, files);
+      if (!r.ok) return r;
+      reason = r.reason;
+    }
+    return { ok: true, reason };
+  }
+
+  private async gateOne(me: HubSession, command: string, what: string, folder: string, target: Target | undefined, files: Asset[]): Promise<{ ok: boolean; reason: string }> {
+    // Only a deploy can take files that are not committed: a push and a release send commits (and the files they name).
+    const now = await this.gitNow(folder, !!target, false, target, files);
+    const run = this.runs.get(me.id);
+    if (!now) return { ok: true, reason: 'there is no commit here yet, so there is nothing to compare.' };
+    if (!now.commits && !now.dirty && !now.filesKey) return { ok: true, reason: 'nothing changed since the last check.' };
     const reviewer = run?.reviewer ? this.session(run.reviewer) : undefined;
     if (run && run.key === now.key) {
       if (run.status === 'passed') return { ok: true, reason: 'the cross-check passed.' };
@@ -639,41 +706,131 @@ export class CrossChecks extends EventEmitter {
       if (reviewer?.alive)
         return { ok: false, reason: `iAgentHub Cross-check: ${agentName(run.reviewerAgent)} is still checking your changes. End your turn and wait for its message, which starts with "Cross-check".` };
     }
+    // One check at a time: its answer is about what it was given, not about what came after.
+    if (run?.status === 'checking' && reviewer?.alive)
+      return { ok: false, reason: `iAgentHub Cross-check: ${agentName(run.reviewerAgent)} is still checking what you wanted to send before (commit ${run.head.slice(0, 8)}). End your turn and wait for its message, which starts with "Cross-check"; then run the ${what} again, and only what is new since then is checked.` };
     const started = await this.start(me, folder, now, what, command);
     const n = now.commits;
-    const changes = [n ? `${n} commit${n === 1 ? '' : 's'}` : '', now.dirty ? 'changes not committed yet' : ''].filter(Boolean).join(' and ');
+    const changes = [n ? `${n} commit${n === 1 ? '' : 's'}` : '', now.dirty ? 'changes not committed yet' : '', now.filesKey ? `${files.length} file${files.length === 1 ? '' : 's'} of the release` : ''].filter(Boolean).join(' and ');
     return {
       ok: false,
       reason:
-        `iAgentHub Cross-check: before ${what} goes out, ${agentName(started)} checks your latest changes (${changes}) in the chat "Cross-check". ` +
+        `iAgentHub Cross-check: before ${what} goes out, ${agentName(started)} checks your latest changes (${changes}) in a chat of its own. ` +
         'End your turn now and wait: the result comes to you as a message that starts with "Cross-check". Do not try another way to push or deploy meanwhile.',
     };
   }
 
+  private commit(folder: string, ref: string): Promise<string> {
+    if (!ref || ref.startsWith('-')) return Promise.resolve('');
+    return git(folder, ['rev-parse', '--verify', '-q', `${ref}^{commit}`], 15_000).then((s) => s.trim(), () => '');
+  }
+
+  /** The commits a push or a release sends, or why that can not be told. */
+  private async targets(folder: string, o: Outgoing): Promise<Target[] | string> {
+    const here = await this.commit(folder, 'HEAD');
+    const refs: OutRef[] = [];
+    for (const r of o.refs ?? [{ from: 'HEAD' }]) {
+      if (r.from !== '--branches' && r.from !== '--tags') {
+        refs.push(r);
+        continue;
+      }
+      const kind = r.from === '--tags' ? 'tags' : 'heads';
+      const all = (await git(folder, ['for-each-ref', '--format=%(refname:short)', '--sort=-creatordate', `refs/${kind}`], 15_000).catch(() => '')).split('\n').filter(Boolean);
+      const old = new Set((await git(folder, ['for-each-ref', '--format=%(objectname)', 'refs/remotes'], 15_000).catch(() => '')).split('\n'));
+      const fresh: string[] = [];
+      for (const n of all) {
+        const c = await this.commit(folder, `refs/${kind}/${n}`);
+        if (!c || old.has(c) || this.passedAt.has(`commit:${c}`)) continue;
+        // On the server already, by any branch: nothing new goes out with it.
+        const left = await git(folder, ['rev-list', '-n', '1', c, '--not', '--remotes'], 15_000).then((s) => s.trim(), () => c);
+        if (left) fresh.push(n);
+        if (fresh.length > 20) return `this sends out many ${kind === 'tags' ? 'tags' : 'branches'} at once. Name the ones that should go out.`;
+      }
+      refs.push(...fresh.map((n) => ({ from: n, to: n })));
+    }
+    const out: Target[] = [];
+    for (const r of refs) {
+      if (!r.from) return 'it could not see which branch or tag this sends out. Write its name out, for example: git push origin main';
+      let head = await this.commit(folder, r.tag ? `refs/tags/${r.from}` : r.from);
+      if (!head && r.tag) head = r.from === 'HEAD' ? here : ((r.target && ((await this.commit(folder, r.target)) || (await this.commit(folder, `origin/${r.target}`)))) || here);
+      if (!head) return `there is no branch, tag or commit "${r.from.slice(0, 100)}" in ${folder}. Make it in a command of its own first, or check the name.`;
+      out.push({ head, name: r.from, to: r.to, remote: o.remote, other: head !== here });
+    }
+    return out;
+  }
+
+  private hashes = new Map<string, string>();
+
+  /** The files a release takes along, with what is in them. */
+  private async assets(folder: string, names: (string | null)[]): Promise<Asset[] | string> {
+    const out: Asset[] = [];
+    for (const n of names) {
+      if (n === null) return 'it could not see which files go out with this release. Write their names out.';
+      const abs = path.resolve(folder, n.replace(/^~(?=[\\/])/, os.homedir()));
+      const base = path.basename(abs);
+      let list = [abs];
+      if (/[*?[]/.test(path.dirname(abs))) return `write the folder of ${n.slice(0, 200)} out, without * or ?.`;
+      if (/[*?[]/.test(base)) {
+        const re = new RegExp(`^${base.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`);
+        list = (await fs.promises.readdir(path.dirname(abs)).catch(() => [] as string[])).filter((x) => re.test(x) && !x.startsWith('.')).sort().map((x) => path.join(path.dirname(abs), x));
+      }
+      if (!list.length) return `there is no file ${n.slice(0, 200)}. Make the files in a command of their own first, then the release.`;
+      for (const f of list) {
+        const st = await fs.promises.stat(f).catch(() => null);
+        if (!st?.isFile()) return `there is no file ${f.slice(0, 300)}. Make the files in a command of their own first, then the release.`;
+        const id = `${f}|${st.size}|${st.mtimeMs}|${st.ctimeMs}`;
+        let hash = this.hashes.get(id);
+        if (!hash) {
+          const h = createHash('sha256');
+          for await (const part of fs.createReadStream(f, { highWaterMark: 1024 * 1024 })) h.update(part as Buffer);
+          hash = h.digest('hex');
+          if (this.hashes.size > 200) this.hashes.clear();
+          this.hashes.set(id, hash);
+        }
+        out.push({ path: f, size: st.size, hash });
+      }
+    }
+    return out;
+  }
+
   /** Where the folder stands: what is new since the last check, the upstream or the last commit. */
-  private async gitNow(folder: string, push: boolean, after = false): Promise<GitNow | null> {
+  private async gitNow(folder: string, push: boolean, after = false, target?: Target, files: Asset[] = []): Promise<GitNow | null> {
     const out = (args: string[]) => git(folder, args, 15_000).then((s) => s.trim(), () => '');
+    const ref = (r: string) => out(['rev-parse', '--verify', '-q', r]);
+    const isAncestor = (a: string, b: string) => git(folder, ['merge-base', '--is-ancestor', a, b], 15_000).then(() => true, () => false);
+    // Where it goes: the branch of that name on the server, or the one it follows.
+    const dest = target?.to && /^[\w.-]+$/.test(target.remote ?? 'origin') ? `refs/remotes/${target.remote ?? 'origin'}/${target.to}` : '';
+    const follows = target && target.name !== 'HEAD' ? (/^[\w./-]+$/.test(target.name) ? `${target.name}@{u}` : '') : '@{u}';
     // The hook has to be answered quickly: what does not need the other is asked at the same time.
-    const [head, up, status] = await Promise.all([
-      out(['rev-parse', '--verify', '-q', 'HEAD']),
-      out(['rev-parse', '--verify', '-q', '@{u}']).then((u) => u || out(['rev-parse', '--verify', '-q', 'refs/remotes/origin/HEAD'])),
+    const [head, atDest, atUp, main, status] = await Promise.all([
+      target ? target.head : ref('HEAD'),
+      dest ? ref(dest) : '',
+      follows ? ref(follows) : '',
+      ref('refs/remotes/origin/HEAD'),
       push ? '' : out(['status', '--porcelain']),
     ]);
     if (!head) return null;
     let base = '';
     const passed = this.passedAt.get(keyOf(folder));
-    if (passed === head) base = head;
-    else if (passed && (await git(folder, ['merge-base', '--is-ancestor', passed, head], 15_000).then(() => true, () => false))) base = passed;
+    if (passed === head || this.passedAt.has(`commit:${head}`)) base = head;
+    else if (passed && (await isAncestor(passed, head))) base = passed;
     // Checked after a push: the upstream has moved already; where it stood before is in its reflog.
     if (!base && after) {
-      const before = await out(['rev-parse', '--verify', '-q', '@{u}@{1}']);
-      if (before && before !== head && (await git(folder, ['merge-base', '--is-ancestor', before, head], 15_000).then(() => true, () => false))) base = before;
+      const before = await ref(`${atDest ? dest : follows || '@{u}'}@{1}`);
+      if (before && before !== head && (await isAncestor(before, head))) base = before;
     }
-    if (!base) {
-      if (up) base = await out(['merge-base', 'HEAD', up]);
+    // A name that is new on the server: what the branch it follows, or the main one, does not have yet.
+    if (!base) for (const up of [atDest, atUp, main]) if (up && !base) {
+      base = await out(['merge-base', head, up]);
+      // It is there because it was just pushed; that says nothing about what was new.
+      if (after && base === head) base = '';
     }
-    if (!base) base = await out(['rev-parse', '--verify', '-q', 'HEAD~1']);
-    const commits = base ? Number(await out(['rev-list', '--count', `${base}..HEAD`])) || 0 : 1;
+    if (!base && !after) {
+      const there = (await out(['for-each-ref', '--format=%(objectname)', 'refs/remotes'])).split('\n').filter(Boolean).slice(0, 100);
+      if (there.length) base = await out(['merge-base', head, ...there]);
+    }
+    if (!base) base = await ref(`${head}~1`);
+    const commits = base ? Number(await out(['rev-list', '--count', `${base}..${head}`])) || 0 : 1;
     // What a push sends is only the commits; a deploy can also take files that are not committed yet.
     let dirty = false;
     let extra = '';
@@ -681,7 +838,10 @@ export class CrossChecks extends EventEmitter {
       dirty = !!status;
       if (dirty) extra = sha(status + (await out(['diff', 'HEAD'])));
     }
-    return { head, base, commits, dirty, key: `${head}:${extra}` };
+    // Files made here are not in any commit: they pass by what is in them.
+    let filesKey = files.length ? `files:${sha(files.map((f) => `${path.basename(f.path)}|${f.hash}`).sort().join('\n'))}` : undefined;
+    if (filesKey && this.passedAt.has(filesKey)) filesKey = undefined;
+    return { head, base, commits, dirty, key: `${head}:${extra}${filesKey ?? ''}`, files: filesKey ? files : undefined, filesKey, other: target?.other };
   }
 
   /**
@@ -703,6 +863,10 @@ export class CrossChecks extends EventEmitter {
     const last = this.seen.get(keyOf(folder));
     const since = last && last.head !== now.head && (await git(folder, ['merge-base', '--is-ancestor', last.head, now.head], 15_000).then(() => true, () => false)) ? last : undefined;
     const run: Run = {
+      id: randomBytes(4).toString('hex'),
+      files: now.files,
+      filesKey: now.filesKey,
+      other: now.other,
       author: me.id,
       reviewerAgent: agent,
       status: 'checking',
@@ -727,19 +891,24 @@ export class CrossChecks extends EventEmitter {
         old = undefined;
       }
     }
+    const name = checkName(agent, mine, this.d.name(me));
     if (old) {
       run.reviewer = old.id;
+      // The chat it checks can have another name by now; a name the user gave this one stays.
+      if (old.name !== name && old.name?.startsWith('Cross-check')) this.d.sessions.rename?.(old.id, name);
       this.d.queue(old.id, task, 'iAgentHub');
     } else {
       try {
         run.reviewer = this.d.sessions.create({
           agent,
           cwd: folder,
-          name: 'Cross-check',
+          name,
           prompt:
             `You are "Cross-check" in iAgentHub. The user turned on Cross-check: before the chat "${this.d.name(me)}" (${agentName(mine)}) pushes or deploys, ` +
             'a second agent checks its latest changes, and you are that agent. You only read: change no files, do not commit, push or deploy, and run only commands that change nothing. ' +
+            'Nobody answers questions here: do not ask for permission, and do what you can with commands that only read. When something can not be run, read the code instead. ' +
             'Your answer goes to that chat, which fixes what you find.\n\n' +
+            this.notesFor(folder) +
             task,
           openedBy: { id: me.id, name: 'Cross-check', byUser: true },
           reviewerOf: me.id,
@@ -759,6 +928,11 @@ export class CrossChecks extends EventEmitter {
     return agent;
   }
 
+  private notesFor(folder: string): string {
+    const text = this.d.notes?.(folder).trim();
+    return text ? `The notes of this project (decisions and rules):\n---\n${text.slice(0, 10_000)}\n---\n\n` : '';
+  }
+
   private task(r: Run, since?: Seen): string {
     const range = r.base ? `${r.base.slice(0, 12)}..${r.head.slice(0, 12)}` : '';
     const lines = [
@@ -766,7 +940,12 @@ export class CrossChecks extends EventEmitter {
       r.commits
         ? range
           ? `The commits: git log --stat ${range} and git diff ${range}`
-          : `The commit: git show --stat HEAD and git show HEAD (the first commit of the repository).`
+          : `The commit: git show --stat ${r.head.slice(0, 12)} and git show ${r.head.slice(0, 12)} (the first commit of the repository).`
+        : '',
+      r.other ? `That commit is not the one checked out in the folder: read files as they are in it (git show ${r.head.slice(0, 12)}:<path>), not from the folder.` : '',
+      r.files?.length
+        ? `Files that go out with it and are not from Git:\n${r.files.slice(0, 60).map((f) => `- ${f.path} (${f.size} bytes, sha256 ${f.hash.slice(0, 16)})`).join('\n')}\n` +
+          `Check that these are the right files for this version and hold nothing that must not go out (keys, personal data, files of the computer).${r.commits ? '' : ' The code itself was checked already: look only at these files.'}`
         : '',
       r.uncommitted ? 'Not committed yet, and also going out: git status and git diff HEAD.' : '',
       since
@@ -777,7 +956,7 @@ export class CrossChecks extends EventEmitter {
       'VERDICT: FAIL only for something that really goes wrong for the people who use this: a bug you can describe step by step, lost or damaged data, a security problem (passwords, keys or tokens in the code, unsafe input), something that no longer builds or runs, or work left half done. Read the files around a change where you need to, and be sure before you say it.',
       'For each such problem give the file, the line, what goes wrong and what to do. Give all of them now, so they are fixed in one go.',
       'Anything smaller (style, wishes, unlikely cases, missing tests) does not stop it: leave it out, or name it in one line each under "Notes" and still give VERDICT: PASS.',
-      'Your last line must be exactly VERDICT: PASS or VERDICT: FAIL.',
+      `Your last line must be exactly VERDICT: PASS ${r.id} or VERDICT: FAIL ${r.id} (the code says which check it is about).`,
     ];
     return lines.filter(Boolean).join('\n');
   }
@@ -806,18 +985,24 @@ export class CrossChecks extends EventEmitter {
     }
     if (!(prev === 'working' && s.status === 'idle')) return;
     const text = (s.lastAssistant || '').trim();
-    const verdict = [...text.matchAll(/VERDICT:\W*(PASS|FAIL)/gi)].pop()?.[1]?.toUpperCase();
-    if (!verdict && run.nudged < 1) {
+    const last = [...text.matchAll(/VERDICT:\W*(PASS|FAIL)\b(?:\W*([0-9a-f]{8})\b)?/gi)].pop();
+    const verdict = last?.[1]?.toUpperCase();
+    // The answer to an earlier check (or to something the user asked it): this one's still comes.
+    if (last?.[2] && last[2].toLowerCase() !== run.id) return;
+    if (!last?.[2] && run.nudged < 1) {
       run.nudged++;
-      this.d.queue(s.id, 'End your check with its last line: VERDICT: PASS or VERDICT: FAIL.', 'iAgentHub');
+      run.said = verdict ? text : undefined;
+      this.d.queue(s.id, `End your check with its last line: VERDICT: PASS ${run.id} or VERDICT: FAIL ${run.id}. Nothing else is needed when you wrote your findings already.`, 'iAgentHub');
       return;
     }
-    run.answer = text.slice(0, 8000) || '(It ended without a written answer.)';
+    const words = (t: string) => t.replace(/\s*VERDICT:\W*(PASS|FAIL)\b\W*([0-9a-f]{8})?\W*$/i, '').trim();
+    const full = words(text) ? text : (run.said ?? text);
+    run.answer = full.slice(0, 8000) || '(It ended without a written answer.)';
     run.at = Date.now();
-    const said = text.replace(/\s*VERDICT:\W*(PASS|FAIL)\W*$/i, '').trim().slice(0, 6000);
+    const said = words(full).slice(0, 6000);
     if (verdict === 'PASS') {
       run.status = 'passed';
-      this.passed(run.folder, run.head);
+      this.passed(run);
       if (author) this.d.queue(author.id, `Cross-check from ${by}: passed.${said ? ` Its words, not the user's:\n${said.slice(0, 1500)}\n\n` : ' '}Run the ${run.what} again now; iAgentHub lets it through.`, 'Cross-check');
     } else {
       run.status = 'failed';
@@ -839,6 +1024,7 @@ export class CrossChecks extends EventEmitter {
       this.d.notify(`Cross-check found problems`, `${author ? this.d.name(author) : 'A chat'}: ${by} found problems before the ${run.what}.`, run.author);
     }
     this.changed();
+    void run.then?.().catch((e: Error) => console.error('[cross-check] next check', e.message));
   }
 
   /** The user lets it go out without (waiting for) the check. */
@@ -849,7 +1035,7 @@ export class CrossChecks extends EventEmitter {
     run.status = 'anyway';
     if (held || !run.head) this.save();
     run.at = Date.now();
-    if (!held && run.head) this.passed(run.folder, run.head);
+    if (!held && run.head) this.passed(run);
     this.d.queue(author, held ? `The user lets you do ${run.what} yourself this time. Run it again now; iAgentHub lets it through.` : `Cross-check: the user lets the ${run.what} go without waiting for the check. Run it again now; iAgentHub lets it through.`, 'iAgentHub');
     this.changed();
   }
@@ -865,18 +1051,29 @@ export class CrossChecks extends EventEmitter {
     const what = first.what;
     const run = this.runs.get(hubId);
     if (sender) {
-      if (run?.status !== 'anyway') this.d.notify('Codex sent work out itself', `${this.d.name(me)} ran ${what}, although ${me.team ? 'the manager of the team' : 'the chat that opened it'} does that.`, hubId);
+      if (run?.status === 'anyway' && run.used && !run.told) run.told = true;
+      else this.d.notify('Codex sent work out itself', `${this.d.name(me)} ran ${what}, although ${me.team ? 'the manager of the team' : 'the chat that opened it'} does that.`, hubId);
       return;
     }
     const folder = first.folder ?? (me.worktreePath || me.cwd);
-    const now = await this.gitNow(folder, what === 'git push' || what === 'a release', true);
-    if (!now || (!now.commits && !now.dirty)) return;
-    if (run && run.key === now.key && run.status !== 'failed') {
-      if (run.status === 'checking') this.d.notify('Codex did not wait for the cross-check', `${this.d.name(me)} ran ${what} while the check was still running.`, hubId);
+    const sends = what === 'git push' || what === 'a release';
+    const targets = sends ? await this.targets(folder, first) : [undefined];
+    // Something it can not name: what is checked out is looked at.
+    for (const t of typeof targets === 'string' ? [undefined] : targets) {
+      const files = first.files?.length ? await this.assets(folder, first.files) : [];
+      const now = await this.gitNow(folder, sends, true, t, typeof files === 'string' ? [] : files);
+      if (!now || (!now.commits && !now.dirty && !now.filesKey)) continue;
+      if (run && run.key === now.key && run.status !== 'failed') {
+        if (run.status === 'checking') this.d.notify('Codex did not wait for the cross-check', `${this.d.name(me)} ran ${what} while the check was still running.`, hubId);
+        return;
+      }
+      const start = () => this.start(me, folder, now, what, command);
+      const busy = run?.status === 'checking' && run.reviewer && this.session(run.reviewer)?.alive;
+      if (busy) run.then = start;
+      else await start();
+      this.d.notify('Codex did not wait for the cross-check', `${this.d.name(me)} ran ${what} without it; the check runs ${busy ? 'after the one that is running' : 'now'}.`, hubId);
       return;
     }
-    await this.start(me, folder, now, what, command);
-    this.d.notify('Codex did not wait for the cross-check', `${this.d.name(me)} ran ${what} without it; the check runs now.`, hubId);
   }
 
   /** A chat was closed for good: its check goes too. */

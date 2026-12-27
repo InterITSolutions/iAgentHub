@@ -48,7 +48,7 @@ import {
 import { checkWorkHere, folderLabel, isHome, noEditsHere, topOf, workReady, type WorkAt } from './handover';
 import { behindServer, gitState, hasGit, hasRemote, onServer, pullRepo, runGit } from './gitsync';
 import { chatRepo, cleanPlace, cleanUrl, inProject, listRepos, placeOf, maybeSame, repoAt, repoKey, sameFolder, type ChatPlace, type Repo } from './place';
-import { cleanAlso, dropEmptyParents, fileIn, folderProblem, hashFile, leftOutFolders, type LeftOut, PART, readPiece, scanFolder, sizeLabel, stash, stateKey, type FolderState, type FState } from './filesync';
+import { cleanAlso, dropEmptyParents, fileIn, folderProblem, hashFile, leftOutFolders, type LeftOut, PART, readPiece, scanFolder, sizeLabel, stash, stateKey, staysIn, type FolderState, type FState } from './filesync';
 
 /**
  * Settings → Devices: iAgentHub on the user's other computers, in the same network or over a VPN.
@@ -1637,6 +1637,8 @@ export class DeviceManager extends EventEmitter {
       case 'files-also': {
         const folder = this.servedFolder(peerId, a.folder);
         if (!folder) throw new Error('FILES_OFF');
+        // Not asked here first, like files-on: the folder is one that is already kept the same with this paired computer, and
+        // all this can add is a dist or release folder in it (cleanAlso). The user is told, and can turn it off here too.
         const also = await this.applyAlso(peerId, folder, cleanAlso(a.also));
         this.emit('notice', `${this.peer(peerId)?.name ?? 'The other computer'} chose which build folders of ${path.basename(folder)} are kept the same: ${also.length ? also.join(', ') : 'none'}.`);
         return { also };
@@ -1645,7 +1647,7 @@ export class DeviceManager extends EventEmitter {
         const folder = this.servedFolder(peerId, a.folder);
         if (!folder) throw new Error('FILES_OFF');
         const abs = fileIn(folder, a.rel, this.folderState(peerId, folder, this.data.files[peerId]?.[folder] ?? '').also);
-        if (!abs) throw new Error('Not a file of this folder.');
+        if (!abs || !(await staysIn(folder, abs))) throw new Error('Not a file of this folder.');
         const s = await fsp.lstat(abs);
         if (!s.isFile()) throw new Error('Not a file of this folder.');
         return readPiece(abs, Number(a.offset) || 0);
@@ -3284,7 +3286,7 @@ export class DeviceManager extends EventEmitter {
             const ts = theirs[rel];
             const m = f.files[rel];
             const abs = fileIn(local, rel, f.also);
-            if (!abs || !m || m.d || ts.s <= m.s) continue;
+            if (!abs || !m || m.d || ts.s <= m.s || !(await staysIn(local, abs))) continue;
             try {
               const cur = await fsp.stat(abs).catch(() => null);
               // Changed here after the look for changes: it stays, and goes to the other computer next time.
@@ -3314,6 +3316,11 @@ export class DeviceManager extends EventEmitter {
         const abs = fileIn(local, rel, f.also);
         if (!abs) continue;
         const tmp = abs + PART;
+        // Never through a link in the folder: it would land somewhere else on this computer.
+        if (!(await staysIn(local, abs)) || !(await staysIn(local, tmp))) {
+          later++;
+          continue;
+        }
         try {
           await fsp.mkdir(path.dirname(abs), { recursive: true });
           const fh = await fsp.open(tmp, 'w');

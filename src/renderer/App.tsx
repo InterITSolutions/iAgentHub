@@ -80,6 +80,33 @@ function nestOpened(items: HubSession[]): HubSession[] {
   return out;
 }
 
+type ProjectPart = { key: string; name: string; cwd: string; items: HubSession[] };
+/** Chats by their project, in the order the projects come. A chat another one opened stays with that one. */
+function byProject(items: HubSession[], root?: string): ProjectPart[] {
+  const byId = new Map(items.map((s) => [s.id, s]));
+  const parts = new Map<string, ProjectPart>();
+  for (const s of items) {
+    const cwd = (s.openedBy && byId.get(s.openedBy.id)?.cwd) || s.cwd;
+    const p = projectOf(cwd, root);
+    if (!parts.has(p.key)) parts.set(p.key, { ...p, cwd, items: [] });
+    parts.get(p.key)!.items.push(s);
+  }
+  return [...parts.values()].map((g) => ({ ...g, items: nestOpened(g.items) }));
+}
+
+/** The name of a project above its chats, with a + for a new one there. */
+function ProjectLabel({ p, group, onNew }: { p: ProjectPart; group?: string; onNew: () => void }) {
+  const what = `New instance in ${p.name}${group ? `, in the group ${group}` : ''}`;
+  return (
+    <div className="project-label" title={p.cwd}>
+      <span className="truncate">{p.name}</span>
+      <button className="icon-btn subtle" title={what} aria-label={what} onClick={onNew}>
+        <svg width="10" height="10" viewBox="0 0 12 12"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
+      </button>
+    </div>
+  );
+}
+
 /** How a row stands to the chats around it: under the chat that opened it, or the opener of some. */
 type RowNest = { nested: boolean; depth: number; from?: string; opened: number };
 function nestInfo(s: HubSession, list: HubSession[], all: HubSession[]): RowNest {
@@ -854,6 +881,8 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   });
   const [modal, setModal] = useState<ModalKind>(null);
   const [newCwd, setNewCwd] = useState<string | undefined>();
+  /** The group a new instance goes into, from the + of a project in it. */
+  const [newGroup, setNewGroup] = useState<string | undefined>();
   const [hooks, setHooks] = useState<HooksState | null>(null);
   const [prefs, setPrefs] = useState<Prefs | null>(null);
   const [version, setVersion] = useState('');
@@ -1003,15 +1032,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   // Active instances, grouped by project in the order the projects were first opened.
   const activeGroups = useMemo(() => {
     const act = sessions.filter((s) => s.managed && s.alive).sort((a, b) => a.createdAt - b.createdAt);
-    const groups = new Map<string, { name: string; items: HubSession[] }>();
-    const byId = new Map(act.map((s) => [s.id, s]));
-    for (const s of act) {
-      // A chat another one opened goes with that one, also when it works on a branch in a folder of its own.
-      const p = projectOf((s.openedBy && byId.get(s.openedBy.id)?.cwd) || s.cwd, root);
-      if (!groups.has(p.key)) groups.set(p.key, { name: p.name, items: [] });
-      groups.get(p.key)!.items.push(s);
-    }
-    return [...groups.values()].map((g) => ({ ...g, items: nestOpened(g.items) }));
+    return byProject(act, root);
   }, [sessions, root]);
   const active = useMemo(() => activeGroups.flatMap((g) => g.items), [activeGroups]);
   const closed = useMemo(() => nestOpened(sessions.filter((s) => s.managed && !s.alive).sort((a, b) => b.updatedAt - a.updatedAt)), [sessions]);
@@ -1020,8 +1041,8 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   const userGroups = useMemo(() => {
     const m = new Map<string, HubSession[]>();
     for (const s of [...active, ...closed]) if (s.group) (m.get(s.group) ?? m.set(s.group, []).get(s.group)!).push(s);
-    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { sensitivity: 'base' })).map(([name, items]) => ({ name, items: nestOpened(items) }));
-  }, [active, closed]);
+    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { sensitivity: 'base' })).map(([name, items]) => ({ name, items: byProject(items, root).flatMap((p) => p.items) }));
+  }, [active, closed, root]);
   const groupNames = useMemo(() => userGroups.map((g) => g.name), [userGroups]);
   const shownActiveGroups = useMemo(() => activeGroups.map((g) => ({ ...g, items: g.items.filter((s) => !s.group) })).filter((g) => g.items.length), [activeGroups]);
   const shownActive = useMemo(() => active.filter((s) => !s.group), [active]);
@@ -1369,8 +1390,9 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
       .catch((e) => setToast(errorText(e)));
   };
 
-  const openNew = (cwd?: string) => {
+  const openNew = (cwd?: string, group?: string) => {
     setNewCwd(cwd);
+    setNewGroup(group);
     setModal('new');
   };
 
@@ -1764,35 +1786,33 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                   if (collapsedSaved.has(g.name)) updatePrefs({ collapsedGroups: [...collapsedSaved].map((n) => (n === g.name ? to : n)) });
                 }}
               >
-                {g.items.map((s) => (
-                  <SessionRow
-                    key={s.id}
-                    s={s}
-                    index={s.alive ? active.indexOf(s) : undefined}
-                    selected={s.id === selectedId}
-                    side={gridOn && s.id !== selectedId && view.includes(s.id)}
-                    onClick={() => select(s.id)}
-                    onMenu={(x, mx, my) => setGroupMenu({ s: x, x: mx, y: my })}
-                    picks={picks}
-                    onPick={onPick}
-                    onNewFrom={(x) => setNewFrom(x)}
-                    snippet={q ? said.get(s.id) : undefined}
-                    nest={nestInfo(s, g.items, sessions)}
-                  />
+                {byProject(g.items, root).map((p) => (
+                  <div key={p.key} className="project-group">
+                    <ProjectLabel p={p} group={g.name} onNew={() => openNew(p.items[0].cwd, g.name)} />
+                    {p.items.map((s) => (
+                      <SessionRow
+                        key={s.id}
+                        s={s}
+                        index={s.alive ? active.indexOf(s) : undefined}
+                        selected={s.id === selectedId}
+                        side={gridOn && s.id !== selectedId && view.includes(s.id)}
+                        onClick={() => select(s.id)}
+                        onMenu={(x, mx, my) => setGroupMenu({ s: x, x: mx, y: my })}
+                        picks={picks}
+                        onPick={onPick}
+                        onNewFrom={(x) => setNewFrom(x)}
+                        snippet={q ? said.get(s.id) : undefined}
+                        nest={nestInfo(s, g.items, sessions)}
+                      />
+                    ))}
+                  </div>
                 ))}
               </UserGroup>
             ))}
             <Group title="Active" count={seenActive.length}>
               {seenActiveGroups.map((g) => (
-                <div key={g.name} className="project-group">
-                  {seenActiveGroups.length > 1 && (
-                    <div className="project-label">
-                      <span className="truncate">{g.name}</span>
-                      <button className="icon-btn subtle" title={`New instance in ${g.name}`} aria-label={`New instance in ${g.name}`} onClick={() => openNew(g.items[0].cwd)}>
-                        <svg width="10" height="10" viewBox="0 0 12 12"><path d="M6 1.5v9M1.5 6h9" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
-                      </button>
-                    </div>
-                  )}
+                <div key={g.key} className="project-group">
+                  <ProjectLabel p={g} onNew={() => openNew(g.items[0].cwd)} />
                   {g.items.map((s) => (
                     <SessionRow
                       key={s.id}
@@ -2309,6 +2329,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
           }}
           onCreate={async (o) => {
             const id = await hub.create({ ...o, ...sizeRef.current });
+            if (newGroup) await hub.setGroup([id], newGroup).catch(() => {});
             setModal(null);
             select(id);
           }}

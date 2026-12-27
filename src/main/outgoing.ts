@@ -12,8 +12,34 @@ import path from 'node:path';
  */
 
 export type Shell = 'bash' | 'powershell';
+/** What a push or a release sends: a branch, tag or commit here, and its name on the server. */
+export type OutRef = {
+  /** '' when only the shell knows it; --branches and --tags for all of them. */
+  from: string;
+  to?: string;
+  /** The tag of a release: when it is not here yet, `target` or the checked out commit is what gets it. */
+  tag?: boolean;
+  target?: string;
+};
 /** `folder` is null when it can not be read from the command (a variable that is not set in it). */
-export type Outgoing = { what: string; folder: string | null };
+export type Outgoing = {
+  what: string;
+  folder: string | null;
+  /** Left out: what is checked out. */
+  refs?: OutRef[];
+  remote?: string;
+  /** Files a release takes along, as written (with * and ?); null for one that only the shell knows. */
+  files?: (string | null)[];
+  /** The same command makes the commit first, so what goes out is not there yet when it is read. */
+  late?: boolean;
+};
+
+/** Git commands after which another commit is checked out. */
+const MOVES = new Set(['commit', 'merge', 'pull', 'rebase', 'cherry-pick', 'revert', 'am', 'reset', 'checkout', 'switch', 'update-ref']);
+/** Ways to ask for the branch that is checked out. */
+const THIS_BRANCH = /^["']?(\$\(|`)\s*git\s+(branch\s+--show-current|rev-parse\s+--abbrev-ref\s+(HEAD|@)|symbolic-ref\s+(-q\s+)?--short\s+(-q\s+)?HEAD)\s*(2>\s*\/dev\/null\s*)?(\)|`)["']?$/;
+const PUSH_VALUE = new Set(['-o', '--push-option', '--receive-pack', '--exec', '--repo']);
+const RELEASE_VALUE = new Set(['-t', '--title', '-n', '--notes', '-F', '--notes-file', '--target', '--discussion-category', '-R', '--repo', '--notes-start-tag', '--tag']);
 
 type Word = { text: string; raw: string; dyn: boolean };
 type Scope = { dir: string | null; vars: Map<string, string | null> };
@@ -53,6 +79,10 @@ class Reader {
   /** Git commands whose subcommand only the shell knows; they count when the word push is among what can come there. */
   private unsure: (string | null)[] = [];
   private pushWord = false;
+  /** Folders where a command before this one checked out or made another commit. */
+  private moved: (string | null)[] = [];
+  /** Tags made in the command itself, with the commit they are on. */
+  private tags = new Map<string, string>();
   private p: typeof path.posix;
 
   constructor(
@@ -66,8 +96,60 @@ class Reader {
     return this.out;
   }
 
-  private add(what: string, folder: string | null) {
-    if (!this.out.some((o) => o.what === what && o.folder === folder)) this.out.push({ what, folder });
+  private add(what: string, folder: string | null, more: Pick<Outgoing, 'refs' | 'remote' | 'files'> = {}) {
+    const o: Outgoing = { what, folder, ...more };
+    if ((what === 'git push' || what === 'a release') && this.moved.includes(folder)) o.late = true;
+    const same = JSON.stringify(o);
+    if (!this.out.some((x) => JSON.stringify(x) === same)) this.out.push(o);
+  }
+
+  /** What git push sends, from its words (after push). */
+  private pushed(words: string[], raws: string[]): Pick<Outgoing, 'refs' | 'remote'> {
+    const refs: OutRef[] = [];
+    const names: { text: string; raw: string }[] = [];
+    let remote: string | undefined;
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if (/^--(all|branches|mirror)$/.test(w)) refs.push({ from: '--branches' });
+      if (/^--(tags|mirror)$/.test(w)) refs.push({ from: '--tags' });
+      if (w.startsWith('--repo=')) remote = w.slice(7);
+      if (w === '--repo') remote = words[i + 1];
+      if (PUSH_VALUE.has(w)) i++;
+      else if (!w.startsWith('-')) names.push({ text: w, raw: raws[i] ?? w });
+    }
+    if (names.length) remote = names.shift()!.text;
+    if (remote?.includes(DYN)) remote = undefined;
+    for (let i = 0; i < names.length; i++) {
+      let { text } = names[i];
+      if (text === 'tag' && names[i + 1]) text = names[++i].text;
+      if (THIS_BRANCH.test(names[i].raw)) text = 'HEAD';
+      text = text.replace(/^\+/, '');
+      if (text.startsWith(':')) continue;
+      const [from, to] = text.split(':');
+      if (from.includes(DYN)) refs.push({ from: '' });
+      else if (from.includes('*')) refs.push({ from: '--branches' });
+      else refs.push({ from: this.tags.get(from) ?? from, ...(to && to !== 'HEAD' && !to.includes(DYN) ? { to: to.replace(/^refs\/heads\//, '') } : !to && from !== 'HEAD' ? { to: from.replace(/^refs\/heads\//, '') } : {}) });
+    }
+    return { ...(refs.length ? { refs } : {}), ...(remote ? { remote } : {}) };
+  }
+
+  private release(args: Word[], folder: string | null) {
+    const plain: Word[] = [];
+    let target: string | undefined;
+    for (let i = 0; i < args.length; i++) {
+      const w = args[i].text;
+      if (w === '--target') target = args[i + 1]?.text;
+      if (w.startsWith('--target=')) target = w.slice(9);
+      if (RELEASE_VALUE.has(w)) i++;
+      else if (!w.startsWith('-')) plain.push(args[i]);
+    }
+    const [tag, ...files] = plain;
+    const known = (x?: string) => (x && !x.includes(DYN) ? x : undefined);
+    const name = known(tag?.text);
+    this.add('a release', folder, {
+      refs: [{ from: (name && this.tags.get(name)) ?? name ?? 'HEAD', tag: true, ...(known(target) ? { target } : {}) }],
+      ...(files.length ? { files: files.map((f) => known(f.text)?.replace(/#[^\\/]*$/, '') ?? null) } : {}),
+    });
   }
 
   // ---------- reading the text ----------
@@ -397,7 +479,7 @@ class Reader {
         const eq = x.text.indexOf('=');
         if (eq < 0) continue;
         this.speaks(x.text.slice(eq + 1));
-        if (own) scope.vars.set(x.text.slice(0, eq).replace(/\+$/, ''), x.dyn || x.text[eq - 1] === '+' ? null : x.text.slice(eq + 1));
+        if (own) scope.vars.set(x.text.slice(0, eq).replace(/\+$/, ''), THIS_BRANCH.test(x.raw.slice(x.raw.indexOf('=') + 1)) ? 'HEAD' : x.dyn || x.text[eq - 1] === '+' ? null : x.text.slice(eq + 1));
       }
       if (own) return undefined;
       w = w.slice(n);
@@ -510,7 +592,8 @@ class Reader {
     for (const x of words) if (x === 'push') this.pushWord = true;
     if (dry) return;
     if (prog === 'gh') {
-      if (low[0] === 'release' && (low[1] === 'create' || low[1] === 'upload')) this.add('a release', dir);
+      // Editing one can publish a draft, or put its tag on another commit.
+      if (low[0] === 'release' && /^(create|upload|edit)$/.test(low[1] ?? '')) this.release(args.slice(2), dir);
       else if (low[0] === 'repo' && low[1] === 'create' && low.includes('--push')) this.add('git push', dir);
     } else if (/^(npm|pnpm|yarn|bun)$/.test(prog)) {
       // Options that name another folder; the script or command comes after them.
@@ -567,7 +650,16 @@ class Reader {
       // Only names to take away on the server (origin :old-branch).
       const refs = opts.filter((o) => !o.startsWith('-')).slice(1);
       if (refs.length && refs.every((r) => r.startsWith(':'))) return;
-      return this.add('git push', dir);
+      return this.add('git push', dir, this.pushed(opts, [...more, ...args.slice(i + 1).map((a) => a.raw)]));
+    }
+    if (MOVES.has(first) && !opts.includes('--') && !opts.includes('--dry-run') && !opts.includes('--abort')) this.moved.push(dir);
+    if (first === 'tag' && !opts.some((o) => /^(-[dlnv]|--(delete|list|verify|contains|points-at|merged|no-merged)\b)/.test(o))) {
+      const at: string[] = [];
+      for (let k = 0; k < opts.length; k++) {
+        if (/^(-[a-z]*[mFu]|--(message|file|local-user|cleanup))$/.test(opts[k])) k++;
+        else if (!opts[k].startsWith('-')) at.push(opts[k]);
+      }
+      if (at[0] && !at[0].includes(DYN)) this.tags.set(at[0], at[1] ? (at[1].includes(DYN) ? '' : at[1]) : 'HEAD');
     }
     if (first === 'send-pack' || ((first === 'subtree' || first === 'lfs') && opts[0] === 'push') || (first === 'svn' && opts[0] === 'dcommit')) return this.add('git push', dir);
     if (first === 'submodule' && opts.includes('foreach')) this.read(opts.slice(opts.indexOf('foreach') + 1).filter((o) => o !== '--recursive').join(' '), { dir: null, vars: new Map(scope.vars) }, ps, depth + 1);

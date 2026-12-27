@@ -12,7 +12,7 @@ const MAX_LINE = 4 * 1024 * 1024;
  * Gives every line that holds one of the words (lower case) to `onLine`, until that returns true.
  * True when each word is somewhere in the file. `wanted` turning false stops it (a newer search started).
  */
-export async function scanLines(file: string, terms: string[], wanted: () => boolean, onLine: (line: string) => boolean | void): Promise<boolean> {
+export async function scanLines(file: string, terms: string[], wanted: () => boolean, onLine: (line: string) => boolean | void, onSkip?: () => void): Promise<boolean> {
   const missing = new Set(terms);
   const fh = await fs.open(file, 'r');
   try {
@@ -28,7 +28,10 @@ export async function scanLines(file: string, terms: string[], wanted: () => boo
       if (low.length !== text.length) {
         // A few letters get longer in lower case, so places in one text are not places in the other.
         for (const line of text.split('\n')) {
-          if (line.length > MAX_LINE) continue;
+          if (line.length > MAX_LINE) {
+            onSkip?.();
+            continue;
+          }
           const l = line.toLowerCase();
           if (here.some((t) => l.includes(t)) && onLine(line)) return true;
         }
@@ -42,7 +45,8 @@ export async function scanLines(file: string, terms: string[], wanted: () => boo
         const start = text.lastIndexOf('\n', at) + 1;
         const nl = text.indexOf('\n', at);
         const end = nl === -1 ? text.length : nl;
-        if (end - start <= MAX_LINE && onLine(text.slice(start, end))) return true;
+        if (end - start > MAX_LINE) onSkip?.();
+        else if (onLine(text.slice(start, end))) return true;
         for (let i = 0; i < next.length; i++) if (next[i] !== -1 && next[i] < end) next[i] = low.indexOf(here[i], end);
       }
     };
@@ -67,6 +71,7 @@ export async function scanLines(file: string, terms: string[], wanted: () => boo
           rest = [];
           restSize = 0;
           skipping = true;
+          onSkip?.();
         }
         continue;
       }

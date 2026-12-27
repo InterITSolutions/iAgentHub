@@ -698,6 +698,14 @@ function responseText(r: unknown): string | undefined {
   return t ? t.slice(0, 1500) : undefined;
 }
 
+/**
+ * Codex's own sandbox keeps a chat that only reads to that. A Cross-check never asks either: the sandbox stops what is
+ * not reading, and on a Mac it also stops local addresses, which made Codex ask the user in every check.
+ */
+export function readOnlyArgs(m: Pick<HubSession, 'reviewerOf' | 'role'>): string[] {
+  return m.reviewerOf ? ['-s', 'read-only', '-a', 'never'] : m.role?.readOnly ? ['-s', 'read-only'] : [];
+}
+
 export class SessionManager extends EventEmitter {
   private entries = new Map<string, Entry>();
   private saveTimer?: NodeJS.Timeout;
@@ -940,7 +948,7 @@ export class SessionManager extends EventEmitter {
       return id;
     }
     // A Cross-check chat only reads: Codex's own sandbox keeps it to that.
-    const ro = meta.reviewerOf || meta.role?.readOnly ? ['-s', 'read-only'] : [];
+    const ro = readOnlyArgs(meta);
     this.spawn(e, [...(meta.model ? ['-m', meta.model] : []), ...ro], prompt ?? (meta.team?.role === 'manager' ? '' : undefined), o.cols, o.rows);
     return id;
   }
@@ -1039,7 +1047,7 @@ export class SessionManager extends EventEmitter {
       if (!sessionId) return [];
       if (!UUID_RE.test(sessionId)) throw new Error('Invalid conversation id.');
       const model = m.model && MODEL_RE.test(m.model) ? ['-m', m.model] : [];
-      if (m.reviewerOf || m.role?.readOnly) model.push('-s', 'read-only');
+      model.push(...readOnlyArgs(m));
       const rollout = findCodexRollout(sessionId);
       if (!rollout) return model;
       try {
@@ -1077,8 +1085,11 @@ export class SessionManager extends EventEmitter {
     const codex = agent === 'codex';
     const gemini = agent === 'gemini';
     // Server access as the user set it for this agent, for team instances too; each server is still approved by the user.
-    const servers = this.mayUseServers(agent);
-    const monitoring = this.mayUseMonitoring(agent);
+    // A Cross-check needs none of it: it reads the code, and gets the notes with its task.
+    const checks = !!e.meta.reviewerOf;
+    const servers = !checks && this.mayUseServers(agent);
+    const monitoring = !checks && this.mayUseMonitoring(agent);
+    const mail = checks ? '' : this.codexMail();
     if (codex) keepUserAccess(e.meta.cwd);
     const manager = e.meta.team?.role === 'manager';
     // Any instance may open other chats when the user asks it, except one that was opened that way or works in a team.
@@ -1086,13 +1097,13 @@ export class SessionManager extends EventEmitter {
     // A Cross-check and a role that only reads may not start other chats or tasks, which would not be held to reading.
     const readOnly = !!e.meta.reviewerOf || !!e.meta.role?.readOnly;
     const opener = (!e.meta.openedBy || !!e.meta.openedBy.byUser) && !e.meta.team && !readOnly;
-    const opens = (opener ? this.openChatsPrompt() + this.noProjectPrompt(e.meta.cwd) : '') + (readOnly ? '' : this.crossCheckPrompt(agent, e.meta) + this.schedulesPrompt()) + (this.projectNotes() ? notesPrompt(process.platform === 'win32') + talkPrompt(process.platform === 'win32') : '') + rolePrompt(e.meta.role) + this.originPrompt(e.meta);
+    const opens = (opener ? this.openChatsPrompt() + this.noProjectPrompt(e.meta.cwd) : '') + (readOnly ? '' : this.crossCheckPrompt(agent, e.meta) + this.schedulesPrompt()) + (this.projectNotes() && !checks ? notesPrompt(process.platform === 'win32') + talkPrompt(process.platform === 'win32') : '') + rolePrompt(e.meta.role) + this.originPrompt(e.meta);
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
     const trustDirs = codex && this.claudeTrust() ? [...new Set([this.runDir(e.meta), path.resolve(e.meta.cwd)])] : [];
     // Gemini: iAgentHub's instructions are in a folder of the chat's own that agy reads at every start, also when a
     // conversation is continued. Without that folder they go into the first message of a new conversation, and a
     // continued one is told the current ones when it does not have them yet (geminiInstructionsUpToDate).
-    const geminiBody = gemini ? CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : '') + (monitoring ? IMON_PROMPT : '') + this.codexMail() + opens + (manager ? ` ${this.managerPrompt()}` : '') : '';
+    const geminiBody = gemini ? CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : '') + (monitoring ? IMON_PROMPT : '') + mail + opens + (manager ? ` ${this.managerPrompt()}` : '') : '';
     const geminiFresh = gemini && !claudeArgs.includes('--conversation');
     const rulesDir = gemini ? this.geminiRules(e, geminiBody) : undefined;
     // Approvals as the user set them: the read-only rules come in a settings file of this chat only.
@@ -1118,7 +1129,7 @@ export class SessionManager extends EventEmitter {
     const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string; rulesEnv?: string; settingsEnv?: string } = gemini
       ? buildGeminiLaunch(claudeArgs, geminiFirst, gitDirOf(e.meta), rulesDir, approvals)
       : codex
-      ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined, (monitoring ? IMON_PROMPT : '') + this.codexMail() + opens, codexHasPlaywright())
+      ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined, (monitoring ? IMON_PROMPT : '') + mail + opens, codexHasPlaywright())
       : buildLaunch(this.claudeChrome() && !own ? [...claudeArgs, '--chrome'] : own ? ownLlmArgs(claudeArgs) : claudeArgs, prompt, manager ? this.managerPrompt() : '', (monitoring ? IMON_PROMPT : '') + opens, !!own?.mcp);
     // The key for server access and iMonitoring goes only to agents the user allowed one of them; each checks its own allowance.
     e.token = servers || monitoring ? randomBytes(32).toString('hex') : undefined;
