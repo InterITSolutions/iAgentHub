@@ -1,6 +1,15 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.119',
+    date: '27 Dec 2026',
+    items: [
+      "New instance: speak the first task. Dictate stands right under it; the words go into the field while you speak, and starting the chat waits for the last ones. Esc stops the dictation and leaves the window open",
+      "New instance: give files with the first task (PDF, CSV, pictures, anything). Drop them on the window, paste them or choose Add files. The chat gets copies in a folder of its own that it may read without asking, so it knows everything from the start. Also in New chat from here",
+      "Files dropped while a window is open no longer go to the chat hidden behind it",
+    ],
+  },
+  {
     version: '1.6.118',
     date: '27 Dec 2026',
     items: [

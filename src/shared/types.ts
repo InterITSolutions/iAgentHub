@@ -940,6 +940,8 @@ export interface HooksState {
 }
 
 export interface CreateOptions {
+  /** Set by iAgentHub when files were saved for the chat before it starts. */
+  id?: string;
   agent?: AgentKind;
   cwd: string;
   name?: string;
@@ -968,6 +970,8 @@ export interface CreateOptions {
 export interface NewChatOptions extends Omit<CreateOptions, 'agent' | 'autoReason'> {
   agent?: AgentChoice;
   expectedAgent?: AgentKind;
+  /** Files that go with the first message. */
+  files?: string[];
 }
 
 export interface ResumeOptions {
@@ -1694,7 +1698,7 @@ export interface HubApi extends TriggerApi {
   create(o: NewChatOptions): Promise<string>;
   routePreview(prompt: string, cwd?: string): Promise<RoutePreview>;
   /** New chat from here: same folder and group, shown under that chat; context gives it the end of that conversation. */
-  newChatFrom(o: { fromId: string; agent: AgentKind; model?: string; name?: string; message?: string; context: boolean; cols: number; rows: number }): Promise<string>;
+  newChatFrom(o: { fromId: string; agent: AgentKind; model?: string; name?: string; message?: string; files?: string[]; context: boolean; cols: number; rows: number }): Promise<string>;
   /** What moving a No project chat into a project (one of the projects folder, or a new one there) would copy. */
   movePreview(id: string, to: { project?: string; newProject?: string }): Promise<MovePreview>;
   /** Moves it: copies the files (only: just these), a chat goes on there with what was said, this one closes. */

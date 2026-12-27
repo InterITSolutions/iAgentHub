@@ -25,6 +25,38 @@ export function useDictationState(): DictationState | null {
   return d;
 }
 
+/** The field that is being dictated into, for the windows that show it at the field itself. */
+let now: { el: Field | null; at: 'recording' | 'working' | null; lost: boolean } = { el: null, at: null, lost: false };
+const STATE = 'hub-dictation-state';
+
+/** Whether this field is being dictated into: it listens, or it still turns the last words into text. */
+export function useDictating(box: React.RefObject<Field | null>): 'recording' | 'working' | null {
+  const [at, setAt] = useState<'recording' | 'working' | null>(null);
+  useEffect(() => {
+    const on = () => setAt(now.el && now.el === box.current ? now.at : null);
+    on();
+    window.addEventListener(STATE, on);
+    return () => window.removeEventListener(STATE, on);
+  }, [box]);
+  return at;
+}
+
+/** Stops dictating into this field and waits for the last words. False when they could not be turned into text. */
+export async function finishDictating(el: Field | null): Promise<boolean> {
+  if (!el || now.el !== el || !now.at) return true;
+  if (now.at === 'recording') window.dispatchEvent(new Event('hub-dictate'));
+  await new Promise<void>((done) => {
+    const on = () => {
+      if (now.el === el && now.at) return;
+      window.removeEventListener(STATE, on);
+      done();
+    };
+    window.addEventListener(STATE, on);
+    on();
+  });
+  return !now.lost;
+}
+
 /** Whether a key press is the dictation shortcut. */
 function isHotkey(e: KeyboardEvent, hotkey: string): boolean {
   switch (hotkey) {
@@ -191,6 +223,13 @@ export function DictationControl({
   const typing = useRef<Typing>({ typed: '' });
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
+  /** The last words of this dictation could not be turned into text. */
+  const lost = useRef(false);
+  useEffect(() => {
+    const field = (phase.at === 'recording' || phase.at === 'working') && phase.target.kind === 'field';
+    now = { el: field ? (phase.target as Extract<Target, { kind: 'field' }>).el : null, at: field ? (phase.at as 'recording' | 'working') : null, lost: lost.current };
+    window.dispatchEvent(new Event(STATE));
+  }, [phase]);
   const live = useRef({ sessions, selectedId, d });
   live.current = { sessions, selectedId, d };
 
@@ -274,6 +313,7 @@ export function DictationControl({
   };
 
   const start = async () => {
+    lost.current = false;
     const st = live.current.d;
     if (!st?.ready) {
       onError(st?.enabled ? 'Voice dictation is not set up yet: add your speech server or an OpenAI key.' : 'Turn on Voice dictation first.');
@@ -347,7 +387,10 @@ export function DictationControl({
           })
           .catch((e) => {
             if (target.kind === 'chat' && draftRef.current) setBoxNote(`The last words could not be turned into text: ${errorText(e)}`);
-            else onError(errorText(e));
+            else {
+              lost.current = true;
+              onError(errorText(e));
+            }
           })
           .finally(() => setPhase(target.kind === 'chat' && draftRef.current ? { at: 'review', target } : { at: 'idle' }));
       };
@@ -394,7 +437,10 @@ export function DictationControl({
         })
         .catch((e) => {
           if (target.kind === 'chat' && draftRef.current) setBoxNote(`The last words could not be turned into text: ${errorText(e)}`);
-          else onError(errorText(e));
+          else {
+            lost.current = true;
+            onError(errorText(e));
+          }
         })
         // What is in the box stays until it is sent or thrown away.
         .finally(() => setPhase(target.kind === 'chat' && draftRef.current ? { at: 'review', target } : { at: 'idle' }));
@@ -420,10 +466,21 @@ export function DictationControl({
   // A microphone elsewhere in the window (the box of a chat on another computer) asks for the same.
   const toggleRef = useRef(toggle);
   toggleRef.current = toggle;
+  const stopRef = useRef(stop);
+  stopRef.current = stop;
   useEffect(() => {
     const on = () => toggleRef.current();
+    // The window with the field was closed.
+    const gone = () => {
+      const p = phaseRef.current;
+      if (p.at === 'recording' && p.target.kind === 'field' && !p.target.el.isConnected) stopRef.current(true);
+    };
     window.addEventListener('hub-dictate', on);
-    return () => window.removeEventListener('hub-dictate', on);
+    window.addEventListener('hub-dictate-gone', gone);
+    return () => {
+      window.removeEventListener('hub-dictate', on);
+      window.removeEventListener('hub-dictate-gone', gone);
+    };
   }, []);
 
   // The shortcut works everywhere in the window, also while a terminal has the keys; Esc stops without sending.
@@ -432,7 +489,8 @@ export function DictationControl({
       const st = live.current.d;
       if (phaseRef.current.at === 'recording' && e.key === 'Escape') {
         e.preventDefault();
-        e.stopPropagation();
+        // Not for the window it is open over either, which would close with what was written.
+        e.stopImmediatePropagation();
         // Words that are in the box already are not thrown away by a key.
         if (draftRef.current) {
           typing.current.review = true;

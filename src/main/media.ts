@@ -128,7 +128,7 @@ export async function locateFile(dir: string, names: string[]): Promise<string |
   return (byTail as { p: string } | null)?.p ?? (byName as { p: string } | null)?.p ?? null;
 }
 
-const PASTE_DIR = path.join(os.tmpdir(), 'iAgentHub', 'pasted');
+export const PASTE_DIR = path.join(os.tmpdir(), 'iAgentHub', 'pasted');
 
 /**
  * Saves a pasted or dropped image (or other file without a path, e.g. from a browser) to a temporary

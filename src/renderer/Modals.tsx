@@ -7,6 +7,8 @@ import { chatAgent } from '../shared/router';
 import { errorText, hub, isMac } from './api';
 import { DeleteManyModal, PickBar, PickBox, type DeleteItem } from './Picks';
 import { pickRow, shownPicks } from './pickRows';
+import { finishDictating } from './Dictation';
+import { TaskBox } from './TaskBox';
 import { ConfirmButton } from './ui';
 import { dateLabel, displayName, firstLine, folderName } from './util';
 
@@ -186,6 +188,7 @@ export function NewSessionModal({
   const [cwd, setCwd] = useState(initialCwd ?? '');
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
+  const [files, setFiles] = useState<string[]>([]);
   const [preview, setPreview] = useState<(RoutePreview & { key: string }) | null>(null);
   const [previewAttempt, retryPreview] = useState(0);
   const [error, setError] = useState('');
@@ -343,9 +346,13 @@ export function NewSessionModal({
     setBusy(true);
     setError('');
     try {
+      // Still speaking: the last words belong to the task as well.
+      if (!(await finishDictating(promptRef.current))) throw new Error('The last words could not be turned into text. Say or write them again, then start.');
+      const task = (promptRef.current?.value ?? prompt).trim();
       if (peerId) {
+        if (files.length) throw new Error('Files can only be added to a chat on this computer. Remove them, or choose This computer.');
         if (!target) throw new Error('The other computer is offline.');
-        const id = await hub.remoteChatStart(peerId, { cwd: cwd.trim(), agent, model, name, prompt: prompt.trim() });
+        const id = await hub.remoteChatStart(peerId, { cwd: cwd.trim(), agent, model, name, prompt: task });
         onRemote(peerId, id);
         return;
       }
@@ -370,7 +377,7 @@ export function NewSessionModal({
         setKind('project');
       }
       const own = !auto && localChoice === 'claude' ? ownLlmOf(llms, model) : undefined;
-      await onCreate({ cwd: dir, name: name.trim() || undefined, prompt: prompt.trim() || undefined, worktree: kind === 'project' && worktree && !!git?.isRepo, agent: localChoice, expectedAgent: auto ? route?.agent ?? undefined : undefined, roleId: role?.id, model: own ? llmModel(own) : undefined });
+      await onCreate({ cwd: dir, name: name.trim() || undefined, prompt: task || undefined, files: files.length ? files : undefined, worktree: kind === 'project' && worktree && !!git?.isRepo, agent: localChoice, expectedAgent: auto ? route?.agent ?? undefined : undefined, roleId: role?.id, model: own ? llmModel(own) : undefined });
     } catch (e) {
       setError(errorText(e));
       if (auto) retryPreview((n) => n + 1);
@@ -599,22 +606,17 @@ export function NewSessionModal({
         </>
         )}
 
-        <label className="field">
-          <span>First task</span>
-          <textarea
-            ref={promptRef}
-            rows={3}
-            value={prompt}
-            placeholder={kind === 'none' ? 'E.g. How does DNS caching work?' : 'E.g. Fix the login on the sign-up page. You can leave this empty.'}
-            onChange={(e) => setPrompt(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                e.preventDefault();
-                void submit();
-              }
-            }}
-          />
-        </label>
+        <TaskBox
+          box={promptRef}
+          label="First task"
+          value={prompt}
+          onChange={setPrompt}
+          placeholder={kind === 'none' ? 'E.g. How does DNS caching work?' : 'E.g. Fix the login on the sign-up page. You can leave this empty.'}
+          files={files}
+          onFiles={setFiles}
+          noFiles={peerId ? 'Files can only be added to a chat on this computer.' : undefined}
+          onSubmit={() => void submit()}
+        />
         <label className="field">
           <span>Name in the list</span>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder={`Leave empty and ${auto ? (route?.agent ? AGENT_LABEL[route.agent] : 'the agent') : AGENT_LABEL[agent]} names it`} />

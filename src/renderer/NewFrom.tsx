@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AgentKind, HubSession, TeamModel } from '../shared/types';
 import { AgentPicker, useCodexState, useGeminiState } from './Agents';
 import { errorText, hub } from './api';
+import { finishDictating } from './Dictation';
 import { Modal } from './Modals';
+import { TaskBox } from './TaskBox';
 import { displayName, folderName } from './util';
 
 /**
@@ -17,6 +19,8 @@ export function NewFromModal({ from, onClose, onOpened }: { from: HubSession; on
   const [model, setModel] = useState('');
   const [name, setName] = useState('');
   const [message, setMessage] = useState('');
+  const [files, setFiles] = useState<string[]>([]);
+  const box = useRef<HTMLTextAreaElement>(null);
   const [context, setContext] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -31,10 +35,12 @@ export function NewFromModal({ from, onClose, onOpened }: { from: HubSession; on
   useEffect(() => setModel(''), [agent]);
 
   const go = async () => {
+    if (busy || codexMissing) return;
     setBusy(true);
     setError('');
     try {
-      const id = await hub.newChatFrom({ fromId: from.id, agent, model, name: name.trim(), message, context, cols: 140, rows: 38 });
+      if (!(await finishDictating(box.current))) throw new Error('The last words could not be turned into text. Say or write them again, then start.');
+      const id = await hub.newChatFrom({ fromId: from.id, agent, model, name: name.trim(), message: box.current?.value ?? message, files, context, cols: 140, rows: 38 });
       onOpened(id);
       onClose();
     } catch (e) {
@@ -68,19 +74,18 @@ export function NewFromModal({ from, onClose, onOpened }: { from: HubSession; on
           <span>Name (optional)</span>
           <input value={name} maxLength={80} placeholder="It gets one from its first message" onChange={(e) => setName(e.target.value)} />
         </label>
-        <label className="field">
-          <span>First message (optional)</span>
-          <textarea
-            autoFocus
-            rows={4}
-            value={message}
-            placeholder={context ? 'Empty: it sums up where things stand and waits for you' : 'Empty: it waits for you'}
-            onChange={(e) => setMessage(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void go();
-            }}
-          />
-        </label>
+        <TaskBox
+          box={box}
+          label="First message (optional)"
+          autoFocus
+          rows={4}
+          value={message}
+          onChange={setMessage}
+          placeholder={context ? 'Empty: it sums up where things stand and waits for you' : 'Empty: it waits for you'}
+          files={files}
+          onFiles={setFiles}
+          onSubmit={() => void go()}
+        />
         <label className="check">
           <input type="checkbox" checked={context} onChange={(e) => setContext(e.target.checked)} />
           <span>

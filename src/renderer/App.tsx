@@ -1499,13 +1499,14 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
     const onOver = (e: DragEvent) => {
       if (!e.dataTransfer?.types.includes('Files')) return;
       e.preventDefault();
-      e.dataTransfer.dropEffect = target ? 'copy' : 'none';
+      e.dataTransfer.dropEffect = target && !document.querySelector('.scrim') ? 'copy' : 'none';
     };
     const onDrop = (e: DragEvent) => {
       const files = [...(e.dataTransfer?.files ?? [])];
       if (e.defaultPrevented || !files.length) return;
       e.preventDefault();
-      if (!target) return;
+      // Never into a chat that is hidden behind an open window.
+      if (!target || document.querySelector('.scrim')) return;
       void Promise.all(files.map(async (f) => hub.pathForFile(f) || (await hub.saveDropped(f.name, new Uint8Array(await f.arrayBuffer())))))
         .then((paths) => {
           const text = paths.filter(Boolean).map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ');

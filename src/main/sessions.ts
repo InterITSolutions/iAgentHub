@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanAttached, filesOf } from './attachments';
 import type { AgentKind, CreateOptions, HubSession, ResumeOptions, SessionStatus, Snapshot, SubAgentInfo } from '../shared/types';
 import { CODEX_BROWSER_ASK, CodexFollower, codexHasPlaywright, codexTitles, findCodexRollout, findNewRollout, isPacked, parseCodexLine, readCodexInfo, type CodexEvent } from './codex';
 import { describeTool } from './describe';
@@ -273,6 +274,7 @@ function buildGeminiLaunch(
   addDir?: string,
   rulesDir?: string,
   approvals?: { settings?: string; skip?: boolean },
+  files = false,
 ): { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; addDirEnv?: string; rulesEnv?: string; settingsEnv?: string } {
   const found = geminiCommand();
   const direct = !!found && !found.shell;
@@ -281,6 +283,7 @@ function buildGeminiLaunch(
     let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; try { ' + (direct ? '& $env:IAGENTHUB_GEMINI_EXE' : 'agy');
     if (addDir) cmd += ' --add-dir $env:IAGENTHUB_ADD_DIR';
     if (rulesDir) cmd += ' --add-dir $env:IAGENTHUB_RULES_DIR';
+    if (files) cmd += ' --add-dir $env:IAGENTHUB_FILES_DIR';
     if (approvals?.settings) cmd += ' --settings $env:IAGENTHUB_GEMINI_SETTINGS';
     if (approvals?.skip) cmd += ' --dangerously-skip-permissions';
     if (geminiArgs.length) cmd += ' ' + geminiArgs.join(' ');
@@ -301,6 +304,7 @@ function buildGeminiLaunch(
   let cmd = direct ? '"$IAGENTHUB_GEMINI_EXE"' : 'agy';
   if (addDir) cmd += ' --add-dir "$IAGENTHUB_ADD_DIR"';
   if (rulesDir) cmd += ' --add-dir "$IAGENTHUB_RULES_DIR"';
+  if (files) cmd += ' --add-dir "$IAGENTHUB_FILES_DIR"';
   if (approvals?.settings) cmd += ' --settings "$IAGENTHUB_GEMINI_SETTINGS"';
   if (approvals?.skip) cmd += ' --dangerously-skip-permissions';
   if (geminiArgs.length) cmd += ' ' + geminiArgs.join(' ');
@@ -336,11 +340,11 @@ function psClaudeAgain(claudeArgs: string[]): string {
   );
 }
 
-function buildLaunch(claudeArgs: string[], prompt?: string, extraSystem = '', more = '', mcp = false): { file: string; args: string[]; promptEnv?: string; sysEnv: string } {
+function buildLaunch(claudeArgs: string[], prompt?: string, extraSystem = '', more = '', mcp = false, files = false): { file: string; args: string[]; promptEnv?: string; sysEnv: string } {
   const system = HUB_SYSTEM_PROMPT + more + (extraSystem ? ` ${extraSystem}` : '');
   if (process.platform === 'win32') {
     const pwsh = findOnPath('pwsh.exe');
-    let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; try { claude ' + claudeArgs.join(' ') + ' --append-system-prompt $env:IAGENTHUB_SYSTEM';
+    let cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; try { claude ' + claudeArgs.join(' ') + (files ? ' --add-dir $env:IAGENTHUB_FILES_DIR' : '') + ' --append-system-prompt $env:IAGENTHUB_SYSTEM';
     // The status line that reports plan usage to the app (see usage.ts).
     if (process.env.IAGENTHUB_SETTINGS) cmd += ' --settings $env:IAGENTHUB_SETTINGS';
     // An own LLM's browser (Playwright's MCP server): the file's path comes in a variable, so spaces in it are safe.
@@ -356,7 +360,7 @@ function buildLaunch(claudeArgs: string[], prompt?: string, extraSystem = '', mo
     return { file: pwsh ?? 'powershell.exe', args: ['-NoLogo', '-NoExit', '-Command', cmd], promptEnv, sysEnv };
   }
   const sh = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
-  let cmd = 'claude ' + claudeArgs.join(' ') + ' --append-system-prompt "$IAGENTHUB_SYSTEM"';
+  let cmd = 'claude ' + claudeArgs.join(' ') + (files ? ' --add-dir "$IAGENTHUB_FILES_DIR"' : '') + ' --append-system-prompt "$IAGENTHUB_SYSTEM"';
   if (process.env.IAGENTHUB_SETTINGS) cmd += ' --settings "$IAGENTHUB_SETTINGS"';
   if (mcp) cmd += ' --mcp-config "$IAGENTHUB_MCP"';
   if (prompt) cmd += ' "$IAGENTHUB_PROMPT"';
@@ -758,6 +762,7 @@ export class SessionManager extends EventEmitter {
     this.cutOffKnown = this.findCutOff();
     setInterval(() => this.pruneExternal(), 60_000).unref();
     setTimeout(() => this.pruneGeminiRules(), 60_000).unref();
+    setTimeout(() => void cleanAttached(this.filesRoot(), new Set(this.entries.keys())), 60_000).unref();
   }
 
   // ---------- state ----------
@@ -860,7 +865,7 @@ export class SessionManager extends EventEmitter {
 
   create(o: CreateOptions): string {
     const cwd = this.checkFolder(o.cwd);
-    const id = randomUUID();
+    const id = o.id && UUID_RE.test(o.id) && !this.entries.has(o.id) ? o.id : randomUUID();
     const now = Date.now();
     const prompt = o.prompt?.trim() || undefined;
     const agent: AgentKind = asAgent(o.agent);
@@ -1111,6 +1116,8 @@ export class SessionManager extends EventEmitter {
     const settingsFile = rulesDir ? path.join(rulesDir, 'iagenthub-settings.json') : undefined;
     const approvals = gemini ? { settings: settingsFile && writeGeminiSessionSettings(settingsFile, approvalMode) ? settingsFile : undefined, skip: approvalMode === 'all' } : undefined;
     const geminiFirst = !geminiFresh ? undefined : rulesDir ? prompt || undefined : geminiFirstMessage(geminiBody, instructionsMark(geminiBody), prompt);
+    // The files the user added to the first message: Claude and Gemini may read that folder without asking. Codex reads everywhere.
+    const filesDir = filesOf(this.filesRoot(), e.meta.id);
     // Claude Code with an own LLM: "--model llm:<id>" is not a model Claude knows; the server and model come as variables.
     let own: { env: Record<string, string>; mcp?: string } | undefined;
     if (!codex && !gemini) {
@@ -1127,10 +1134,10 @@ export class SessionManager extends EventEmitter {
       }
     }
     const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string; rulesEnv?: string; settingsEnv?: string } = gemini
-      ? buildGeminiLaunch(claudeArgs, geminiFirst, gitDirOf(e.meta), rulesDir, approvals)
+      ? buildGeminiLaunch(claudeArgs, geminiFirst, gitDirOf(e.meta), rulesDir, approvals, !!filesDir)
       : codex
       ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined, (monitoring ? IMON_PROMPT : '') + mail + opens, codexHasPlaywright())
-      : buildLaunch(this.claudeChrome() && !own ? [...claudeArgs, '--chrome'] : own ? ownLlmArgs(claudeArgs) : claudeArgs, prompt, manager ? this.managerPrompt() : '', (monitoring ? IMON_PROMPT : '') + opens, !!own?.mcp);
+      : buildLaunch(this.claudeChrome() && !own ? [...claudeArgs, '--chrome'] : own ? ownLlmArgs(claudeArgs) : claudeArgs, prompt, manager ? this.managerPrompt() : '', (monitoring ? IMON_PROMPT : '') + opens, !!own?.mcp, !!filesDir);
     // The key for server access and iMonitoring goes only to agents the user allowed one of them; each checks its own allowance.
     e.token = servers || monitoring ? randomBytes(32).toString('hex') : undefined;
     e.teamToken = manager ? randomBytes(32).toString('hex') : undefined;
@@ -1156,6 +1163,8 @@ export class SessionManager extends EventEmitter {
     else delete env.IAGENTHUB_ADD_DIR;
     if (spec.rulesEnv) env.IAGENTHUB_RULES_DIR = spec.rulesEnv;
     else delete env.IAGENTHUB_RULES_DIR;
+    if (filesDir) env.IAGENTHUB_FILES_DIR = process.platform === 'win32' && !findOnPath('pwsh.exe') ? escapeForLegacyPowerShell(filesDir) : filesDir;
+    else delete env.IAGENTHUB_FILES_DIR;
     if (spec.settingsEnv) env.IAGENTHUB_GEMINI_SETTINGS = spec.settingsEnv;
     else delete env.IAGENTHUB_GEMINI_SETTINGS;
     if (own) {
@@ -1269,6 +1278,11 @@ export class SessionManager extends EventEmitter {
    * gets the current ones once, as a message from iAgentHub; the mark of what it has is kept with the chat.
    */
   /** Where the Gemini chats' instruction folders are kept, one per chat. */
+  /** Where the files added to the first message of a chat are, in a folder for each chat. */
+  filesRoot() {
+    return path.join(path.dirname(this.storeFile), 'attachments');
+  }
+
   private geminiRulesRoot() {
     return path.join(path.dirname(this.storeFile), 'gemini-rules');
   }

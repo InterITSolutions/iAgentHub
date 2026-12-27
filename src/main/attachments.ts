@@ -1,0 +1,81 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+/** More than this is not copied: the agent gets the file where it is. */
+const MAX_COPY = 200 * 1024 * 1024;
+export const MAX_FILES = 20;
+const KEEP_MS = 30 * 24 * 3600 * 1000;
+
+export interface Attached {
+  /** The id of the chat they are for: its folder has that name. */
+  id: string;
+  /** The first message with the files named in it. */
+  prompt: string;
+}
+
+const inside = (dir: string, f: string) => {
+  const r = path.relative(dir, f);
+  return !!r && !r.startsWith('..') && !path.isAbsolute(r);
+};
+
+/**
+ * Files the user adds to the first message of a new chat. A file of the project is named where it is; any other is
+ * copied into a folder of the chat's own, which the agent may read without asking, so it gets nothing else of the
+ * folder the file came from (Downloads, the desktop).
+ */
+export async function attachFiles(root: string, files: string[], project: string | undefined, pasted: string, prompt = ''): Promise<Attached> {
+  const list = [...new Set(files.map((f) => path.resolve(f)))];
+  if (list.length > MAX_FILES) throw new Error(`At most ${MAX_FILES} files can go with the first message.`);
+  const id = randomUUID();
+  const dir = path.join(root, id);
+  const lines: string[] = [];
+  try {
+    for (const f of list) {
+      const st = await fs.promises.stat(f).catch(() => null);
+      if (!st) throw new Error(`This file is not there any more: ${f}`);
+      if (!st.isFile() || st.size > MAX_COPY || (project && inside(path.resolve(project), f))) {
+        lines.push(`- ${f}`);
+        continue;
+      }
+      await fs.promises.mkdir(dir, { recursive: true });
+      // An agent takes a file with one of these names, in a folder it may read, for its own instructions.
+      const base = path.basename(f).replace(/[\x00-\x1f]/g, '');
+      const { name, ext } = path.parse(/^(agents|claude|gemini)(\.local|\.override)?\.md$/i.test(base) ? `file-${base}` : base);
+      let to = path.join(dir, name + ext);
+      for (let i = 2; fs.existsSync(to); i++) to = path.join(dir, `${name}-${i}${ext}`);
+      await fs.promises.copyFile(f, to, fs.constants.COPYFILE_FICLONE);
+      lines.push(inside(pasted, f) ? `- ${to}` : `- ${to} (a copy of ${f})`);
+    }
+  } catch (e) {
+    await dropFiles(root, id);
+    throw e;
+  }
+  const what = prompt.trim();
+  return {
+    id,
+    prompt: what
+      ? `${what}\n\nFiles I added for this:\n${lines.join('\n')}`
+      : `Look at the files I added, tell me in a few words what is in each, and wait for what I want to do with them.\n${lines.join('\n')}`,
+  };
+}
+
+/** The folder with the files of a chat, when it has one. */
+export function filesOf(root: string, id: string): string | undefined {
+  const dir = path.join(root, id);
+  return fs.existsSync(dir) ? dir : undefined;
+}
+
+/** The copies of a chat that did not start. */
+export async function dropFiles(root: string, id: string) {
+  await fs.promises.rm(path.join(root, id), { recursive: true, force: true }).catch(() => {});
+}
+
+/** Copies older than a month of chats that are not on the list any more. */
+export async function cleanAttached(root: string, listed: Set<string>) {
+  for (const n of await fs.promises.readdir(root).catch(() => [] as string[])) {
+    if (listed.has(n) || !/^[0-9a-f-]{36}$/.test(n)) continue;
+    const st = await fs.promises.stat(path.join(root, n)).catch(() => null);
+    if (st?.isDirectory() && st.mtimeMs < Date.now() - KEEP_MS) await dropFiles(root, n);
+  }
+}

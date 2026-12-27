@@ -84,7 +84,8 @@ import { StorageManager } from './storage';
 import { bothLists, rowsOf, whichComputer } from './serverRoute';
 import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, searchTranscripts, warmCodexHistory } from './transcripts';
 import { CLAUDE_DIR, PROJECTS_DIR } from './paths';
-import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, registerMediaScheme, saveForAgent } from './media';
+import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, PASTE_DIR, registerMediaScheme, saveForAgent } from './media';
+import { attachFiles, dropFiles } from './attachments';
 import { DeviceManager, LeftClosed, type Collection, type ControlChat } from './devices/devices';
 import { keepOnce } from './devices/syncdata';
 import type { MailSignature as Signature, SyncOptions } from '../shared/types';
@@ -3925,6 +3926,19 @@ function registerIpc() {
   ipcMain.handle('hub:openOn', (_e, id: string) => devices.openOn(String(id ?? '')) ?? null);
   ipcMain.handle('hub:routePreview', (_e, prompt: string, cwd?: string) =>
     previewRoute(String(prompt ?? '').slice(0, 20_000), typeof cwd === 'string' ? cwd : undefined));
+  // Files added to the first message go into a folder of the new chat before it starts.
+  const withFiles = async (files: unknown, project: string | undefined, prompt: string | undefined, start: (id: string | undefined, prompt: string | undefined) => string) => {
+    const list = Array.isArray(files) ? files.filter((f): f is string => typeof f === 'string' && !!f) : [];
+    if (!list.length) return start(undefined, prompt);
+    const root = manager.filesRoot();
+    const a = await attachFiles(root, list, project, PASTE_DIR, prompt);
+    try {
+      return start(a.id, a.prompt);
+    } catch (e) {
+      await dropFiles(root, a.id);
+      throw e;
+    }
+  };
   ipcMain.handle('hub:create', async (_e, o: NewChatOptions) => {
     // Team instances start only from a team's plan.
     const role = o.roleId ? roles.get(String(o.roleId)) : undefined;
@@ -3932,17 +3946,17 @@ function registerIpc() {
     const choice = chatAgent(o.agent, role?.agent);
     const route = choice === 'auto' ? await previewRoute(o.prompt?.slice(0, 20_000) ?? '', o.cwd, true) : undefined;
     const agent = route ? confirmRoute(route, o.expectedAgent) : asAgent(choice);
-    const id = manager.create({
-      ...o, team: undefined, roleId: undefined, agent, autoReason: route?.reason,
+    const id = await withFiles(o.files, o.worktree ? undefined : o.cwd, o.prompt, (id, prompt) => manager.create({
+      ...o, id, prompt, team: undefined, roleId: undefined, agent, autoReason: route?.reason,
       role: role ? { name: role.name, text: role.instructions, readOnly: role.readOnly } : undefined,
       // The role's model only fits the role's agent.
       model: (route ? '' : o.model) || (role && agent === role.agent ? role.model : '') || undefined,
-    });
+    }));
     prefs.set({ lastCwd: path.resolve(o.cwd) });
     return id;
   });
   // New chat from here: a chat in the same folder and group, shown under that one, that knows what was said there.
-  ipcMain.handle('hub:newChatFrom', (_e, o: { fromId: string; agent: AgentKind; model?: string; name?: string; message?: string; context: boolean; cols: number; rows: number }) => {
+  ipcMain.handle('hub:newChatFrom', async (_e, o: { fromId: string; agent: AgentKind; model?: string; name?: string; message?: string; files?: string[]; context: boolean; cols: number; rows: number }) => {
     const from = manager.list().find((s) => s.id === String(o.fromId));
     if (!from) throw new Error('That chat is not on the list any more.');
     const agent: AgentKind = asAgent(o.agent);
@@ -3953,18 +3967,19 @@ function registerIpc() {
       if (file) said = turnsText(recentTurns(file, from.agent ?? 'claude'), 12_000);
     }
     const label = displayName(from);
-    const prompt = o.context === false ? String(o.message ?? '').trim() || undefined : fromChatPrompt(label, said, file ? readAllOf(from.id) : undefined, String(o.message ?? ''));
-    const id = manager.create({
+    const cwd = from.worktreePath || from.cwd;
+    const id = await withFiles(o.files, cwd, String(o.message ?? '').trim() || undefined, (id, message) => manager.create({
+      id,
       agent,
-      cwd: from.worktreePath || from.cwd,
+      cwd,
       // Without a name, its title would be the start of the context; the user's message or the chat it came from says more.
       name: String(o.name ?? '').trim().slice(0, 80) || String(o.message ?? '').trim().split('\n')[0].slice(0, 50).trim() || `From ${label}`.slice(0, 80),
-      prompt,
+      prompt: o.context === false ? message : fromChatPrompt(label, said, file ? readAllOf(from.id) : undefined, message ?? ''),
       model: String(o.model ?? '').trim() || undefined,
       openedBy: { id: from.id, name: label.slice(0, 60), byUser: true },
       cols: Math.floor(o.cols) || 140,
       rows: Math.floor(o.rows) || 38,
-    });
+    }));
     if (from.group) manager.setGroup([id], from.group);
     return id;
   });

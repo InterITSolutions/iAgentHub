@@ -376,3 +376,19 @@ input, textarea { font: inherit; }
 .new-from select, .time-grant select { color: var(--text); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); padding: 6px 8px; font: inherit; font-size: 13px; }
 .takeover-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 4px 4px 10px; padding: 9px 10px 9px 12px; border-radius: var(--radius-m); background: rgba(143, 162, 255, 0.08); border: 1px solid rgba(143, 162, 255, 0.28); }
 .takeover-bar .tb-text { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The first message of a new chat: typed or spoken, with files. */
+.task-box { display: grid; gap: 8px; }
+.task-box.over textarea { border-color: var(--focus); border-style: dashed; }
+.task-box.recording textarea { border-color: rgba(255, 107, 107, 0.65); }
+.task-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+.task-tools .btn { display: inline-flex; align-items: center; gap: 6px; }
+.task-tools .btn.on { color: #ff6b6b; border-color: rgba(255, 107, 107, 0.65); }
+.task-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.task-files li { display: flex; align-items: center; gap: 7px; max-width: 260px; height: 32px; padding: 0 4px; border: 1px solid var(--ink-4); border-radius: var(--radius-s); background: var(--ink-2); font-size: 12px; }
+.task-files img { flex: none; width: 24px; height: 24px; object-fit: cover; border-radius: 3px; }
+.task-ext { flex: none; min-width: 24px; padding: 3px 5px; border-radius: 3px; background: var(--ink-4); color: var(--text-2); font-size: 10px; font-weight: 600; text-align: center; text-transform: uppercase; }
+.task-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-files button { flex: none; display: inline-flex; padding: 6px; border: none; border-radius: 3px; background: transparent; color: var(--text-3); cursor: pointer; }
+.task-files button:hover { color: var(--text); background: var(--ink-4); }
+.task-files button:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus); }
