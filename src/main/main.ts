@@ -65,7 +65,7 @@ import { branchInfo, mergeBranch, removeCopy } from './team';
 import { managerPrompt, TeamManager } from './teams';
 import { OpenChats, fromChatPrompt, openChatsPrompt, type Ask } from './openchats';
 import { ChatManager, conversationFile, recentTurns, turnsText } from './chats';
-import { findProject, projectList, projects, readAllOf, talkAnswer, talkList, talkSearch, type Project } from './talk';
+import { findProject, projectList, projects, readAllOf, sameKey, talkAnswer, talkList, talkSearch, type Project } from './talk';
 import { agentChoiceLabel, AGENT_KINDS, AGENT_LABEL, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
 import type { AccessMaintSnapshot, AgentKind, AgentRole, IMonitoringWatch, MovePreview, MoveResult, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
@@ -2931,7 +2931,7 @@ async function handleNotes(c: AccessCall & { method: string }): Promise<{ status
   if (!me || !notes || !manager.notesTokenMatches(c.hubId, token))
     return { status: 403, text: 'Only a chat started in iAgentHub can use project notes. Send the headers X-iAgentHub-Id and X-iAgentHub-Notes.' };
   // Its own project, or the one it names; a Cross-check's own talk is nothing to go on with.
-  const others = (key: string) => manager.list().filter((x) => x.managed && x.id !== me.id && !x.reviewerOf && (key === '*' || projectKey(x.cwd).toLowerCase() === key.toLowerCase()));
+  const others = (key: string) => manager.list().filter((x) => x.managed && x.id !== me.id && !x.reviewerOf && (key === '*' || sameKey(projectKey(x.cwd)) === sameKey(key)));
   const known = () => projects(manager.list(), projectKey, notes.groups());
   if (c.route === '/notes/projects') return { status: 200, text: projectList(known()) };
   const want = c.method === 'GET' ? c.query.get('project')?.trim() : undefined;
@@ -2942,7 +2942,7 @@ async function handleNotes(c: AccessCall & { method: string }): Promise<{ status
   const project = of?.path ?? projectKey(me.cwd);
   if (c.route === '/notes/chats' || c.route === '/notes/chat') {
     const q = c.query.get('q')?.trim();
-    if (c.route === '/notes/chats' && q) return { status: 200, text: await talkSearch(others(project), q, displayName, of) };
+    if (c.route === '/notes/chats' && q) return { status: 200, text: await talkSearch(others(project), q, displayName, of, Number(c.query.get('from')) || 0) };
     return c.route === '/notes/chats' ? { status: 200, text: talkList(others(project), displayName, of) } : talkAnswer(others(project), c.query, displayName, of);
   }
   if (c.method === 'GET') {

@@ -30,7 +30,16 @@ export type Outgoing = {
   /** Files a release takes along, as written (with * and ?); null for one that only the shell knows. */
   files?: (string | null)[];
   /** gh release: what it does with which one. `publish`: an edit that can make a draft public. */
-  release?: { does: 'create' | 'upload' | 'edit'; tag?: string; target?: string; repo?: string; publish?: boolean };
+  release?: {
+    does: 'create' | 'upload' | 'edit';
+    tag?: string;
+    target?: string;
+    repo?: string;
+    publish?: boolean;
+    /** Its notes, as text or as a file; null when only the shell knows them. */
+    notes?: string | null;
+    notesFile?: string | null;
+  };
   /** The same command makes the commit first, so what goes out is not there yet when it is read. */
   late?: boolean;
 };
@@ -99,7 +108,8 @@ class Reader {
 
   private add(what: string, folder: string | null, more: Pick<Outgoing, 'refs' | 'remote' | 'files' | 'release'> = {}) {
     const o: Outgoing = { what, folder, ...more };
-    if ((what === 'git push' || what === 'a release') && (this.moved.includes(folder) || this.moved.includes(null))) o.late = true;
+    // A deploy too: it would take the files as they are after that.
+    if ((this.moved.includes(folder) || this.moved.includes(null))) o.late = true;
     const same = JSON.stringify(o);
     if (!this.out.some((x) => JSON.stringify(x) === same)) this.out.push(o);
   }
@@ -140,9 +150,13 @@ class Reader {
     let target: string | undefined;
     let repo: string | undefined;
     let publish = false;
+    let notes: string | null | undefined;
+    let notesFile: string | null | undefined;
     for (let i = 0; i < args.length; i++) {
       const w = args[i].text;
-      const eq = /^--(target|repo)=(.*)$/.exec(w);
+      const eq = /^--(target|repo|notes|notes-file)=([\s\S]*)$/.exec(w);
+      if (w === '--notes' || w === '-n' || eq?.[1] === 'notes') notes = known(eq ? eq[2] : args[i + 1]?.text) ?? ((eq ? eq[2] : args[i + 1]?.text) === '' ? '' : null);
+      if (w === '--notes-file' || w === '-F' || eq?.[1] === 'notes-file') notesFile = known(eq ? eq[2] : args[i + 1]?.text) ?? null;
       if (w === '--target' || eq?.[1] === 'target') target = eq ? eq[2] : (args[i + 1]?.text ?? '');
       if (w === '--repo' || w === '-R' || eq?.[1] === 'repo') repo = known(eq ? eq[2] : args[i + 1]?.text);
       if (/^--draft=/.test(w) && !/^--draft=(true|1|t)$/i.test(w)) publish = true;
@@ -156,7 +170,7 @@ class Reader {
     // A tag made in the command itself is on the commit it was put on.
     const made = name === undefined ? undefined : this.tags.get(name);
     this.add('a release', folder, {
-      release: { does, ...(name ? { tag: name } : {}), ...(made ? { target: made } : target !== undefined ? { target: known(target) ?? '' } : {}), ...(repo ? { repo } : {}), ...(does === 'edit' && publish ? { publish } : {}) },
+      release: { does, ...(name ? { tag: name } : {}), ...(made ? { target: made } : target !== undefined ? { target: known(target) ?? '' } : {}), ...(repo ? { repo } : {}), ...(does === 'edit' && publish ? { publish } : {}), ...(notes !== undefined ? { notes } : {}), ...(notesFile !== undefined ? { notesFile } : {}) },
       ...(files.length && does !== 'edit' ? { files: files.map((f) => known(f.text)?.replace(/#[^\\/]*$/, '') ?? null) } : {}),
     });
   }

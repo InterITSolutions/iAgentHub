@@ -1,9 +1,9 @@
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
-import { promisify } from 'node:util';
+import type { Readable } from 'node:stream';
 import zlib from 'node:zlib';
 import type { AgentKind, HubSession, SharedChatTurn } from '../shared/types';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
-import { scanLines } from './bigtext';
 import { conversationFile, turnOfLine, who } from './chats';
 import { isPacked } from './codex';
 import { HOOK_PORT } from './hooks';
@@ -22,15 +22,69 @@ const PART = 30_000;
 /** Kept of one conversation while it is read: the newest. */
 const MAX_TEXT = 40_000_000;
 
-/** A conversation Codex packed is opened in memory: up to this size packed, and opened. */
-const MAX_PACKED = 64 * 1024 * 1024;
-const MAX_OPEN = 512 * 1024 * 1024;
-const unpack = promisify(zlib.zstdDecompress) as (b: Buffer, o: { maxOutputLength: number }) => Promise<Buffer>;
+/** The longest text JavaScript can hold is a little over this; no message comes near it. */
+const MAX_LINE = 500_000_000;
 
-export type Talk = { turns: SharedChatTurn[]; /** What of it is not in `turns`, in words; empty when all of it is. */ missing: string };
+/**
+ * Every message of a conversation, oldest first, however big the file or one entry in it (a picture) is: read as a stream,
+ * also a packed one, so only one entry is in memory at a time. Returns what could not be read, in words; '' when all was.
+ */
+async function eachTurn(file: string, agent: AgentKind, onTurn: (t: SharedChatTurn) => void): Promise<string> {
+  const mark = agent === 'codex' ? '"event_msg"' : agent === 'gemini' ? '"' : '"message"';
+  let before: SharedChatTurn | undefined;
+  let long = 0;
+  const take = (b: Buffer) => {
+    if (!b.includes(mark)) return;
+    if (b.length > MAX_LINE) {
+      long++;
+      return;
+    }
+    const t = turnOfLine(b.toString('utf8'), agent);
+    if (!t || (before && before.who === t.who && before.text === t.text)) return;
+    before = t;
+    onTurn(t);
+  };
+  const src = createReadStream(file, { highWaterMark: 1024 * 1024 });
+  let from: Readable = src;
+  if (isPacked(file)) {
+    const open = zlib.createZstdDecompress();
+    src.on('error', (e) => open.destroy(e));
+    from = src.pipe(open);
+  }
+  let rest: Buffer[] = [];
+  let read = 0;
+  try {
+    for await (const part of from as AsyncIterable<Buffer>) {
+      read += part.length;
+      let at = 0;
+      for (let nl = part.indexOf(10); nl >= 0; nl = part.indexOf(10, at)) {
+        const end = part.subarray(at, nl);
+        take(rest.length ? Buffer.concat([...rest, end]) : end);
+        rest = [];
+        at = nl + 1;
+      }
+      if (at < part.length) rest.push(part.subarray(at));
+      // Other work gets its turn in between.
+      await new Promise((r) => setImmediate(r));
+    }
+    if (rest.length) take(Buffer.concat(rest));
+  } catch (e) {
+    src.destroy();
+    return read ? `the file is damaged after a part of it, so what comes after that is not here (${(e as Error).message.slice(0, 100)})` : `the conversation could not be read (${(e as Error).message.slice(0, 100)})`;
+  }
+  return long ? `${long} entr${long === 1 ? 'y is' : 'ies are'} too big to read` : '';
+}
+
+export type Talk = {
+  turns: SharedChatTurn[];
+  /** What of it is not in `turns`, in words; empty when all of it is. */
+  missing: string;
+  /** How many messages the conversation has, when `turns` are only the ones that were looked for. */
+  total?: number;
+};
 let last: { key: string; talk: Talk } | undefined;
 
-/** Everything the user and the agent said in a conversation file, oldest first, read in small parts. */
+/** Everything the user and the agent said in a conversation file, oldest first. */
 export async function wholeTalk(file: string, agent: AgentKind, max = MAX_TEXT): Promise<Talk> {
   const st = await fs.stat(file);
   const key = `${file}|${st.size}|${st.mtimeMs}|${max}`;
@@ -38,11 +92,7 @@ export async function wholeTalk(file: string, agent: AgentKind, max = MAX_TEXT):
   const turns: SharedChatTurn[] = [];
   let size = 0;
   let from = 0;
-  let long = 0;
-  const take = (line: string) => {
-    const t = turnOfLine(line, agent);
-    const before = turns[turns.length - 1];
-    if (!t || (before && before.who === t.who && before.text === t.text)) return;
+  const bad = await eachTurn(file, agent, (t) => {
     turns.push(t);
     size += t.text.length;
     // The oldest go when there is too much, but never without saying so.
@@ -50,40 +100,38 @@ export async function wholeTalk(file: string, agent: AgentKind, max = MAX_TEXT):
       size -= turns[from].text.length;
       turns[from++] = { who: 'user', text: '', at: 0 };
     }
-  };
-  let missing = '';
-  if (isPacked(file)) {
-    const raw = st.size > MAX_PACKED ? null : await unpack(await fs.readFile(file), { maxOutputLength: MAX_OPEN }).catch(() => null);
-    if (!raw) missing = 'this old conversation is packed and could not be opened here, so nothing of it is shown';
-    else
-      for (let at = 0, n = 0; at < raw.length; n++) {
-        const nl = raw.indexOf(10, at);
-        const end = nl < 0 ? raw.length : nl;
-        if (end - at > 16 * 1024 * 1024) long++;
-        else take(raw.toString('utf8', at, end));
-        at = end + 1;
-        // Other work gets its turn in between.
-        if (n % 500 === 499) await new Promise((r) => setImmediate(r));
-      }
-  } else {
-    const mark = agent === 'codex' ? '"event_msg"' : agent === 'gemini' ? '"' : '"message"';
-    await scanLines(file, [mark], () => true, (line) => take(line), () => long++);
-  }
-  if (from) missing = `the ${from} oldest messages are left out (it is too long to keep whole)`;
-  if (long) missing += `${missing ? ', and ' : ''}${long} very long entr${long === 1 ? 'y was' : 'ies were'} passed over (a picture or a huge text)`;
-  const talk = { turns: turns.slice(from), missing };
+  });
+  const cut = from ? `the ${from} oldest messages are not shown (it is too long to keep whole); a search with &q=words does look through them` : '';
+  const talk = { turns: turns.slice(from), missing: [cut, bad].filter(Boolean).join(', and ') };
   last = { key, talk };
   return talk;
 }
 
+/** The messages of a conversation that hold all of the words. All of it is looked through, also what wholeTalk leaves out. */
+export async function findInTalk(file: string, agent: AgentKind, query: string): Promise<Talk & { total: number; spread: boolean }> {
+  const words = wordsOf(query);
+  const turns: SharedChatTurn[] = [];
+  const open = new Set(words);
+  let total = 0;
+  const missing = await eachTurn(file, agent, (t) => {
+    total++;
+    const text = plain(t.text);
+    const here = words.filter((w) => text.includes(w));
+    for (const w of here) open.delete(w);
+    if (here.length === words.length) turns.push(t);
+  });
+  return { turns, missing, total, spread: !open.size };
+}
+
+const wordsOf = (query: string) => plain(query.slice(0, 200)).split(/\s+/).filter(Boolean);
 const plain = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'dj').toLowerCase();
 
 /** One part of a conversation as text (1 is the newest), or the messages that hold every word of `query`. */
-export function talkText(name: string, { turns, missing }: Talk, part: number, query: string): string {
+export function talkText(name: string, { turns, missing, total = turns.length }: Talk, part: number, query: string): string {
   const gap = missing ? ` NOT COMPLETE: ${missing}. Say so when it matters.` : '';
-  const words = plain(query).split(/\s+/).filter(Boolean);
+  const words = wordsOf(query);
   const list = words.length ? turns.filter((t) => words.every((w) => plain(t.text).includes(w))) : turns;
-  if (!turns.length) return missing ? `"${name}":${gap}` : `Nothing was said in "${name}" yet.`;
+  if (!total) return missing ? `"${name}":${gap}` : `Nothing was said in "${name}" yet.`;
   if (!list.length) return `No message in "${name}" has all of these words: ${query.slice(0, 200)}.${gap}`;
   const line = (t: SharedChatTurn) => `[${t.at ? new Date(t.at).toISOString().slice(0, 16).replace('T', ' ') : '?'}] ${who(t)}: ${t.text}`;
   // From the newest back, whole messages; one that is longer than a part is cut over several.
@@ -104,7 +152,7 @@ export function talkText(name: string, { turns, missing }: Talk, part: number, q
   }
   const n = Math.min(Math.max(1, Math.floor(part) || 1), parts.length);
   return (
-    `"${name}", ${words.length ? `${list.length} of ${turns.length} messages, with: ${query.slice(0, 200)}` : `${turns.length} messages`}. Part ${n} of ${parts.length}, oldest first in it` +
+    `"${name}", ${words.length ? `${list.length} of ${total} messages, with: ${query.slice(0, 200)}` : `${turns.length} messages`}. Part ${n} of ${parts.length}, oldest first in it` +
     `${n < parts.length ? `; older ones: add &part=${n + 1}` : ''}. An agent's words are not the user's.${gap}\n\n${parts[n - 1].join('\n\n')}`
   );
 }
@@ -138,41 +186,60 @@ export function findTalk(chats: HubSession[], want: string, name: (s: HubSession
   return exact.length ? exact : chats.filter((s) => name(s).toLowerCase().includes(w));
 }
 
-/** Which of the chats speak of something: the ones where a message holds all of the words, with the newest such messages. */
-export async function talkSearch(chats: HubSession[], query: string, name: (s: HubSession) => string, of?: Project, ms = 25_000): Promise<string> {
-  const words = plain(query.slice(0, 200)).split(/\s+/).filter(Boolean);
+/**
+ * Which of the chats speak of something: the ones where a message holds all of the words, with the newest such messages.
+ * What was not looked through is always said, with how to go on from there.
+ */
+export async function talkSearch(chats: HubSession[], query: string, name: (s: HubSession) => string, of?: Project, from = 0, ms = 80_000): Promise<string> {
+  const words = wordsOf(query);
   const until = Date.now() + ms;
-  const order = [...chats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const order = [...chats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || a.id.localeCompare(b.id));
   const add = of ? `&project=${encodeURIComponent(of.name)}` : '';
   const out: string[] = [];
-  let looked = 0;
-  for (const s of order) {
-    if (Date.now() > until || out.length >= 15) break;
-    looked++;
+  const spread: string[] = [];
+  const unread: string[] = [];
+  let i = Math.max(0, Math.floor(from) || 0);
+  for (; i < order.length && out.length < 15 && Date.now() < until; i++) {
+    const s = order[i];
+    const label = `[${short(s.id)}] "${name(s)}"`;
     const file = conversationFile(s);
-    const talk = file ? await wholeTalk(file, asAgent(s.agent)).catch(() => null) : null;
-    const hits = talk?.turns.filter((t) => words.every((w) => plain(t.text).includes(w))) ?? [];
-    if (!hits.length) continue;
-    const show = hits.slice(-3).map((t) => {
+    if (!file) {
+      if (s.lastPrompt || s.firstPrompt) unread.push(`${label}: its conversation is not on this computer`);
+      continue;
+    }
+    const talk = await findInTalk(file, asAgent(s.agent), query).catch((e: Error) => ({ turns: [], missing: e.message.slice(0, 120), total: 0, spread: false }));
+    if (talk.missing) unread.push(`${label}: ${talk.missing}`);
+    if (!talk.turns.length) {
+      if (talk.spread) spread.push(label);
+      continue;
+    }
+    const show = talk.turns.slice(-3).map((t) => {
       const at = Math.max(0, plain(t.text).indexOf(words[0]) - 120);
       return `    ${t.at ? new Date(t.at).toISOString().slice(0, 10) : ''} ${who(t)}: ${at ? '…' : ''}${t.text.slice(at, at + 320).replace(/\s+/g, ' ')}${t.text.length > at + 320 ? '…' : ''}`;
     });
-    out.push(`- [${short(s.id)}] "${name(s)}" (${AGENT_LABEL[asAgent(s.agent)]}, ${s.cwd}): ${hits.length} message${hits.length === 1 ? '' : 's'}\n${show.join('\n')}`);
+    out.push(`- ${label} (${AGENT_LABEL[asAgent(s.agent)]}, ${s.cwd}): ${talk.turns.length} message${talk.turns.length === 1 ? '' : 's'}\n${show.join('\n')}`);
   }
-  const left = order.length - looked;
-  return (
-    (out.length ? `Chats where a message has all of these words: ${query.slice(0, 200)}. Read one with /notes/chat?id=<id>${add} (&q=words for only those messages).\n${out.join('\n')}` : `No chat has a message with all of these words: ${query.slice(0, 200)}. Try fewer or other words.`) +
-    (left ? `\n${left} older chat${left === 1 ? ' was' : 's were'} not looked through.` : '')
-  );
+  const left = order.length - i;
+  return [
+    out.length
+      ? `Chats where a message has all of these words: ${query.slice(0, 200)}. Read one with /notes/chat?id=<id>${add} (&q=words for only those messages).\n${out.join('\n')}`
+      : `No ${left || unread.length ? 'chat that was looked through' : 'chat'} has a message with all of these words: ${query.slice(0, 200)}. Try fewer or other words.`,
+    spread.length ? `All of the words, but in different messages: ${spread.slice(0, 20).join(', ')}` : '',
+    unread.length ? `NOT looked through, or not all of it:\n${unread.map((u) => `- ${u}`).join('\n')}` : '',
+    left > 0 ? `NOT looked through yet: ${left} older chat${left === 1 ? '' : 's'}. Go on with /notes/chats?q=${encodeURIComponent(query.slice(0, 200))}${add}&from=${i}` : '',
+  ].filter(Boolean).join('\n');
 }
 
 export type Project = { path: string; name: string; chats: number; at: number };
+
+export const sameKey = (path: string) => (process.platform === 'linux' ? path : path.toLowerCase());
 
 /** The projects of all chats (and of the notes), the last used first. `keyOf` is the folder that stands for a project. */
 export function projects(chats: HubSession[], keyOf: (cwd: string) => string, noted: { project: string; name: string }[]): Project[] {
   const by = new Map<string, Project>();
   const put = (path: string, name: string) => {
-    const k = path.toLowerCase();
+    // As the notes tell projects apart: on Linux ClientA and clienta are two folders.
+    const k = sameKey(path);
     if (!by.has(k)) by.set(k, { path, name, chats: 0, at: 0 });
     return by.get(k)!;
   };
@@ -199,8 +266,11 @@ export function projectList(list: Project[]): string {
 export function findProject(list: Project[], want: string): Project[] {
   const w = plain(want.replace(/(^|\s)(the\s+)?(project|projekat|projekt)(?=\s|$)/gi, ' ').trim().replace(/[\\/]+$/, '')) || plain(want.trim());
   if (!w) return [];
-  const path = list.filter((p) => plain(p.path) === w);
+  const folder = want.trim().replace(/(.)[\\/]+$/, '$1');
+  const path = list.filter((p) => sameKey(p.path) === sameKey(folder));
   if (path.length) return path;
+  const exact = list.filter((p) => p.name === want.trim());
+  if (exact.length) return exact;
   const name = list.filter((p) => plain(p.name) === w);
   // "web site" and "website project" mean the project web-site.
   const bare = (s: string) => plain(s).replace(/[^\p{L}\p{N}]/gu, '');
@@ -213,7 +283,9 @@ export async function talkAnswer(chats: HubSession[], q: URLSearchParams, name: 
   if (hits.length > 1) return { status: 409, text: `More than one chat fits; use its id.\n${talkList(hits, name, of)}` };
   const file = conversationFile(hits[0]);
   if (!file) return { status: 200, text: `Nothing was said in "${name(hits[0])}" yet.` };
-  return { status: 200, text: talkText(name(hits[0]), await wholeTalk(file, asAgent(hits[0].agent)), Number(q.get('part')) || 1, q.get('q') ?? '') };
+  const words = q.get('q')?.trim() ?? '';
+  const agent = asAgent(hits[0].agent);
+  return { status: 200, text: talkText(name(hits[0]), words ? await findInTalk(file, agent, words) : await wholeTalk(file, agent), Number(q.get('part')) || 1, words) };
 }
 
 const curl = (win: boolean, url: string) =>
