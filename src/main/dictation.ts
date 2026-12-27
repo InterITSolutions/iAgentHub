@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { safeStorage } from 'electron';
+import { heard } from '../shared/heard';
 import type { DictationCheckStep, DictationRun, DictationSettings, DictationState, DictationStats } from '../shared/types';
 
 /**
@@ -245,7 +246,7 @@ export class Dictation {
     // A first guess while you speak: only the first choice, quickly, and not counted in How fast it is.
     if (opts.preview) {
       const p = this.usable(first) ? first : other;
-      return { text: await this.once(p, audio, mime, name, true, context), via: p };
+      return { text: heard(await this.once(p, audio, mime, name, true, context)).text, via: p };
     }
     const t0 = Date.now();
     const seconds = typeof opts.seconds === 'number' && opts.seconds > 0 && opts.seconds < 3600 ? Math.round(opts.seconds * 10) / 10 : undefined;
@@ -255,14 +256,14 @@ export class Dictation {
       let res: Transcript;
       if (!this.usable(first)) {
         via = other;
-        res = { text: await this.once(other, audio, mime, name, false, context), via: other, fellBack: `${LABEL[first]} is not set up` };
+        res = { text: await this.said(other, audio, mime, name, false, context), via: other, fellBack: `${LABEL[first]} is not set up` };
       } else {
         try {
-          res = { text: await this.once(first, audio, mime, name, backup, context), via: first };
+          res = { text: await this.said(first, audio, mime, name, backup, context), via: first };
         } catch (e) {
           if (!backup || !(e instanceof NoAnswer)) throw e;
           via = other;
-          res = { text: await this.once(other, audio, mime, name, false, context), via: other, fellBack: e.message };
+          res = { text: await this.said(other, audio, mime, name, false, context), via: other, fellBack: e.message };
         }
       }
       this.addRun({ at: t0, via: res.via, seconds, waitMs: Date.now() - t0, ok: true, fellBack: res.fellBack ? true : undefined, from });
@@ -327,6 +328,14 @@ export class Dictation {
         steps: steps.map(([k, label], i) => (i < idx ? passed(k, label) : i === idx ? { label, state: 'fail', note: (e as Error).message } : { label, state: 'skip', note: 'Not checked' })),
       };
     }
+  }
+
+  /** What was said, without what the model made up. When it got stuck on a word, it is asked again without the text before, which is what mostly gets it stuck. */
+  private async said(p: Provider, audio: Buffer, mime: string, name: string, quick: boolean, context: string): Promise<string> {
+    const a = heard(await this.once(p, audio, mime, name, quick, context));
+    if (!a.looped || !context) return a.text;
+    const b = await this.once(p, audio, mime, name, quick).then(heard, () => null);
+    return b && (!b.looped || b.text.length > a.text.length) ? b.text : a.text;
   }
 
   private async once(p: Provider, audio: Buffer, mime: string, name: string, quick: boolean, context = ''): Promise<string> {

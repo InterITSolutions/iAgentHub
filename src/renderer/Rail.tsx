@@ -253,6 +253,7 @@ export function TeamsPanel({
   onPlan,
   onNew,
   onStartManager,
+  onWrap,
   onDelete,
 }: {
   teams: Team[];
@@ -262,6 +263,7 @@ export function TeamsPanel({
   onPlan: (teamId: string) => void;
   onNew: () => void;
   onStartManager: (teamId: string) => void;
+  onWrap: (teamId: string) => void;
   onDelete: (teamId: string, close: boolean) => void;
 }) {
   const [asking, setAsking] = useState<string | null>(null);
@@ -287,7 +289,7 @@ export function TeamsPanel({
                 <button className="side-card-main" onClick={() => manager && onSelect(manager.id)} disabled={!manager} title={manager ? 'Go to the manager' : undefined}>
                   <span className="side-card-title">
                     <span className="truncate">{t.name}</span>
-                    {t.ready ? <span className="badge ok">Done</span> : t.plan ? <span className="badge warn">Plan waiting</span> : null}
+                    {t.wrap ? <span className={`badge ${t.wrap.step === 'done' ? 'ok' : 'warn'}`}>{t.wrap.step === 'done' ? 'On Git' : 'Wrapping up'}</span> : t.ready ? <span className="badge ok">Done</span> : t.plan ? <span className="badge warn">Plan waiting</span> : null}
                   </span>
                   <span className="side-card-line muted">
                     {folderName(t.cwd)} · {timeAgo(t.createdAt)}
@@ -336,6 +338,11 @@ export function TeamsPanel({
                     {manager && (!manager.alive || manager.status === 'ended' || manager.status === 'error') && (
                       <button className="btn small" onClick={() => onStartManager(t.id)} title="Starts the manager's agent again, in its working copy">
                         Start the manager again
+                      </button>
+                    )}
+                    {!t.wrap && manager && workers.length > 0 && (
+                      <button className="btn small" onClick={() => onWrap(t.id)} title="The workers hand over, the manager merges and pushes everything once">
+                        Wrap up and push…
                       </button>
                     )}
                     <button className="btn small ghost" onClick={() => setAsking(t.id)}>

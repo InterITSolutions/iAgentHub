@@ -10,6 +10,7 @@
 .plan-row textarea { min-height: 64px; resize: vertical; }
 .team-select { color: var(--text); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); padding: 6px 8px; font: inherit; min-width: 0; }
 .team-bar { display: flex; align-items: center; gap: 10px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--ink-1); font-size: 12.5px; }
+.wrap-steps { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
 .team-bar > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plan-row input, .plan-row textarea { width: 100%; min-width: 0; padding: 6px 9px; color: var(--text); background: var(--ink-0); border: 1px solid var(--ink-4); border-radius: var(--radius-s); outline: none; }
 .plan-row input:focus, .plan-row textarea:focus, .team-select:focus { border-color: var(--focus); outline: none; }

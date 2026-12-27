@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RemoteChatPane, RemoteRow } from './RemoteChat';
 import type { DevicesState, RemoteChat, AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt, SharedChat, Team } from '../shared/types';
 import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
-import { TeamBar, TeamPlanModal } from './TeamPlan';
+import { TeamBar, TeamPlanModal, WrapUpModal } from './TeamPlan';
 import { SharedChatBar } from './SharedChat';
 import { SubAgentsPanel, SubAgentStrip } from './SubAgents';
 import { CrossCheckBar, useCrossChecks } from './CrossCheck';
@@ -931,6 +931,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   }, []);
   /** The team whose plan is open. */
   const [planTeam, setPlanTeam] = useState<string | null>(null);
+  const [wrapTeam, setWrapTeam] = useState<string | null>(null);
   // What the list next to the rail shows; remembered on this computer.
   const [sideView, setSideViewState] = useState<SideView>(() => {
     const v = localStorage.getItem('iagenthub.sideView') as SideView | null;
@@ -1671,6 +1672,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                   .then(() => m && select(m))
                   .catch((e) => setToast(errorText(e)));
               }}
+              onWrap={setWrapTeam}
               onDelete={(teamId, close) => void hub.teamRemove(teamId, close).catch((e) => setToast(errorText(e)))}
             />
           )}
@@ -2074,7 +2076,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
           {selected?.team?.role === 'manager' &&
             (() => {
               const t = teams.find((x) => x.id === selected.team!.id);
-              return t ? <TeamBar team={t} onPlan={() => setPlanTeam(t.id)} onReview={() => setReviewOne(t.managerId)} onError={setToast} /> : null;
+              return t ? <TeamBar team={t} workers={sessions.filter((s) => s.team?.id === t.id && s.team.role === 'worker').length} onWrap={() => setWrapTeam(t.id)} onPlan={() => setPlanTeam(t.id)} onReview={() => setReviewOne(t.managerId)} onError={setToast} /> : null;
             })()}
           {!secondary && <MissedTasksBar onError={setToast} />}
           {restoreItems.length > 0 && (
@@ -2345,6 +2347,11 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
           onAsk={(id, text) => typeInto(id, text, true)}
         />
       )}
+      {wrapTeam &&
+        (() => {
+          const t = teams.find((x) => x.id === wrapTeam);
+          return t ? <WrapUpModal team={t} onClose={() => setWrapTeam(null)} /> : null;
+        })()}
       {planTeam &&
         (() => {
           const t = teams.find((x) => x.id === planTeam);

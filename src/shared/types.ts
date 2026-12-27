@@ -308,6 +308,8 @@ export interface Team {
   plan?: { at: number; summary: string; workers: TeamWorker[] };
   /** The manager says everything is done. */
   ready?: { at: number; summary: string };
+  /** Wrap up and push: the workers hand over, then the manager merges and pushes; done when all of it is on the Git server. */
+  wrap?: { at: number; step: 'workers' | 'manager' | 'done'; /** What it waits for. */ note?: string; /** It was done, and work went on after that. */ again?: boolean };
 }
 
 export interface QueuedMessage {
@@ -1962,6 +1964,9 @@ export interface HubApi extends TriggerApi {
   teamReject(teamId: string, comment: string): Promise<void>;
   /** The user saw that the team is ready and merged or put it aside. */
   teamDone(teamId: string, note: string): Promise<void>;
+  /** Has the workers hand over, and the manager merge and push it all. */
+  teamWrapUp(teamId: string): Promise<void>;
+  teamWrapStop(teamId: string): Promise<void>;
   /** Starts a team's manager again when its agent has stopped. */
   teamStartManager(teamId: string, cols: number, rows: number): Promise<void>;
   /** Takes a team off the list; `close` also closes its instances. Branches and worktrees stay in Git. */

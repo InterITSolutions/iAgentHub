@@ -130,6 +130,12 @@ export type TeamDeps = {
   reopen?: (id: string) => void;
 };
 
+/** What a worker gets when the user wraps the team up. */
+export const WRAP_WORKER =
+  'The user wraps the team up for now, for example to go on on another computer. Start nothing new. Finish the step you are in when that takes only a few minutes; otherwise stop at a point where the project still builds. ' +
+  'Then commit everything on your branch (git add -A, git commit), also what is not finished, but no secrets and no files that do not belong in Git. Do not push: your manager brings it all together. ' +
+  'End with a short report: what is done, what is open, and what the next step would be.';
+
 const branchOf = (s?: HubSession) => (s?.worktree ? `worktree-${s.worktree}` : '');
 
 const tokens = (s: HubSession) => (s.usage ? `${Math.round(s.usage.totalIn / 1000)}k in, ${Math.round(s.usage.totalOut / 1000)}k out` : 'not known yet');
@@ -167,6 +173,7 @@ export class TeamManager extends EventEmitter {
   /** Tells managers about workers that work very long, wait for the user, stopped, or have a nearly full conversation. */
   watch(now = Date.now()) {
     for (const t of this.teams) {
+      if (t.wrap && t.wrap.step !== 'done') void this.wrapStep(t);
       for (const s of this.members(t)) {
         const name = s.team!.name;
         const min = Math.floor((now - s.statusSince) / 60_000);
@@ -422,8 +429,184 @@ export class TeamManager extends EventEmitter {
     if (n) this.d.queue(t.managerId, n, 'iAgentHub');
   }
 
+  // ---------- wrap up and push ----------
+
+  /**
+   * The user wants all of the team's work on the Git server: the workers finish or stop at a safe point and commit, the
+   * manager merges their branches into its own and pushes that one branch, once, through the Cross-check. The commits
+   * of the workers are in it, so each of them can go on from there on another computer.
+   */
+  async wrapUp(teamId: string): Promise<void> {
+    const t = this.get(teamId);
+    if (t.wrap && t.wrap.step !== 'done') throw new Error('The team is being wrapped up already.');
+    const m = this.manager(t);
+    if (!m) throw new Error('The manager of this team is not in the list any more.');
+    await git(t.cwd, ['remote', 'get-url', 'origin']).catch(() => {
+      throw new Error('The project has no Git server (no remote called origin), so there is nowhere to push to. Connect it to GitHub or another Git server first.');
+    });
+    if (!m.alive || m.status === 'ended') {
+      if (!this.d.reopen) throw new Error('The manager is closed. Start it again first.');
+      this.d.reopen(m.id);
+    }
+    t.wrap = { at: Date.now(), step: 'workers' };
+    this.turned.clear();
+    this.asked.clear();
+    const back: string[] = [];
+    for (const s of this.members(t)) {
+      // New tasks that wait would start new work: they go back to the manager.
+      const mine = (s.queue ?? []).filter((q) => q.from === 'Manager');
+      if (mine.length) {
+        this.d.sessions.patch(s.id, { queue: (s.queue ?? []).filter((q) => q.from !== 'Manager') });
+        back.push(...mine.map((q) => `- ${s.team!.name}: ${q.text.slice(0, 1500)}`));
+      }
+      if (this.reachable(s) && (s.status !== 'idle' || (await this.dirty(s)))) {
+        this.asked.add(s.id);
+        this.d.queue(s.id, WRAP_WORKER, 'iAgentHub');
+      }
+    }
+    this.d.queue(
+      t.managerId,
+      'The user wraps the team up for now: everything goes to Git, for example to go on on another computer. Give the workers no new tasks. iAgentHub has told them to finish or stop at a safe point and to commit. ' +
+        'End your turn and wait: iAgentHub tells you when all of them have handed over, and what to do then.' +
+        (back.length ? `\nThese messages of yours were taken back before the workers got them; keep them for later:\n${back.join('\n')}` : ''),
+      'iAgentHub',
+    );
+    this.save();
+    await this.wrapStep(t);
+  }
+
+  /** The user goes on instead. What was handed over stays as it is. */
+  wrapStop(teamId: string) {
+    const t = this.get(teamId);
+    const was = t.wrap;
+    t.wrap = undefined;
+    this.save();
+    if (!was || was.step === 'done') return;
+    for (const s of this.members(t)) {
+      const queue = s.queue ?? [];
+      if (queue.some((q) => q.text === WRAP_WORKER)) this.d.sessions.patch(s.id, { queue: queue.filter((q) => q.text !== WRAP_WORKER) });
+    }
+    this.d.queue(t.managerId, 'The user does not wrap the team up after all. Go on with the work; push nothing unless the user asks for it.', 'iAgentHub');
+  }
+
+  private manager = (t: Team) => this.d.sessions.list().find((s) => s.id === t.managerId);
+  /** Takes a message now or soon: not closed, not stopped at an error or a usage limit. */
+  private reachable = (s: HubSession) => s.alive && s.status !== 'ended' && s.status !== 'error' && !s.limit;
+  private folder = (s: HubSession) => s.worktreePath || s.cwd;
+  private dirty = (s: HubSession) => git(this.folder(s), ['status', '--porcelain']).then((x) => x.split('\n').filter(Boolean).length, () => 0);
+  /** Workers that ended a turn since the wrap up began. */
+  private turned = new Set<string>();
+  /** Workers that were asked to hand over; the others had nothing open. */
+  private asked = new Set<string>();
+  private stepping = new Set<string>();
+
+  /** Goes on to the next step when this one is done; otherwise notes what it waits for. */
+  private async wrapStep(t: Team): Promise<void> {
+    if (!t.wrap || this.stepping.has(t.id)) return;
+    this.stepping.add(t.id);
+    try {
+      const w = t.wrap;
+      const note = w.step === 'workers' ? this.handingOver(t) : await this.missingOnGit(t);
+      if (t.wrap !== w) return;
+      if (w.step === 'workers' && !note) {
+        const text = await this.bringTogether(t);
+        if (t.wrap !== w) return;
+        t.wrap = { at: w.at, step: 'manager' };
+        this.save();
+        this.d.queue(t.managerId, text, 'iAgentHub');
+      } else if (w.step !== 'workers' && !note) {
+        t.wrap = { at: w.at, step: 'done' };
+        this.save();
+        if (!w.again) this.d.notice(`${t.name} is on Git`, 'All work of the team is merged and pushed. You can go on on another computer.', t.managerId);
+      } else if (w.again) {
+        // It was all there; the team works on since.
+        t.wrap = undefined;
+        this.save();
+      } else if (w.note !== note) {
+        w.note = note;
+        this.save();
+      }
+    } catch (e) {
+      console.error('[teams] wrap up', (e as Error).message);
+    } finally {
+      this.stepping.delete(t.id);
+    }
+  }
+
+  /** Which workers have not handed over yet, in words; '' when all have. */
+  private handingOver(t: Team): string {
+    const busy: string[] = [];
+    for (const s of this.members(t)) {
+      // Closed or stopped: the manager commits what it left.
+      if (!this.reachable(s)) continue;
+      const waits = s.queue?.some((q) => q.text === WRAP_WORKER);
+      // Right after it got the message it is still idle for a moment.
+      if (s.status === 'idle' && !waits && (!this.asked.has(s.id) || this.turned.has(s.id) || Date.now() - s.statusSince > 120_000)) continue;
+      busy.push(s.status === 'waiting' ? `${s.team!.name} (waits for you in its terminal)` : waits && s.queuePaused ? `${s.team!.name} (its messages are paused)` : s.team!.name);
+    }
+    return busy.length ? `Waiting for ${busy.join(', ')}` : '';
+  }
+
+  private async bringTogether(t: Team): Promise<string> {
+    const mine = this.folder(this.manager(t)!);
+    const lines: string[] = [];
+    for (const s of this.members(t)) {
+      const branch = branchOf(s);
+      const [open, ahead] = await Promise.all([this.dirty(s), branch ? git(mine, ['rev-list', '--count', `HEAD..${branch}`]).then((x) => Number(x.trim()) || 0, () => 0) : 0]);
+      if (!open && !ahead) continue;
+      lines.push(
+        `- ${s.team!.name}, branch ${branch}: ${ahead} commit${ahead === 1 ? '' : 's'} you do not have yet` +
+          (open ? `, and ${open} changed file${open === 1 ? '' : 's'} not committed (the worker ${this.reachable(s) ? 'left them' : 'is closed or stopped'}). Commit them there for it, after a look at what they are: git -C "${this.folder(s)}" add -A, then git -C "${this.folder(s)}" commit` : ''),
+      );
+    }
+    const branch = branchOf(this.manager(t));
+    return (
+      `All workers have handed over. ${lines.length ? `Bring their work together now:\n${lines.join('\n')}` : 'You have all of their commits already.'}\n` +
+      '1) Merge each of these branches into yours with git merge. No squash and no rebase: each worker goes on from its own commits later. Solve conflicts.\n' +
+      '2) See that it still builds and its tests run. When unfinished work breaks something, have that worker put it into a state that builds, and merge again.\n' +
+      `3) Commit everything, then push your own branch once: git push -u origin ${branch || '<your branch>'}. The user asked for this push. Do not push to the main branch, and make no release or deploy.\n` +
+      '4) When Cross-check holds the push, end your turn and wait for its answer; fix what it finds (or send it to the worker and merge again), then push again.\n' +
+      '5) Tell the user in a few lines what is done, what is open for each worker, and the next steps, so the team can go on from there.'
+    );
+  }
+
+  /** What is not on the Git server yet, in words; '' when all of it is. */
+  private async missingOnGit(t: Team): Promise<string> {
+    const m = this.manager(t);
+    if (!m) return 'The manager is not in the list any more';
+    if (m.status === 'working') return 'The manager merges and pushes';
+    const dir = this.folder(m);
+    const missing: string[] = [];
+    for (const s of [m, ...this.members(t)]) {
+      if (s !== m && this.reachable(s) && s.status === 'working') missing.push(`${s.team!.name} still works`);
+      const n = await this.dirty(s);
+      if (n) missing.push(`${s.team!.name} has ${n} changed file${n === 1 ? '' : 's'} not committed`);
+      const branch = branchOf(s);
+      if (s === m || !branch) continue;
+      const tip = await git(dir, ['rev-parse', '--verify', '-q', `refs/heads/${branch}`]).then((x) => x.trim(), () => '');
+      if (tip && !(await git(dir, ['merge-base', '--is-ancestor', tip, 'HEAD']).then(() => true, () => false))) missing.push(`${s.team!.name} is not merged yet`);
+    }
+    // Git notes what is on the server after each push that went through.
+    const there = await git(dir, ['for-each-ref', '--contains', 'HEAD', '--format=%(refname)', 'refs/remotes/origin']).catch(() => '');
+    if (!there.trim()) missing.push('the manager has not pushed yet');
+    if (!missing.length) return '';
+    return m.status === 'waiting' ? `The manager waits for you in its terminal; ${missing.join(', ')}` : `Not on Git yet: ${missing.join(', ')}`;
+  }
+
   /** A worker finished its turn: its answer goes to the manager. */
   onStatus(s: HubSession, prev: string) {
+    this.report(s, prev);
+    const t = s.managed && s.team ? this.teams.find((x) => x.id === s.team!.id) : undefined;
+    if (!t?.wrap) return;
+    if (prev === 'working' && s.status === 'idle' && !s.queue?.some((q) => q.text === WRAP_WORKER)) this.turned.add(s.id);
+    if (t.wrap.step === 'done') {
+      if (s.status !== 'working') return;
+      t.wrap = { ...t.wrap, step: 'manager', again: true, note: 'The team works on' };
+      this.save();
+    } else if (s.status !== 'working' || t.wrap.step === 'workers') void this.wrapStep(t);
+  }
+
+  private report(s: HubSession, prev: string) {
     if (!s.managed || s.team?.role !== 'worker') return;
     const t = this.teams.find((x) => x.id === s.team!.id);
     if (!t) return;

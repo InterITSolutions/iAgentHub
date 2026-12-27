@@ -1,6 +1,14 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.6.118',
+    date: '27 Dec 2026',
+    items: [
+      "Voice dictation no longer writes words nobody said: a word repeated over and over (Hvala! Hvala! Hvala!) or the end of a film (Thanks for watching) that the speech model makes up for silence, a breath or noise. When it gets stuck, that part is turned into text once more, so the words you did say come back",
+      "Teams: Wrap up and push. One button, for example before you go on on another computer: the workers finish or stop at a safe point and hand over, the manager merges it all and pushes one branch, with one Cross-check. Take over then gives every worker its own work back from that branch; the workers' branches need not be on Git",
+    ],
+  },
+  {
     version: '1.6.117',
     date: '27 Dec 2026',
     items: [

@@ -153,9 +153,49 @@ export function TeamPlanModal({ team, size, onClose, onStarted }: { team: Team; 
   );
 }
 
+export const wrapText = (w: NonNullable<Team['wrap']>) =>
+  w.step === 'done' ? 'All work of the team is on Git. You can go on on another computer.' : w.step === 'workers' ? `Wrapping up, 1 of 2: ${w.note || 'the workers hand over'}` : `Wrapping up, 2 of 2: ${w.note || 'the manager merges and pushes'}`;
+
+/** Asks before the team is wrapped up, and says what happens. */
+export function WrapUpModal({ team, onClose }: { team: Team; onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const go = async () => {
+    setBusy(true);
+    try {
+      await hub.teamWrapUp(team.id);
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title={`Wrap up ${team.name}`} onClose={onClose}>
+      <div className="form">
+      <p>Puts all work of the team on Git, for example before you go on on another computer.</p>
+      <ol className="wrap-steps">
+        <li>The workers finish what they are doing, or stop at a safe point, commit it and report to the manager. They get no new tasks.</li>
+        <li>The manager merges their branches into its own and pushes that one branch, with one Cross-check when that is on.</li>
+      </ol>
+      <p className="hint">Your main branch does not change. Nothing is deleted, and the team can go on afterwards, here or on the other computer.</p>
+      {error && <p className="form-error">{error}</p>}
+      <div className="form-actions">
+        <button className="btn ghost" onClick={onClose}>
+          Cancel
+        </button>
+        <button className="btn primary" disabled={busy} onClick={() => void go()}>
+          {busy ? 'Starting…' : 'Wrap up and push'}
+        </button>
+      </div>
+      </div>
+    </Modal>
+  );
+}
+
 /** Shown above a manager's terminal: a plan to look at, or a team that is done. */
-export function TeamBar({ team, onPlan, onReview, onError }: { team: Team; onPlan: () => void; onReview: () => void; onError: (m: string) => void }) {
-  if (!team.plan && !team.ready) return null;
+export function TeamBar({ team, workers, onPlan, onReview, onWrap, onError }: { team: Team; workers: number; onPlan: () => void; onReview: () => void; onWrap: () => void; onError: (m: string) => void }) {
+  if (!team.plan && !team.ready && !team.wrap && !workers) return null;
   return (
     <div className="team-bar">
       {team.plan && (
@@ -180,6 +220,22 @@ export function TeamBar({ team, onPlan, onReview, onError }: { team: Team; onPla
             Merged
           </button>
         </>
+      )}
+      {!team.plan && !team.ready && !team.wrap && <span className="muted">{workers === 1 ? '1 worker' : `${workers} workers`}, each on its own branch on this computer</span>}
+      {team.wrap && (
+        <span className={team.wrap.step === 'done' ? 'team-ready' : ''} title={team.wrap.note}>
+          {wrapText(team.wrap)}
+        </span>
+      )}
+      {team.wrap && (
+        <button className="btn small ghost" onClick={() => void hub.teamWrapStop(team.id).catch((e) => onError(errorText(e)))}>
+          {team.wrap.step === 'done' ? 'OK' : 'Stop wrapping up'}
+        </button>
+      )}
+      {!team.wrap && workers > 0 && (
+        <button className="btn small" onClick={onWrap} title="The workers hand over, the manager merges and pushes everything once">
+          Wrap up and push…
+        </button>
       )}
     </div>
   );

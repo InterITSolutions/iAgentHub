@@ -1611,7 +1611,7 @@ export class DeviceManager extends EventEmitter {
         // A team worker's worktree is named with its project, so the user knows where to push.
         const wt = /^(.*)[\\/]\.claude[\\/]worktrees[\\/]([^\\/]+)$/.exec(cwd);
         const folder = wt ? `${path.basename(wt[1])} (worktree ${wt[2]})` : path.basename(cwd);
-        return { branch: s.branch, ahead: s.ahead, changed: s.changed + s.untracked, upstream, folder };
+        return { branch: s.branch, ahead: s.ahead && wt && (await onServer(cwd)) ? 0 : s.ahead, changed: s.changed + s.untracked, upstream, folder };
       }
       case 'files-on':
         return this.filesOnRequest(peerId, String(a.folder ?? ''), String(a.theirs ?? ''));

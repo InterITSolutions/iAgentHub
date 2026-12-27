@@ -45,7 +45,12 @@ export interface WorkAt {
   commit: string;
   /** Git without a Git server, in a folder whose files are synced: the synced files are the work, there is no commit to look for. */
   files?: boolean;
+  /** Its own branch is not on the Git server with this commit, but this one there has it: a team's work its manager merged and pushed. */
+  via?: string;
 }
+
+/** A branch name another computer may name. */
+const BRANCH = /^(?!-)(?!.*\.\.)[\p{L}\p{N}._/-]{1,200}$/u;
 
 /**
  * Looks whether all work of this folder is on the Git server, and gives the commit it is. Undefined without Git: there is
@@ -90,17 +95,24 @@ export async function workReady(cwd: string, here: string, left: Left = (ms) => 
   const commit = head.stdout.trim();
   const branch = (await runGit(cwd, ['symbolic-ref', '-q', '--short', 'HEAD'], left(10_000))).stdout.trim();
   const missing: string[] = [];
+  let via: string | undefined;
   if (changed) missing.push(`${s.cut ? 'more than ' : ''}${plural(changed, 'changed file')} not committed`);
   if (!commit) {
     if (!changed) return undefined;
   } else if (worktreeOf(cwd) && branch) {
     // A worktree is made on the other computer from its own branch, so that branch must be there with everything.
     const there = (await runGit(cwd, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}`], left(10_000))).stdout.trim();
-    if (there !== commit) missing.push(`the branch ${branch} not pushed`);
+    if (there !== commit) {
+      // Or from another branch that has its commits: the manager's, when it merged them.
+      const others = await runGit(cwd, ['for-each-ref', '--contains', commit, '--format=%(refname)', 'refs/remotes/origin'], left(20_000));
+      via = others.stdout.split(/\r?\n/).map((x) => x.replace('refs/remotes/origin/', '')).find((x) => x && x !== 'HEAD' && BRANCH.test(x));
+      if (!via) missing.push(`the branch ${branch} not pushed`);
+    }
   } else if (st.ahead) missing.push(`${plural(st.ahead, 'commit')} not pushed`);
   else if (!st.upstream && !(await onServer(cwd))) missing.push(branch ? `the branch ${branch} not pushed` : 'commits not pushed');
-  if (missing.length) throw new Error(`${where} on ${here} has ${missing.join(' and ')}. Commit and push everything to Git there first, then Take over again.`);
-  return { branch, commit };
+  if (missing.length)
+    throw new Error(`${where} on ${here} has ${missing.join(' and ')}. Commit and push everything to Git there first${worktreeOf(cwd) ? ' (for a team: Wrap up and push, in Teams)' : ''}, then Take over again.`);
+  return { branch, commit, ...(via ? { via } : {}) };
 }
 
 /** Changes made here that are not committed would get mixed with the work from the other computer. Throws with what to do. */
@@ -126,6 +138,18 @@ export async function checkWorkHere(cwd: string, at: WorkAt, from: string): Prom
     const branch = `worktree-${wt[2]}`;
     const remote = `refs/remotes/origin/${branch}`;
     const local = `refs/heads/${branch}`;
+    if (at.via !== undefined) {
+      if (!BRANCH.test(at.via)) throw new Error(`${from} named a branch that is not safe to use.`);
+      const g = await runGit(wt[1], ['fetch', '--quiet', 'origin', `+refs/heads/${at.via}:refs/remotes/origin/${at.via}`], 90_000);
+      if (g.code !== 0 || !(await has(wt[1], `refs/remotes/origin/${at.via}`))) throw new Error(`The work of ${where} on ${from} did not come here from the Git server (branch ${at.via})${g.code ? `: ${last(g.out)}` : ''}.`);
+      const mine = (await runGit(wt[1], ['rev-parse', '--verify', '-q', local], 10_000)).code === 0;
+      if (mine && (await has(wt[1], local))) return;
+      if (mine && (await runGit(wt[1], ['merge-base', '--is-ancestor', local, at.commit], 20_000)).code !== 0) throw new Error(`The branch ${branch} here has commits of its own, so the work from ${from} is not in it. Merge ${at.commit.slice(0, 12)} into it here first.`);
+      // Its own branch again, on the very commit it had there; an older one here goes forward and loses nothing.
+      const b = await runGit(wt[1], ['branch', '--no-track', ...(mine ? ['-f'] : []), branch, at.commit], 20_000);
+      if (b.code !== 0) throw new Error(`The branch ${branch} could not be made here: ${last(b.out)}`);
+      return;
+    }
     const f = await runGit(wt[1], ['fetch', '--quiet', 'origin', `+refs/heads/${branch}:${remote}`], 90_000);
     if (f.code !== 0 || !(await has(wt[1], remote))) throw new Error(`The work of ${where} on ${from} did not come here from the Git server${f.code ? `: ${last(f.out)}` : ''}.`);
     if ((await runGit(wt[1], ['rev-parse', '--verify', '-q', local], 10_000)).code !== 0 || (await has(wt[1], local))) return;
@@ -139,6 +163,8 @@ export async function checkWorkHere(cwd: string, at: WorkAt, from: string): Prom
   throw new Error(
     here !== at.branch
       ? `${where} is on ${here ? `the branch ${here}` : 'no branch'} here, and the work from ${from} is on ${at.branch || 'no branch'}. Switch to ${at.branch || 'its commit'} here first.`
+      : at.via && BRANCH.test(at.via)
+        ? `The work from ${from} (commit ${at.commit.slice(0, 7)}) is not in ${where} here yet. It is in the branch ${at.via} on the Git server: get it with git fetch and git merge ${at.commit.slice(0, 12)} in that folder, then Take over again.`
       : `The work from ${from} (commit ${at.commit.slice(0, 7)}) is not in ${where} here. Look on ${from} whether it is pushed, and get it with git pull here.`,
   );
 }

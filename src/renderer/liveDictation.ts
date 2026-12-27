@@ -10,6 +10,8 @@
  * fails too, everything from there on is sent once at the end.
  */
 
+import { contextOf, onlyThanks } from '../shared/heard';
+
 export interface LiveResult {
   text: string;
   via: 'server' | 'openai';
@@ -39,6 +41,9 @@ const MIN_PIECE = 1.2 * RATE;
 const MAX_PIECE = 25 * RATE;
 /** Less speech than this in a piece (0.16 s): only a click or a breath, not sent (Whisper invents words for silence). A short "yes" is longer. */
 const MIN_SPEECH_FRAMES = 8;
+/** A piece that is only a thanks was made up when it had less speech than this (0.24 s), or was this much quieter than the rest. */
+const THANKS_FRAMES = 12;
+const THANKS_QUIET = 0.35;
 /** Pieces that wait are sent as one up to this length: Whisper takes about as long for one word as for 30 seconds. */
 const MAX_JOINED = 28 * RATE;
 /**
@@ -60,6 +65,9 @@ interface Job {
   piece: number;
   from: number;
   to: number;
+  /** How much speech is in it, and its loudest moment. */
+  speech: number;
+  peak: number;
   /** Tried before. */
   again?: boolean;
 }
@@ -97,6 +105,10 @@ export class LiveDictation {
   private fellBack?: string;
   private via: 'server' | 'openai' = 'server';
   private done: string[] = [];
+  /** The loudest moments of the pieces with words in them: how this voice sounds here. */
+  private voices: number[] = [];
+  /** A made up thanks was left out: then no text is no reason to send everything once more. */
+  private madeUp = false;
   private tail = '';
   private drained: (() => void) | null = null;
 
@@ -142,12 +154,14 @@ export class LiveDictation {
       this.pump();
     });
     if (this.cancelled) return { text: '', via: this.via };
-    if (this.failed || (!this.done.some(Boolean) && this.loudest > MIN_LEVEL)) {
+    if (this.failed || (!this.done.some(Boolean) && !this.madeUp && this.loudest > MIN_LEVEL)) {
       // A piece was lost: once more from there on. Or no speech was found though there was sound: the whole recording. This also tries the backup when that is allowed.
       const before = this.done.filter(Boolean).join(' ');
       const rest = this.slice(this.failed ? this.lostFrom : 0, this.total);
-      const r = await this.transcribe(wav(rest, this.rate), rest.length / this.rate, { preview: false, context: before.slice(-200) });
-      return { ...r, text: [before, r.text.trim()].filter(Boolean).join(' ') };
+      const r = await this.transcribe(wav(rest, this.rate), rest.length / this.rate, { preview: false, context: contextOf(before) });
+      // Nothing sounded like speech, and all it found is a thanks.
+      const last = !this.failed && onlyThanks(r.text) ? '' : r.text.trim();
+      return { ...r, text: [before, last].filter(Boolean).join(' ') };
     }
     return { text: this.done.filter(Boolean).join(' '), via: this.via, fellBack: this.fellBack };
   }
@@ -224,7 +238,7 @@ export class LiveDictation {
   }
 
   private closeAt(end: number) {
-    if (this.speechFrames >= MIN_SPEECH_FRAMES && !this.failed) this.queue.push({ kind: 'final', piece: this.piece, from: this.pieceStart, to: end });
+    if (this.speechFrames >= MIN_SPEECH_FRAMES && !this.failed) this.queue.push({ kind: 'final', piece: this.piece, from: this.pieceStart, to: end, speech: this.speechFrames, peak: this.peak });
     this.piece++;
     this.pieceStart = end;
     this.speechFrames = 0;
@@ -242,6 +256,8 @@ export class LiveDictation {
       job.again = job.again || next.again;
       job.to = next.to;
       job.piece = next.piece;
+      job.speech += next.speech;
+      job.peak = Math.max(job.peak, next.peak);
     }
     if (job || this.stopped || this.failed || this.previewFails >= 3 || this.tookMs > SLOW_MS) return job;
     const now = this.total;
@@ -250,7 +266,7 @@ export class LiveDictation {
     this.sent = this.sent.filter((x) => t - x < 10_000);
     if (this.sent.length >= this.maxPer10s) return undefined;
     this.lastPreviewAt = now;
-    return { kind: 'preview', piece: this.piece, from: this.pieceStart, to: now };
+    return { kind: 'preview', piece: this.piece, from: this.pieceStart, to: now, speech: this.speechFrames, peak: this.peak };
   }
 
   private pump() {
@@ -269,13 +285,13 @@ export class LiveDictation {
     this.sent.push(t0);
     this.onState({ since: t0, failed: this.failed });
     const audio = this.slice(job.from, job.to);
-    const context = this.done.join(' ').slice(-200);
+    const context = contextOf(this.done.filter(Boolean).join(' '));
     void this.transcribe(wav(audio, this.rate), audio.length / this.rate, { preview: job.kind === 'preview', context })
       .then((r) => {
         if (this.cancelled) return;
         this.tookMs = Date.now() - t0;
         if (job.kind === 'final') {
-          this.done.push(r.text.trim());
+          this.done.push(this.kept(job, r.text.trim()));
           this.finalPiece = job.piece;
           this.via = r.via;
           if (r.fellBack) this.fellBack = r.fellBack;
@@ -284,7 +300,7 @@ export class LiveDictation {
         } else if (job.piece > this.finalPiece) {
           // Also when its pause came meanwhile: better a first guess than nothing until the final text is there.
           this.previewFails = 0;
-          this.tail = r.text.trim();
+          this.tail = onlyThanks(r.text) ? '' : r.text.trim();
           this.tailPiece = job.piece;
         }
         this.onText(this.done.filter(Boolean).join(' '), this.tail);
@@ -304,6 +320,20 @@ export class LiveDictation {
         if (!this.cancelled) this.onState({ since: 0, failed: this.failed });
         this.pump();
       });
+  }
+
+  /** The text of a piece, or nothing when it is a thanks nobody said: for a breath or noise, or once more after another. */
+  private kept(job: Job, text: string): string {
+    if (!text) return '';
+    if (!onlyThanks(text)) {
+      this.voices.push(job.peak);
+      return text;
+    }
+    const usual = [...this.voices].sort((a, b) => a - b)[Math.floor(this.voices.length / 2)] ?? 0;
+    const before = this.done.filter(Boolean).pop();
+    if (job.speech >= THANKS_FRAMES && job.peak >= usual * THANKS_QUIET && !(before && onlyThanks(before))) return text;
+    this.madeUp = true;
+    return '';
   }
 
   /** When the last requests went out, for PREVIEWS_PER_10S. */

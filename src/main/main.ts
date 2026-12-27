@@ -3679,6 +3679,8 @@ function registerIpc() {
   ipcMain.handle('hub:teamCreate', (_e, o: { cwd: string; name: string; agent?: AgentKind; model: string; prompt: string; cols: number; rows: number }) => teams.create(o));
   ipcMain.handle('hub:teamAccept', (_e, id: string, workers: TeamWorker[], size: { cols: number; rows: number }) => teams.accept(String(id), Array.isArray(workers) ? workers : [], size));
   ipcMain.handle('hub:teamReject', (_e, id: string, comment: string) => teams.reject(String(id), String(comment ?? '')));
+  ipcMain.handle('hub:teamWrapUp', (_e, id: string) => teams.wrapUp(String(id)));
+  ipcMain.handle('hub:teamWrapStop', (_e, id: string) => teams.wrapStop(String(id)));
   ipcMain.handle('hub:teamDone', (_e, id: string, note: string) => teams.done(String(id), String(note ?? '')));
   ipcMain.handle('hub:teamStartManager', (_e, id: string, cols: number, rows: number) => manager.startAgain(teams.managerOf(String(id)), Number(cols) || 120, Number(rows) || 34));
   ipcMain.handle('hub:teamRemove', (_e, id: string, close: boolean) => {
