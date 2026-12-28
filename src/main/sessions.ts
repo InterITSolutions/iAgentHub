@@ -762,7 +762,10 @@ export class SessionManager extends EventEmitter {
     this.cutOffKnown = this.findCutOff();
     setInterval(() => this.pruneExternal(), 60_000).unref();
     setTimeout(() => this.pruneGeminiRules(), 60_000).unref();
-    setTimeout(() => void cleanAttached(this.filesRoot(), new Set(this.entries.keys())), 60_000).unref();
+    // iAgentHub may stay open for months, so not only after the start.
+    const cleanFiles = () => void cleanAttached(this.filesRoot(), new Set(this.entries.keys()));
+    setTimeout(cleanFiles, 60_000).unref();
+    setInterval(cleanFiles, 6 * 3600_000).unref();
   }
 
   // ---------- state ----------

@@ -8,7 +8,7 @@ import { errorText, hub, isMac } from './api';
 import { DeleteManyModal, PickBar, PickBox, type DeleteItem } from './Picks';
 import { pickRow, shownPicks } from './pickRows';
 import { finishDictating } from './Dictation';
-import { TaskBox } from './TaskBox';
+import { TaskBox, useTaskFiles } from './TaskBox';
 import { ConfirmButton } from './ui';
 import { dateLabel, displayName, firstLine, folderName } from './util';
 
@@ -188,7 +188,7 @@ export function NewSessionModal({
   const [cwd, setCwd] = useState(initialCwd ?? '');
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
-  const [files, setFiles] = useState<string[]>([]);
+  const files = useTaskFiles();
   const [preview, setPreview] = useState<(RoutePreview & { key: string }) | null>(null);
   const [previewAttempt, retryPreview] = useState(0);
   const [error, setError] = useState('');
@@ -347,10 +347,11 @@ export function NewSessionModal({
     setError('');
     try {
       // Still speaking: the last words belong to the task as well.
-      if (!(await finishDictating(promptRef.current))) throw new Error('The last words could not be turned into text. Say or write them again, then start.');
+      await finishDictating(promptRef.current);
+      const added = await files.ready();
       const task = (promptRef.current?.value ?? prompt).trim();
       if (peerId) {
-        if (files.length) throw new Error('Files can only be added to a chat on this computer. Remove them, or choose This computer.');
+        if (added.length) throw new Error('Files can only be added to a chat on this computer. Remove them, or choose This computer.');
         if (!target) throw new Error('The other computer is offline.');
         const id = await hub.remoteChatStart(peerId, { cwd: cwd.trim(), agent, model, name, prompt: task });
         onRemote(peerId, id);
@@ -377,7 +378,7 @@ export function NewSessionModal({
         setKind('project');
       }
       const own = !auto && localChoice === 'claude' ? ownLlmOf(llms, model) : undefined;
-      await onCreate({ cwd: dir, name: name.trim() || undefined, prompt: task || undefined, files: files.length ? files : undefined, worktree: kind === 'project' && worktree && !!git?.isRepo, agent: localChoice, expectedAgent: auto ? route?.agent ?? undefined : undefined, roleId: role?.id, model: own ? llmModel(own) : undefined });
+      await onCreate({ cwd: dir, name: name.trim() || undefined, prompt: task || undefined, files: added.length ? added : undefined, worktree: kind === 'project' && worktree && !!git?.isRepo, agent: localChoice, expectedAgent: auto ? route?.agent ?? undefined : undefined, roleId: role?.id, model: own ? llmModel(own) : undefined });
     } catch (e) {
       setError(errorText(e));
       if (auto) retryPreview((n) => n + 1);
@@ -613,8 +614,7 @@ export function NewSessionModal({
           onChange={setPrompt}
           placeholder={kind === 'none' ? 'E.g. How does DNS caching work?' : 'E.g. Fix the login on the sign-up page. You can leave this empty.'}
           files={files}
-          onFiles={setFiles}
-          noFiles={peerId ? 'Files can only be added to a chat on this computer.' : undefined}
+          noFiles={peerId ? 'Files can only be added to a chat on this computer.' : busy ? 'The chat is starting.' : undefined}
           onSubmit={() => void submit()}
         />
         <label className="field">

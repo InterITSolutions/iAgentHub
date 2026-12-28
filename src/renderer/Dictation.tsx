@@ -26,7 +26,7 @@ export function useDictationState(): DictationState | null {
 }
 
 /** The field that is being dictated into, for the windows that show it at the field itself. */
-let now: { el: Field | null; at: 'recording' | 'working' | null; lost: boolean } = { el: null, at: null, lost: false };
+let now: { el: Field | null; at: 'recording' | 'working' | null; lost: string } = { el: null, at: null, lost: '' };
 const STATE = 'hub-dictation-state';
 
 /** Whether this field is being dictated into: it listens, or it still turns the last words into text. */
@@ -41,9 +41,9 @@ export function useDictating(box: React.RefObject<Field | null>): 'recording' | 
   return at;
 }
 
-/** Stops dictating into this field and waits for the last words. False when they could not be turned into text. */
-export async function finishDictating(el: Field | null): Promise<boolean> {
-  if (!el || now.el !== el || !now.at) return true;
+/** Stops dictating into this field and waits for the last words. Throws when there are none, so nothing starts without them. */
+export async function finishDictating(el: Field | null): Promise<void> {
+  if (!el || now.el !== el || !now.at) return;
   if (now.at === 'recording') window.dispatchEvent(new Event('hub-dictate'));
   await new Promise<void>((done) => {
     const on = () => {
@@ -54,7 +54,7 @@ export async function finishDictating(el: Field | null): Promise<boolean> {
     window.addEventListener(STATE, on);
     on();
   });
-  return !now.lost;
+  if (now.lost) throw new Error(now.lost);
 }
 
 /** Whether a key press is the dictation shortcut. */
@@ -223,8 +223,14 @@ export function DictationControl({
   const typing = useRef<Typing>({ typed: '' });
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
-  /** The last words of this dictation could not be turned into text. */
-  const lost = useRef(false);
+  /** Why the last words of this dictation did not become text. */
+  const lost = useRef('');
+  const nothingHeard = () => {
+    lost.current = 'Nothing was heard, so it was not started. Say it again, or start it with what is written here.';
+    onError('Nothing was heard. Check the microphone and speak a little louder.');
+  };
+  /** A start that still waits for the microphone; not the one that is set here any more: called off. */
+  const starting = useRef<object | null>(null);
   useEffect(() => {
     const field = (phase.at === 'recording' || phase.at === 'working') && phase.target.kind === 'field';
     now = { el: field ? (phase.target as Extract<Target, { kind: 'field' }>).el : null, at: field ? (phase.at as 'recording' | 'working') : null, lost: lost.current };
@@ -313,7 +319,7 @@ export function DictationControl({
   };
 
   const start = async () => {
-    lost.current = false;
+    lost.current = '';
     const st = live.current.d;
     if (!st?.ready) {
       onError(st?.enabled ? 'Voice dictation is not set up yet: add your speech server or an OpenAI key.' : 'Turn on Voice dictation first.');
@@ -333,11 +339,28 @@ export function DictationControl({
       onError('Open a running chat (or click into a text field) first; the text goes there.');
       return;
     }
+    const me = {};
+    starting.current = me;
+    // Called off, or the window with the field was closed: the microphone must not go on for it.
+    const off = () => starting.current !== me || (target.kind === 'field' && !target.el.isConnected);
+    let opening = true;
+    let mic: MediaStream | null = null;
+    const letGo = () => {
+      mic?.getTracks().forEach((t) => t.stop());
+      if (starting.current === me) starting.current = null;
+    };
     try {
-      if (!(await hub.micAccess())) throw new Error('iAgentHub may not use the microphone. Allow it in the system settings (Privacy → Microphone).');
+      const allowed = await hub.micAccess();
+      if (off()) return letGo();
+      if (!allowed) throw new Error('iAgentHub may not use the microphone. Allow it in the system settings (Privacy → Microphone).');
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      mic = stream;
+      if (off()) return letGo();
       if (st.live) {
         const usual = await hub.dictationStats().then((s) => usualWait(s, st.provider)).catch(() => 0);
+        if (off()) return letGo();
+        starting.current = null;
+        opening = false;
         setWait(usual);
         const lv = new LiveDictation(
           stream,
@@ -363,6 +386,8 @@ export function DictationControl({
         setPhase({ at: 'recording', since, target });
         return;
       }
+      starting.current = null;
+      opening = false;
       const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
       const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
       const r = { mr, live: null, stream, chunks: [] as Blob[], cancel: false, timer: 0 };
@@ -381,14 +406,14 @@ export function DictationControl({
           .arrayBuffer()
           .then((buf) => hub.transcribe(buf, blob.type, seconds))
           .then(async (t) => {
-            if (!t.text && !draftRef.current) return onError('Nothing was heard. Check the microphone and speak a little louder.');
+            if (!t.text && !draftRef.current) return nothingHeard();
             await deliver(target, t.text);
             if (t.fellBack) onError(`Written through ${t.via === 'openai' ? 'OpenAI' : 'your speech server'}, the backup: ${t.fellBack}`);
           })
           .catch((e) => {
             if (target.kind === 'chat' && draftRef.current) setBoxNote(`The last words could not be turned into text: ${errorText(e)}`);
             else {
-              lost.current = true;
+              lost.current = 'The last words could not be turned into text. Say or write them again, then start.';
               onError(errorText(e));
             }
           })
@@ -406,7 +431,10 @@ export function DictationControl({
       setStream(stream);
       setPhase({ at: 'recording', since, target });
     } catch (e) {
+      const called = opening && off();
+      letGo();
       release();
+      if (called) return;
       const msg = errorText(e);
       onError(/NotFound|Requested device not found/i.test(msg) ? 'No microphone was found. Over Remote Desktop, turn on "Record from this computer" for Remote audio.' : /NotAllowed|Permission/i.test(msg) ? 'The microphone is not allowed. Allow it in the system settings (Privacy → Microphone).' : msg);
       setPhase(phaseRef.current.at === 'review' ? phaseRef.current : { at: 'idle' });
@@ -431,14 +459,14 @@ export function DictationControl({
       void lv
         .finish()
         .then(async (t) => {
-          if (!t.text && !draftRef.current) return onError('Nothing was heard. Check the microphone and speak a little louder.');
+          if (!t.text && !draftRef.current) return nothingHeard();
           await finishTyping(target, t.text);
           if (t.fellBack) onError(`Written through ${t.via === 'openai' ? 'OpenAI' : 'your speech server'}, the backup: ${t.fellBack}`);
         })
         .catch((e) => {
           if (target.kind === 'chat' && draftRef.current) setBoxNote(`The last words could not be turned into text: ${errorText(e)}`);
           else {
-            lost.current = true;
+            lost.current = 'The last words could not be turned into text. Say or write them again, then start.';
             onError(errorText(e));
           }
         })
@@ -460,6 +488,8 @@ export function DictationControl({
 
   const toggle = () => {
     if (phaseRef.current.at === 'recording') stop();
+    // Pressed again while the microphone is still being opened: not a second recording next to it.
+    else if (starting.current) starting.current = null;
     else if (phaseRef.current.at !== 'working') void start();
   };
 
@@ -516,7 +546,10 @@ export function DictationControl({
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
 
-  useEffect(() => () => stop(true), []);
+  useEffect(() => () => {
+    starting.current = null;
+    stop(true);
+  }, []);
 
   // Always there, so it can be found: not set up yet, a click opens Settings → Voice dictation.
   if (!d) return null;

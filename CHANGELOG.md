@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.6.119 (27 Dec 2026)
+## 1.6.119 (28 Dec 2026)
 
 - New instance: speak the first task. Dictate stands right under it; the words go into the field while you speak, and starting the chat waits for the last ones. Esc stops the dictation and leaves the window open
 - New instance: give files with the first task (PDF, CSV, pictures, anything). Drop them on the window, paste them or choose Add files. The chat gets copies in a folder of its own that it may read without asking, so it knows everything from the start. Also in New chat from here

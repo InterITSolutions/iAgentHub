@@ -140,10 +140,16 @@ export async function saveForAgent(bytes: Uint8Array, name: string): Promise<str
   const pad = (n: number) => String(n).padStart(2, '0');
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   const safe = path.basename(name || 'image.png').replace(/[^\w.-]+/g, '-').slice(-80) || 'image.png';
-  let f = path.join(PASTE_DIR, `${stamp}-${safe}`);
-  for (let i = 2; fs.existsSync(f); i++) f = path.join(PASTE_DIR, `${stamp}-${i}-${safe}`);
-  await fs.promises.writeFile(f, bytes);
-  return f;
+  // Several are saved at once and may have the same name: 'wx' takes a name only when it is still free.
+  for (let i = 1; ; i++) {
+    const f = path.join(PASTE_DIR, i === 1 ? `${stamp}-${safe}` : `${stamp}-${i}-${safe}`);
+    try {
+      await fs.promises.writeFile(f, bytes, { flag: 'wx' });
+      return f;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+  }
 }
 
 export async function cleanPasted() {

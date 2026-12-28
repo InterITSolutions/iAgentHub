@@ -4,7 +4,7 @@ import { AgentPicker, useCodexState, useGeminiState } from './Agents';
 import { errorText, hub } from './api';
 import { finishDictating } from './Dictation';
 import { Modal } from './Modals';
-import { TaskBox } from './TaskBox';
+import { TaskBox, useTaskFiles } from './TaskBox';
 import { displayName, folderName } from './util';
 
 /**
@@ -19,7 +19,7 @@ export function NewFromModal({ from, onClose, onOpened }: { from: HubSession; on
   const [model, setModel] = useState('');
   const [name, setName] = useState('');
   const [message, setMessage] = useState('');
-  const [files, setFiles] = useState<string[]>([]);
+  const files = useTaskFiles();
   const box = useRef<HTMLTextAreaElement>(null);
   const [context, setContext] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -39,8 +39,9 @@ export function NewFromModal({ from, onClose, onOpened }: { from: HubSession; on
     setBusy(true);
     setError('');
     try {
-      if (!(await finishDictating(box.current))) throw new Error('The last words could not be turned into text. Say or write them again, then start.');
-      const id = await hub.newChatFrom({ fromId: from.id, agent, model, name: name.trim(), message: box.current?.value ?? message, files, context, cols: 140, rows: 38 });
+      await finishDictating(box.current);
+      const added = await files.ready();
+      const id = await hub.newChatFrom({ fromId: from.id, agent, model, name: name.trim(), message: box.current?.value ?? message, files: added, context, cols: 140, rows: 38 });
       onOpened(id);
       onClose();
     } catch (e) {
@@ -83,7 +84,7 @@ export function NewFromModal({ from, onClose, onOpened }: { from: HubSession; on
           onChange={setMessage}
           placeholder={context ? 'Empty: it sums up where things stand and waits for you' : 'Empty: it waits for you'}
           files={files}
-          onFiles={setFiles}
+          noFiles={busy ? 'The chat is being opened.' : undefined}
           onSubmit={() => void go()}
         />
         <label className="check">

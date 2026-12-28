@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-/** More than this is not copied: the agent gets the file where it is. */
+/** A bigger file is not taken: the agent would have to work on the user's own file instead of a copy. */
 const MAX_COPY = 200 * 1024 * 1024;
 export const MAX_FILES = 20;
 const KEEP_MS = 30 * 24 * 3600 * 1000;
@@ -34,10 +34,15 @@ export async function attachFiles(root: string, files: string[], project: string
     for (const f of list) {
       const st = await fs.promises.stat(f).catch(() => null);
       if (!st) throw new Error(`This file is not there any more: ${f}`);
-      if (!st.isFile() || st.size > MAX_COPY || (project && inside(path.resolve(project), f))) {
+      if (project && inside(path.resolve(project), f)) {
         lines.push(`- ${f}`);
         continue;
       }
+      if (!st.isFile()) {
+        lines.push(`- ${f} (${st.isDirectory() ? 'my own folder' : 'the original'}, not a copy: change nothing in it unless I ask for that)`);
+        continue;
+      }
+      if (st.size > MAX_COPY) throw new Error(`${path.basename(f)} is larger than 200 MB, so it can not be added. Remove it here and write in the task where it is.`);
       await fs.promises.mkdir(dir, { recursive: true });
       // An agent takes a file with one of these names, in a folder it may read, for its own instructions.
       const base = path.basename(f).replace(/[\x00-\x1f]/g, '');
@@ -71,10 +76,15 @@ export async function dropFiles(root: string, id: string) {
   await fs.promises.rm(path.join(root, id), { recursive: true, force: true }).catch(() => {});
 }
 
-/** Copies older than a month of chats that are not on the list any more. */
+/** Removes the copies of chats that have not been on the list for a month. The time of the folder says when it last was. */
 export async function cleanAttached(root: string, listed: Set<string>) {
   for (const n of await fs.promises.readdir(root).catch(() => [] as string[])) {
-    if (listed.has(n) || !/^[0-9a-f-]{36}$/.test(n)) continue;
+    if (!/^[0-9a-f-]{36}$/.test(n)) continue;
+    if (listed.has(n)) {
+      const at = new Date();
+      await fs.promises.utimes(path.join(root, n), at, at).catch(() => {});
+      continue;
+    }
     const st = await fs.promises.stat(path.join(root, n)).catch(() => null);
     if (st?.isDirectory() && st.mtimeMs < Date.now() - KEEP_MS) await dropFiles(root, n);
   }

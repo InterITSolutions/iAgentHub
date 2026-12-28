@@ -6,8 +6,59 @@ import { mediaKind, mediaUrl } from './Media';
 const MAX_FILES = 20;
 
 /** The path of a file that was dropped, pasted or chosen; one without a path (from a browser) is saved first. */
-const pathOf = async (f: File) => hub.pathForFile(f) || (await hub.saveDropped(f.name, new Uint8Array(await f.arrayBuffer())));
+const pathOf = async (f: File) => {
+  const p = hub.pathForFile(f);
+  if (p) return p;
+  if (f.size > 200 * 1024 * 1024) throw new Error(`${f.name} is larger than 200 MB, so it can not be added.`);
+  return hub.saveDropped(f.name, new Uint8Array(await f.arrayBuffer()));
+};
 const nameOf = (p: string) => p.split(/[\\/]/).pop() || p;
+
+export interface TaskFiles {
+  list: string[];
+  /** Adds files that may still have to be saved; says what went wrong, or nothing. */
+  add: (get: Promise<string>[] | Promise<string[]>) => Promise<string>;
+  remove: (file: string) => void;
+  /** All files, once the last one is saved. Throws when one of those could not be, so the chat does not start without it. */
+  ready: () => Promise<string[]>;
+}
+
+/** The files of a first message. */
+export function useTaskFiles(): TaskFiles {
+  const [list, setList] = useState<string[]>([]);
+  const own = useRef<TaskFiles | null>(null);
+  if (!own.current) {
+    let all: string[] = [];
+    const saving = new Set<Promise<string>>();
+    const set = (l: string[]) => setList((all = l));
+    const take = async (get: Promise<string>[] | Promise<string[]>) => {
+      const got = Array.isArray(get) ? await Promise.allSettled(get) : await get.then((l) => l.map((value) => ({ status: 'fulfilled' as const, value })), (reason: unknown) => [{ status: 'rejected' as const, reason }]);
+      const next = [...new Set([...all, ...got.flatMap((g) => (g.status === 'fulfilled' && g.value ? [g.value] : []))])];
+      set(next.slice(0, MAX_FILES));
+      const failed = got.find((g) => g.status === 'rejected');
+      if (failed) return errorText(failed.reason);
+      return next.length > MAX_FILES ? `At most ${MAX_FILES} files can go with the first message.` : '';
+    };
+    own.current = {
+      list,
+      add: (get) => {
+        const p = take(get);
+        saving.add(p);
+        void p.finally(() => saving.delete(p));
+        return p;
+      },
+      remove: (file) => set(all.filter((x) => x !== file)),
+      ready: async () => {
+        while (saving.size) {
+          const wrong = (await Promise.all(saving)).find(Boolean);
+          if (wrong) throw new Error(wrong);
+        }
+        return all;
+      },
+    };
+  }
+  return { ...own.current, list };
+}
 
 /**
  * Where the first message of a new chat is written: typed or spoken, with files. While it is open, files dropped
@@ -22,7 +73,6 @@ export function TaskBox({
   rows = 3,
   autoFocus,
   files,
-  onFiles,
   noFiles,
   onSubmit,
 }: {
@@ -33,9 +83,8 @@ export function TaskBox({
   placeholder?: string;
   rows?: number;
   autoFocus?: boolean;
-  files?: string[];
   /** Without it, this box takes no files. */
-  onFiles?: (change: (now: string[]) => string[]) => void;
+  files?: TaskFiles;
   /** Why no files can be added now. */
   noFiles?: string;
   onSubmit: () => void;
@@ -45,32 +94,24 @@ export function TaskBox({
   const [over, setOver] = useState(false);
   const [note, setNote] = useState('');
   const chooser = useRef<HTMLInputElement>(null);
-  const takes = !!onFiles;
-  const live = useRef({ onFiles, noFiles });
-  live.current = { onFiles, noFiles };
+  const takes = !!files;
+  const live = useRef({ files, noFiles });
+  live.current = { files, noFiles };
 
-  const add = async (get: Promise<string[]>) => {
-    setNote('');
-    if (live.current.noFiles) return setNote(live.current.noFiles);
-    try {
-      const paths = (await get).filter(Boolean);
-      live.current.onFiles?.((now) => {
-        const all = [...new Set([...now, ...paths])];
-        if (all.length > MAX_FILES) setNote(`At most ${MAX_FILES} files can go with the first message.`);
-        return all.slice(0, MAX_FILES);
-      });
-    } catch (e) {
-      setNote(errorText(e));
-    }
+  const add = async (get: () => Promise<string>[] | Promise<string[]>) => {
+    const { files: to, noFiles: no } = live.current;
+    setNote(no ?? '');
+    if (to && !no) setNote(await to.add(get()));
   };
   const addRef = useRef(add);
   addRef.current = add;
 
   useEffect(() => {
     if (!takes) return;
-    const has = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
+    // With another window open over this one, the files are not for this one.
+    const has = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files') && [...document.querySelectorAll('.scrim')].pop() === box.current?.closest('.scrim');
     const onOver = (e: DragEvent) => {
-      if (!has(e)) return;
+      if (!has(e)) return setOver(false);
       e.preventDefault();
       e.stopPropagation();
       e.dataTransfer!.dropEffect = live.current.noFiles ? 'none' : 'copy';
@@ -85,7 +126,7 @@ export function TaskBox({
       e.stopPropagation();
       setOver(false);
       const dropped = [...(e.dataTransfer?.files ?? [])];
-      if (dropped.length) void addRef.current(Promise.all(dropped.map(pathOf)));
+      if (dropped.length) void addRef.current(() => dropped.map(pathOf));
     };
     window.addEventListener('dragover', onOver, true);
     window.addEventListener('dragleave', onLeave, true);
@@ -133,20 +174,20 @@ export function TaskBox({
             const text = e.clipboardData.getData('text/plain');
             if (pasted.length && (!text || pasted.some((f) => hub.pathForFile(f)))) {
               e.preventDefault();
-              void add(Promise.all(pasted.map(pathOf)));
+              void add(() => pasted.map(pathOf));
             } else if (!text) {
               e.preventDefault();
-              void add(hub.clipboardFiles());
+              void add(() => hub.clipboardFiles());
             }
           }}
         />
-        {!!files?.length && (
+        {!!files?.list.length && (
           <ul className="task-files" aria-label="Files">
-            {files.map((f) => (
+            {files.list.map((f) => (
               <li key={f} title={f}>
                 {mediaKind(f) === 'image' ? <img src={mediaUrl(f)} alt="" /> : <span className="task-ext">{/\.([a-z0-9]{1,5})$/i.exec(f)?.[1] ?? 'file'}</span>}
                 <span className="task-name">{nameOf(f)}</span>
-                <button type="button" aria-label={`Remove ${nameOf(f)}`} onClick={() => onFiles?.((now) => now.filter((x) => x !== f))}>
+                <button type="button" aria-label={`Remove ${nameOf(f)}`} onClick={() => files.remove(f)}>
                   <svg width="10" height="10" viewBox="0 0 14 14"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
                 </button>
               </li>
@@ -183,7 +224,7 @@ export function TaskBox({
                 onChange={(e) => {
                   const chosen = [...(e.target.files ?? [])];
                   e.target.value = '';
-                  if (chosen.length) void add(Promise.all(chosen.map(pathOf)));
+                  if (chosen.length) void add(() => chosen.map(pathOf));
                 }}
               />
               <span className="muted">{noFiles ?? (over ? 'Drop them here' : `or drop them here, or paste with ${isMac ? '⌘V' : 'Ctrl+V'}`)}</span>
