@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { errorText, hub, isMac } from './api';
-import { useDictating, useDictationState } from './Dictation';
+import { dictateInto, useDictating, useDictationEnds, useDictationState } from './Dictation';
 import { mediaKind, mediaUrl } from './Media';
 
 const MAX_FILES = 20;
@@ -139,7 +139,7 @@ export function TaskBox({
   }, [takes]);
 
   // Closed while it listens: the words have nowhere to go any more.
-  useEffect(() => () => void window.dispatchEvent(new Event('hub-dictate-gone')), []);
+  useDictationEnds();
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -150,8 +150,7 @@ export function TaskBox({
   const speak = () => {
     if (!dictation?.ready) return setNote('Voice dictation is not set up yet: Settings → Voice dictation.');
     setNote('');
-    box.current?.focus();
-    window.dispatchEvent(new Event('hub-dictate'));
+    dictateInto(box.current);
   };
 
   return (

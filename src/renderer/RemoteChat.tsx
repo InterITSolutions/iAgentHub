@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RemoteChat, RemoteChatAction, RemoteWrap } from '../shared/types';
 import { AgentBadge } from './Agents';
+import { dictateInto, useDictationEnds, useUnsent } from './Dictation';
 import { errorText, hub } from './api';
 import { ConfirmButton } from './ui';
 import './remoteChat.css';
@@ -118,7 +119,8 @@ const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit
 
 /** A chat that runs on another computer, in the main area like any chat: what was said, and a box to write the next message. */
 export function RemoteChatPane({ chat, top, onClose }: { chat?: RemoteChat; top?: ReactNode; onClose: () => void }) {
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useUnsent(`remote:${chat?.peerId}:${chat?.id}`);
+  useDictationEnds();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const thread = useThread(chat);
@@ -265,10 +267,7 @@ export function RemoteChatPane({ chat, top, onClose }: { chat?: RemoteChat; top?
           <button
             className="rc-mic"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              box.current?.focus();
-              window.dispatchEvent(new Event('hub-dictate'));
-            }}
+            onClick={() => dictateInto(box.current)}
             aria-label="Dictate"
             title="Dictate: speak, then click again; the text goes into this box"
           >

@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DictationCheckStep, DictationState, DictationStats, HubSession } from '../shared/types';
 import { SPEECH_SERVICE_EMAIL, SPEECH_SERVICE_PRICE } from '../shared/speechService';
 import { errorText, hub } from './api';
@@ -23,6 +23,33 @@ export function useDictationState(): DictationState | null {
     return hub.onDictation(setD);
   }, []);
   return d;
+}
+
+/** Text written or spoken for a chat and not sent yet, by the box it is in: it stays with that chat and is there again when you come back. */
+const unsent = new Map<string, string>();
+export function useUnsent(key: string): [string, (t: string) => void] {
+  const [held, setHeld] = useState({ key, text: unsent.get(key) ?? '' });
+  const text = held.key === key ? held.text : unsent.get(key) ?? '';
+  const set = useCallback(
+    (t: string) => {
+      if (t) unsent.set(key, t);
+      else unsent.delete(key);
+      setHeld({ key, text: t });
+    },
+    [key],
+  );
+  return [text, set];
+}
+
+/** A microphone at a field: what is said goes into that field, whatever else is open or waits to be sent. */
+export function dictateInto(el: Field | null) {
+  el?.focus();
+  window.dispatchEvent(new CustomEvent('hub-dictate', { detail: el }));
+}
+
+/** For a box with a microphone: when it goes away (closed, another chat), what listens for it stops. */
+export function useDictationEnds() {
+  useEffect(() => () => void window.dispatchEvent(new Event('hub-dictate-gone')), []);
 }
 
 /** The field that is being dictated into, for the windows that show it at the field itself. */
@@ -179,10 +206,14 @@ export function DictationControl({
   selectedId,
   onError,
   onSetup,
+  onSelect,
   bare,
 }: {
   sessions: HubSession[];
+  /** The chat that is open. */
   selectedId: string | null;
+  /** Opens the chat of a text that was not sent. */
+  onSelect?: (id: string) => void;
   /** Without the button in the title bar: the window has a microphone at its fields. */
   bare?: boolean;
   onError: (m: string) => void;
@@ -202,7 +233,14 @@ export function DictationControl({
   /** For a chat, the words are gathered in a box of their own: all of it can be read and corrected before it goes to the chat. */
   const [draft, setDraftState] = useState('');
   const draftRef = useRef('');
-  const [boxNote, setBoxNote] = useState('');
+  const [boxNote, setBoxNoteState] = useState('');
+  const noteRef = useRef('');
+  const setBoxNote = (t: string) => {
+    noteRef.current = t;
+    setBoxNoteState(t);
+  };
+  /** Texts not sent yet of chats that are not open now. The one in the box always belongs to the chat it is for. */
+  const kept = useRef(new Map<string, { text: string; note: string; label: string }>());
   const box = useRef<HTMLTextAreaElement>(null);
   const caret = useRef<{ from: number; to: number } | null>(null);
   const setDraft = (t: string) => {
@@ -248,8 +286,38 @@ export function DictationControl({
   const callOff = () => {
     starting.current = null;
     publish();
+    // Looked at again: a text that waits for the open chat comes back.
+    if (phaseRef.current.at === 'idle') setPhase({ at: 'idle' });
   };
   useEffect(publish, [phase]);
+  /** Puts the text in the box away for its chat. */
+  const park = () => {
+    const p = phaseRef.current;
+    if (p.at !== 'review' || p.target.kind !== 'chat') return;
+    const text = draftRef.current.trim();
+    if (text) kept.current.set(p.target.id, { text, note: noteRef.current, label: p.target.label });
+    setDraft('');
+    setBoxNote('');
+    phaseRef.current = { at: 'idle' };
+    setPhase({ at: 'idle' });
+  };
+  const takeBack = (id: string) => {
+    const k = kept.current.get(id);
+    if (!k) return false;
+    kept.current.delete(id);
+    setDraft(k.text);
+    setBoxNote(k.note);
+    return k;
+  };
+  // The box is only there while its chat is the open one, so what you say or send next is never for another.
+  useEffect(() => {
+    const p = phaseRef.current;
+    if (p.at === 'review' && p.target.kind === 'chat' && p.target.id !== selectedId) park();
+    else if (p.at === 'idle' && !starting.current && selectedId) {
+      const k = takeBack(selectedId);
+      if (k) setPhase({ at: 'review', target: { kind: 'chat', id: selectedId, label: k.label } });
+    }
+  }, [phase, selectedId]);
   const live = useRef({ sessions, selectedId, d });
   live.current = { sessions, selectedId, d };
 
@@ -315,6 +383,7 @@ export function DictationControl({
       setPhase({ at: 'idle' });
     } catch (e) {
       setBoxNote(errorText(e));
+      if (target.id !== live.current.selectedId) onError(`Not sent to ${target.label}: ${errorText(e)}`);
       setPhase({ at: 'review', target });
     }
   };
@@ -332,7 +401,8 @@ export function DictationControl({
     if (send) pressSend(target);
   };
 
-  const start = async () => {
+  /** `el`: the field of the microphone that was pressed. `goOn`: more for the text in the box. */
+  const start = async (el?: Field | null, goOn = false) => {
     lost.current = '';
     const st = live.current.d;
     if (!st?.ready) {
@@ -343,11 +413,13 @@ export function DictationControl({
     // Where the text goes is decided now, not when you stop talking.
     // A chat on another computer open in the main area: its message box, never a chat hidden under it.
     // In the Overview: the box of the chat in front, also while its terminal has the keys.
-    const field = writableField(document.activeElement) ?? writableField(document.querySelector('.holo.front .ov-send textarea')) ?? writableField(document.querySelector('.rc-pane .rc-box textarea'));
+    const review = phaseRef.current.at === 'review' ? phaseRef.current.target : null;
+    if (!el && box.current && document.activeElement === box.current) goOn = true;
+    const field = writableField(el ?? null) ?? writableField(document.activeElement) ?? writableField(document.querySelector('.holo.front .ov-send textarea')) ?? writableField(document.querySelector('.rc-pane .rc-box textarea'));
     const chat = live.current.sessions.find((s) => s.id === live.current.selectedId);
     let target: Target;
-    // Going on after a stop: into the same box.
-    if (phaseRef.current.at === 'review') target = phaseRef.current.target;
+    // Going on after a stop: into the same box, but only for the chat that is open.
+    if (review && (goOn || (!field && review.kind === 'chat' && review.id === live.current.selectedId))) target = review;
     else if (field) target = { kind: 'field', el: field, label: field.getAttribute('aria-label') || field.placeholder?.slice(0, 40) || 'this field' };
     else if (chat && chat.managed && chat.alive) target = { kind: 'chat', id: chat.id, label: displayName(chat) };
     else {
@@ -356,6 +428,7 @@ export function DictationControl({
     }
     const me = { target };
     starting.current = me;
+    if (target !== review) park();
     publish();
     // Called off, or the window with the field was closed: the microphone must not go on for it.
     const off = () => starting.current !== me || (target.kind === 'field' && !target.el.isConnected);
@@ -377,6 +450,7 @@ export function DictationControl({
         if (off()) return letGo();
         starting.current = null;
         opening = false;
+        if (target.kind === 'chat' && target !== review) takeBack(target.id);
         setWait(usual);
         const lv = new LiveDictation(
           stream,
@@ -404,6 +478,7 @@ export function DictationControl({
       }
       starting.current = null;
       opening = false;
+      if (target.kind === 'chat' && target !== review) takeBack(target.id);
       const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
       const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
       const r = { mr, live: null, stream, chunks: [] as Blob[], cancel: false, timer: 0 };
@@ -503,11 +578,13 @@ export function DictationControl({
     stop();
   };
 
-  const toggle = () => {
+  const toggle = (el?: Field | null, goOn = false) => {
+    const opening = starting.current?.target;
     if (phaseRef.current.at === 'recording') stop();
     // Pressed again while the microphone is still being opened: not a second recording next to it.
-    else if (starting.current) callOff();
-    else if (phaseRef.current.at !== 'working') void start();
+    else if (opening && !(el && (opening.kind !== 'field' || opening.el !== el))) callOff();
+    else if (phaseRef.current.at !== 'working') void start(el, goOn);
+    else if (el) onError('What you said before is still being written. Try again in a moment.');
   };
 
   // A microphone elsewhere in the window (the box of a chat on another computer) asks for the same.
@@ -516,13 +593,16 @@ export function DictationControl({
   const stopRef = useRef(stop);
   stopRef.current = stop;
   useEffect(() => {
-    const on = () => toggleRef.current();
+    const on = (e: Event) => toggleRef.current((e as CustomEvent<Field | null>).detail);
     // The window with the field was closed.
     const gone = () => {
       const s = starting.current?.target;
       if (s?.kind === 'field' && !s.el.isConnected) callOff();
       const p = phaseRef.current;
-      if (p.at === 'recording' && p.target.kind === 'field' && !p.target.el.isConnected) stopRef.current(true);
+      if (p.at === 'recording' && p.target.kind === 'field' && !p.target.el.isConnected) {
+        stopRef.current(true);
+        if (canSend(p.target)) onError('You left that chat while you spoke. The last words were not written, so nothing went to another chat.');
+      }
     };
     window.addEventListener('hub-dictate', on);
     window.addEventListener('hub-dictate-gone', gone);
@@ -589,7 +669,7 @@ export function DictationControl({
         // Keeps the cursor in the field you were writing in, so the text goes there.
         onMouseDown={(e) => e.preventDefault()}
         className={`tb-btn tb-icon dict-btn ${recording ? 'on' : ''} ${phase.at === 'working' ? 'busy' : ''} ${d.ready ? '' : 'unset'}`}
-        onClick={toggle}
+        onClick={() => toggle()}
         title={!d.ready ? 'Voice dictation: set it up in Settings' : recording ? `Stop and ${d.mode === 'send' ? 'send' : 'read it'} (${d.hotkey})` : `Dictate (${d.hotkey})`}
         aria-label={recording ? 'Stop dictating' : 'Dictate'}
         aria-pressed={recording}
@@ -599,6 +679,23 @@ export function DictationControl({
           <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2.2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
         </svg>
       </button>}
+      {!bare && kept.current.size > 0 && (
+        <button
+          className="tb-btn dict-kept"
+          onClick={() => {
+            const [id, k] = [...kept.current][0];
+            if (live.current.sessions.some((s) => s.id === id)) return onSelect?.(id);
+            // Its chat is gone: the words are not.
+            kept.current.delete(id);
+            hub.clipboardWrite(k.text);
+            onError(`${k.label} is not in the list any more. What you said for it is copied.`);
+            tick((n) => n + 1);
+          }}
+          title={`You spoke this and did not send it:\n${[...kept.current.values()].map((k) => `${k.label}: ${k.text.slice(0, 120)}`).join('\n')}\nClick to go to that chat.`}
+        >
+          Not sent: {kept.current.size === 1 ? [...kept.current.values()][0].label : kept.current.size}
+        </button>
+      )}
       {boxed && (
         <div className={`dict-box ${phase.at}`} role="dialog" aria-label={`Dictation for ${phase.target.label}`}>
           <div className="dict-box-head">
@@ -653,7 +750,7 @@ export function DictationControl({
               </button>
             )}
             {phase.at !== 'working' && (
-              <button className="btn small" title={recording ? (d.mode === 'send' ? 'Stop and read it first, this time' : `Stop and read it first (${d.hotkey})`) : `Say more (${d.hotkey})`} onClick={() => (recording ? end(false) : toggle())}>
+              <button className="btn small" title={recording ? (d.mode === 'send' ? 'Stop and read it first, this time' : `Stop and read it first (${d.hotkey})`) : `Say more (${d.hotkey})`} onClick={() => (recording ? end(false) : toggle(null, true))}>
                 {recording ? 'Stop' : 'Go on speaking'}
               </button>
             )}

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AgentKind, HubSession, SharedChat } from '../shared/types';
 import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
 import { errorText, hub, isMac } from './api';
+import { useDictationEnds, useUnsent } from './Dictation';
 import './sharedchat.css';
 
 /** Above the terminal of an instance in a shared chat: who is in it, and one box to write to one agent or all of them. */
@@ -27,7 +28,8 @@ export function SharedChatBar({
   const mine = asAgent(s.agent);
   const [to, setTo] = useState<AgentKind[]>([mine]);
   const [joining, setJoining] = useState<AgentKind | null>(null);
-  const [text, setText] = useState('');
+  const [text, setText] = useUnsent(`shared:${s.id}`);
+  useDictationEnds();
   const [busy, setBusy] = useState(false);
   useEffect(() => setTo([mine]), [s.id, mine]);
   const others = members.filter((m) => m.id !== s.id);

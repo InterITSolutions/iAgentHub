@@ -4,7 +4,7 @@ import { errorText, hub, isMac } from './api';
 import { AgentBadge } from './Agents';
 import { Modal } from './Modals';
 import { useCrossChecks } from './CrossCheck';
-import { finishDictating, useDictating, useDictationState } from './Dictation';
+import { dictateInto, finishDictating, useDictating, useDictationEnds, useDictationState, useUnsent } from './Dictation';
 import { TerminalPane } from './TerminalPane';
 import { displayName, firstLine } from './util';
 import { visible } from '../shared/visible';
@@ -1300,7 +1300,7 @@ function HoloSend({ s, text, setText, setNote, held, onSent }: { s: HubSession; 
   const speaking = useDictating(box);
   const [busy, setBusy] = useState(false);
   // Closed, folded or on another agent while it listens: the words must not go to that one.
-  useEffect(() => () => void window.dispatchEvent(new Event('hub-dictate-gone')), []);
+  useDictationEnds();
   const send = async () => {
     const el = box.current;
     if (busy || !el || (!text.trim() && !speaking)) return;
@@ -1323,8 +1323,7 @@ function HoloSend({ s, text, setText, setNote, held, onSent }: { s: HubSession; 
   const speak = () => {
     if (!dictation?.ready) return setNote('Voice dictation is not set up yet: Settings → Voice dictation.');
     setNote('');
-    box.current?.focus();
-    window.dispatchEvent(new Event('hub-dictate'));
+    dictateInto(box.current);
   };
   const label = speaking === 'recording' ? 'Stop dictating' : speaking === 'starting' ? 'Opening the microphone…' : speaking === 'working' ? 'Writing it…' : 'Dictate';
   return (
@@ -1376,12 +1375,9 @@ function HoloSend({ s, text, setText, setNote, held, onSent }: { s: HubSession; 
  * can be moved, resized and folded. Its terminal is live; you can type in it or send a message below.
  */
 function HoloWindow({ holo, s, where, now, front, area, onFront, onChange, onStep, onOpen, inWindow, onWindow, onClose, onSent }: HoloProps) {
-  const [text, setText] = useState('');
+  const [text, setText] = useUnsent(`overview:${s.id}`);
   const [note, setNote] = useState('');
-  useEffect(() => {
-    setText('');
-    setNote('');
-  }, [s.id]);
+  useEffect(() => setNote(''), [s.id]);
   const held = !!s.queuePaused && !!s.queue?.length;
   const lined = s.queue?.length ?? 0;
   const state = needsYou(s) ? s.waitingReason || what(s) : what(s);

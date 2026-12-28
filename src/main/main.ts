@@ -3676,7 +3676,7 @@ function registerIpc() {
     const body = [
       'Hello,',
       '',
-      'I would like to use your speech server for voice dictation in iAgentHub (15 EUR a month).',
+      'I would like to use your speech server for voice dictation in iAgentHub (10 EUR a month).',
       '',
       'Name and company:',
       'How many people would use it:',

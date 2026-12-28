@@ -5,6 +5,8 @@
 - New instance: speak the first task. Dictate stands right under it; the words go into the field while you speak, and starting the chat waits for the last ones. Esc stops the dictation and leaves the window open
 - New instance: give files with the first task (PDF, CSV, pictures, anything). Drop them on the window, paste them or choose Add files. The chat gets copies in a folder of its own that it may read without asking, so it knows everything from the start. Also in New chat from here
 - Overview: speak to an agent. The chat you open over the map has a microphone next to Send; the words go into its message, and Send waits for the last ones. Also in the Overview in its own window
+- Voice dictation: what you say for a chat stays with that chat. Open another one before you sent it, and the text waits for its own chat (Not sent, next to the microphone); a microphone at a field always writes into that field. The same for a message in a shared chat, in the Overview and for a chat on another computer
+- The speech server from InterIT Solutions for voice dictation now costs €10 a month instead of €15
 - Files dropped while a window is open no longer go to the chat hidden behind it
 
 ## 1.6.118 (27 Dec 2026)

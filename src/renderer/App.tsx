@@ -1602,7 +1602,8 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
         <UsageMeter />
         <DictationControl
           sessions={sessions}
-          selectedId={selectedId}
+          selectedId={remote ? null : selectedId}
+          onSelect={select}
           onError={setToast}
           onSetup={() => {
             setSettingsSection('dictation');
@@ -2064,6 +2065,8 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
               const c = chats.find((x) => x.members.includes(selected.id));
               return c ? (
                 <SharedChatBar
+                  // One for each chat: a message for one is never sent from another.
+                  key={selected.id}
                   chat={c}
                   s={selected}
                   sessions={sessions}
