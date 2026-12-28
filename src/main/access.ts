@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { outgoing } from './outgoing';
 import { remoteHop } from './teamRules';
 import crypto from 'node:crypto';
 import dns from 'node:dns';
@@ -21,6 +22,9 @@ import {
   RO_ERROR,
   RO_OK,
   RO_PROBE,
+  TEAM_PROBE,
+  TEAM_WIN_PROBE,
+  teamProbe,
   RO_VERIFY,
   WIN_PROBE,
   WIN_VERIFY,
@@ -146,7 +150,8 @@ function fakeAnswer(input: Record<string, unknown>): HelperResult {
   const cmd = String(input.command ?? '');
   const arg = (n: string) => cmd.match(new RegExp(`^${n}='([^']*)'`, 'm'))?.[1] ?? '';
   let output = `test output for ${String(input.command ?? input.path ?? '')}${input.roUser ? ` as ${String(input.roUser)}` : input.token ? ' with the read-only token' : ''}`;
-  if (cmd === RO_PROBE) output = process.env.IAGENTHUB_TEST_RO_PROBE ?? 'Linux\n0\n/usr/sbin/pveum';
+  if (cmd === TEAM_PROBE || cmd === TEAM_WIN_PROBE) output = (JSON.parse(process.env.IAGENTHUB_TEST_SYSTEMS ?? '{}') as Record<string, string>)[String(input.id ?? '')] ?? (cmd === TEAM_PROBE ? 'Linux\nCHECKED' : 'WINDOWS\nCHECKED');
+  else if (cmd === RO_PROBE) output = process.env.IAGENTHUB_TEST_RO_PROBE ?? 'Linux\n0\n/usr/sbin/pveum';
   else if (cmd === RO_VERIFY) output = process.env.IAGENTHUB_TEST_RO_VERIFY ?? `${String(input.roUser)}\n1001`;
   else if (cmd === WIN_PROBE) output = process.env.IAGENTHUB_TEST_WIN_PROBE ?? 'WINDOWS\nTESTSRV\n3\nTrue\nMicrosoft Windows Server 2022 Standard\nTrue';
   else if (cmd === WIN_VERIFY) output = process.env.IAGENTHUB_TEST_WIN_VERIFY ?? `${String(input.roDomain)}\\${String(input.roUser)}\nS-1-5-21-1-2-3-1001\nFalse`;
@@ -1316,8 +1321,10 @@ export class AccessManager extends EventEmitter {
     // A team that works on its own: only its servers, whatever else this agent may use. Nothing else is asked, it is refused.
     const team = this.teamScope(hubId);
     if (team) {
-      const hop = kind === 'api' ? null : remoteHop(detail, '/', kind === 'ps' ? 'powershell' : 'bash');
-      const why = found.unlisted || !team.servers.includes(e.id) || !this.forTeam(e) ? `${e.name} is not a server of this team` : kind === 'api' ? 'its team runs commands there, not calls of a web API' : hop ? `${hop} goes on to another computer` : '';
+      const shell = kind === 'ps' ? 'powershell' : 'bash';
+      const hop = kind === 'api' ? null : remoteHop(detail, '/', shell, { win: kind === 'ps' });
+      const out = kind === 'api' ? undefined : outgoing(detail, '/', shell, kind === 'ps')[0];
+      const why = found.unlisted || !team.servers.includes(e.id) || !this.forTeam(e) ? `${e.name} is not a server of this team` : kind === 'api' ? 'its team runs commands there, not calls of a web API' : hop ? `${hop} goes on to another computer` : out ? `it sends work out (${out.what}), which only the user does` : await this.notForTeam(e).then((no) => no || (this.teamScope(hubId)?.servers.includes(e.id) ? '' : `${e.name} is not a server of this team`));
       if (why) {
         this.addLog({ instance, entryName: e.name, kind, detail, result: 'blocked', note: `team "${team.name}" works on its own: ${why}` });
         this.changed();
@@ -1498,6 +1505,37 @@ export class AccessManager extends EventEmitter {
   /** The team of this chat when it works on its own; set by the app. It uses only its own servers, and those without asking. */
   teamScope: (hubId: string) => TeamScope | undefined = () => undefined;
 
+  /** What each server is, looked up on it once in each run of iAgentHub. */
+  private systems = new Map<string, Promise<string>>();
+  /**
+   * Why a team may not have this server, or ''. The server itself is asked: neither its name nor a missing read-only account
+   * says whether it runs other machines. What can not be checked is not given.
+   */
+  private notForTeam(e: AccessEntry): Promise<string> {
+    if (!this.forTeam(e)) return Promise.resolve('it runs other machines');
+    const key = JSON.stringify([e.id, e.type, e.host, e.port]);
+    const had = this.systems.get(key);
+    if (had) return had;
+    const p = this.roRun(e, isWinEntry(e) ? TEAM_WIN_PROBE : TEAM_PROBE, 'Checked whether it runs other machines, for a team').then(teamProbe);
+    this.systems.set(key, p);
+    return p.catch((x: Error) => {
+      this.systems.delete(key);
+      return `iAgentHub could not check what it is (${x.message.slice(0, 300)})`;
+    });
+  }
+  async checkForTeam(ids: string[]): Promise<void> {
+    if (ids.length && !this.entries) await this.load();
+    const why = await Promise.all(
+      ids.map(async (id) => {
+        const e = this.entries?.find((x) => x.id === id);
+        const no = e ? await this.notForTeam(e) : 'it is not in the list';
+        return no && `${e?.name ?? id}: ${no}.`;
+      }),
+    );
+    const bad = why.filter(Boolean);
+    if (bad.length) throw new Error(`A team can not be given ${bad.length === 1 ? 'this server' : 'these servers'}. ${bad.join(' ')}`);
+  }
+
   /** Never a host that runs other machines: who may change it can change all of them. */
   private forTeam(e: AccessEntry): boolean {
     const ro = this.saved.ro?.[e.id];
@@ -1517,6 +1555,9 @@ export class AccessManager extends EventEmitter {
   // ---------- the same read-only accounts on the user's other computers ----------
 
   /** How many accounts made here another computer could use. */
+  /** Asks the connected computers anew which accounts they have, before one is made here. Set by the app. */
+  roRecheck: () => Promise<void> = async () => {};
+
   roCount(): number {
     return Object.entries(this.saved.ro ?? {}).filter(([id, r]) => !r.from && (this.saved.allowed ?? []).includes(id)).length;
   }
@@ -1763,6 +1804,10 @@ export class AccessManager extends EventEmitter {
     } else {
       if (this.saved.ro?.[id]) throw new Error('This server already has a read-only account from this computer. Remove it first to make another one.');
       if (!safeStorage.isEncryptionAvailable()) throw new Error('This computer can not keep the key safely (no system key store), so no account is made.');
+      await this.roRecheck();
+      const there = this.roElsewhere(id);
+      if (there) throw new Error(`${there.name} already made a read-only account on this server. Close this and press "Use the account from ${there.name}", so no second one is made.`);
+      if (this.saved.ro?.[id]) throw new Error('This server just got a read-only account from another computer of yours.');
       if (isWinEntry(e)) {
         const user = cleanWinUser(userRaw ?? this.saved.roUser ?? RO_DEFAULT_USER);
         const p = parseWinProbe(await this.roRun(e, WIN_PROBE, 'Checked Windows for a read-only account'));

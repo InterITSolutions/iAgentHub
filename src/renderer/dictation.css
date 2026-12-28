@@ -62,4 +62,5 @@
 .term-mic:hover { color: var(--text); border-color: var(--text-3); }
 .term-mic:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .term-mic.on { color: #ff6b6b; border-color: rgba(255, 107, 107, 0.55); background: #2a1719; }
+.term-mic:disabled { opacity: 0.35; cursor: not-allowed; }
 .term-mic.busy { opacity: 0.6; cursor: progress; }

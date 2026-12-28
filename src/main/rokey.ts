@@ -77,6 +77,21 @@ const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 /** A probe that only reads: the system, whether it signs in as root, and whether Proxmox VE's pveum is there. */
 export const RO_PROBE = 'uname -s; id -u; command -v pveum 2>/dev/null || true';
 
+/** What a server is, before a team that works on its own gets it. Only reads. */
+export const TEAM_PROBE =
+  'uname -s; PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/opt/xensource/bin"; for x in pveversion pveum qm esxcli vim-cmd virsh libvirtd xe xl; do command -v "$x" 2>/dev/null; done; [ -d /etc/pve ] && echo /etc/pve; echo CHECKED';
+export const TEAM_WIN_PROBE = "'WINDOWS'; if (Get-Service vmms -ErrorAction SilentlyContinue) { 'Hyper-V' }; 'CHECKED'";
+/** Why a team may not have it, or ''. Throws when the answer is not one that says what it is. */
+export function teamProbe(out: string): string {
+  const l = out.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  const from = l.findIndex((x) => /^(Linux|VMkernel|WINDOWS|FreeBSD|Darwin)$/.test(x));
+  const to = l.lastIndexOf('CHECKED');
+  if (from < 0 || to < from) throw new Error('it did not answer as expected');
+  if (l[from] === 'VMkernel') return 'it is a VMware ESXi host, which runs other machines';
+  if (l.slice(from + 1, to).length) return `it runs other machines (${l[from + 1].split('/').pop()})`;
+  return '';
+}
+
 export type RoKind = 'linux' | 'esxi';
 
 export function parseProbe(out: string): { kind: RoKind; root: boolean; pve: boolean } | { error: string } {

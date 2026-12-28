@@ -60,7 +60,7 @@ const DYN = '\u0000';
 
 const RESERVED = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', '}', 'time', 'done', 'fi', 'esac', 'try', 'catch', 'finally', 'foreach-object', '%', '&']);
 /** Programs that run the program after them; with the options of each that take a value. */
-const WRAPPERS: Record<string, string> = {
+export const WRAPPERS: Record<string, string> = {
   env: '-u -C -S', command: '', builtin: '', exec: '-a', sudo: '-u -g -h -p -C -D -R -T', doas: '-u -C', nohup: '', nice: '-n', ionice: '-c -n -p', stdbuf: '-i -o -e',
   timeout: '-k -s', gtimeout: '-k -s', xargs: '-I -n -P -L -d -E -s -a', caffeinate: '-t -w', winpty: '', setsid: '', npx: '-p --package', bunx: '', time: '-f -o',
 };
@@ -102,6 +102,8 @@ class Reader {
     private win: boolean,
     /** Told of every program that is run, with its words and the folder it runs in. */
     private seen?: (p: Program) => void,
+    /** Told of every file that > writes; null when only the shell knows it. */
+    private wrote?: (to: string | null) => void,
   ) {
     this.p = win ? path.win32 : path.posix;
   }
@@ -240,6 +242,7 @@ class Reader {
     let has = false;
     let dyn = false;
     let drop = false;
+    let dropOut = false;
     let hereString = false;
     let stdin: string | undefined;
     let docs: Heredoc[] = [];
@@ -251,6 +254,7 @@ class Reader {
       if (!has) return;
       if (hereString) stdin = text;
       else if (!drop) words.push({ text, raw, dyn });
+      else if (dropOut) this.wrote?.(this.to(scope.dir, { text, raw, dyn }));
       drop = false;
       hereString = false;
       text = '';
@@ -400,6 +404,8 @@ class Reader {
         } else endWord();
         while (/[<>&|]/.test(s[i + 1] ?? '')) i++;
         drop = true;
+        // 2>&1 and >&- name no file.
+        dropOut = s.slice(from, i + 1).includes('>') && !(s[i] === '&' && /[\d-]/.test(s[i + 1] ?? ''));
         continue;
       } else if (ch === '(') {
         if (!ps && has) {
@@ -704,6 +710,13 @@ class Reader {
 export function programs(command: string, start: string, shell: Shell = 'bash', win = process.platform === 'win32'): Program[] {
   const list: Program[] = [];
   new Reader(win, (p) => list.push(p)).read(command, { dir: start, vars: new Map() }, shell === 'powershell');
+  return list;
+}
+
+/** The files a command writes with > and >>. */
+export function redirects(command: string, start: string, shell: Shell = 'bash', win = process.platform === 'win32'): (string | null)[] {
+  const list: (string | null)[] = [];
+  new Reader(win, undefined, (to) => list.push(to)).read(command, { dir: start, vars: new Map() }, shell === 'powershell');
   return list;
 }
 

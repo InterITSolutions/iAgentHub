@@ -56,8 +56,13 @@ export function useDictating(box: React.RefObject<Field | null>): FieldState {
 /** The microphone in the corner of a chat's terminal, next to where you type. What is said is for that chat, whatever was open or had the keys. */
 export function TermMic({ id, name, hotkey, onPress }: { id: string; name: string; hotkey: string; /** Opens that chat, when it is not the one in front. */ onPress: () => void }) {
   const [at, setAt] = useState<FieldState>(null);
+  /** Something else is being dictated: this one waits, so a click here never ends (and sends) that. */
+  const [other, setOther] = useState(false);
   useEffect(() => {
-    const on = () => setAt(now.chat === id ? now.at : null);
+    const on = () => {
+      setAt(now.chat === id ? now.at : null);
+      setOther(!!now.at && now.chat !== id);
+    };
     on();
     window.addEventListener(STATE, on);
     return () => window.removeEventListener(STATE, on);
@@ -68,11 +73,14 @@ export function TermMic({ id, name, hotkey, onPress }: { id: string; name: strin
       type="button"
       className={`term-mic ${on ? 'on' : ''} ${at && !on ? 'busy' : ''}`}
       onMouseDown={(e) => e.preventDefault()}
+      disabled={other}
       onClick={() => {
+        // Asked anew: it may have begun after this was drawn.
+        if (now.at && now.chat !== id) return;
         window.dispatchEvent(new CustomEvent('hub-dictate', { detail: { chat: id } }));
         onPress();
       }}
-      title={on ? `Stop (${hotkey})` : `Speak to ${name} (${hotkey})`}
+      title={other ? 'You are speaking for something else. Stop that first.' : on ? `Stop (${hotkey})` : `Speak to ${name} (${hotkey})`}
       aria-label={on ? `Stop dictating for ${name}` : `Dictate for ${name}`}
       aria-pressed={on}
     >
@@ -605,7 +613,11 @@ export function DictationControl({
 
   const toggle = (el?: Field | null, goOn = false, forChat?: string) => {
     const opening = starting.current?.target;
-    if (phaseRef.current.at === 'recording') stop();
+    const p = phaseRef.current;
+    const same = p.at === 'recording' && (el ? p.target.kind === 'field' && p.target.el === el : !forChat || (p.target.kind === 'chat' && p.target.id === forChat));
+    // The microphone of another chat or field: what is being said now is neither ended nor sent by it.
+    if (p.at === 'recording' && !same) onError(`You are speaking for ${p.target.label}. Stop that first.`);
+    else if (p.at === 'recording') stop();
     // Pressed again while the microphone is still being opened: not a second recording next to it.
     else if (opening && !(el && (opening.kind !== 'field' || opening.el !== el)) && !(forChat && (opening.kind !== 'chat' || opening.id !== forChat))) callOff();
     else if (phaseRef.current.at !== 'working') void start(el, goOn, forChat);

@@ -308,6 +308,8 @@ export interface Team {
   plan?: { at: number; summary: string; workers: TeamWorker[] };
   /** The manager says everything is done. */
   ready?: { at: number; summary: string };
+  /** The user merged its work: it is left alone until it gets more to do. `note`: what the manager was told. Only on this computer. */
+  merged?: { at: number; note: string };
   /**
    * Works on its own: the manager answers the workers' questions and works to the end. It keeps to its project and to
    * these servers (ids of Server access), which it may change without asking. Only on this computer, never synced.

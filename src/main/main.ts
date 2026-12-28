@@ -1494,6 +1494,7 @@ async function init() {
     answer: (id, question, choice, allowed) => manager.answerQuestion(id, question, choice, () => allowed() && !remoteApproval(id), true),
     ownQuestion: (id) => !!remoteApproval(id),
     servers: () => access.teamServers(),
+    checkServers: (ids) => access.checkForTeam(ids),
     notice: (title, body, id) => {
       if (worker || prefs.data.notifications === false || !Notification.isSupported()) return;
       const n = new Notification({ title, body });
@@ -1668,6 +1669,7 @@ async function init() {
       team: own.team.name,
       home: s.worktreePath || s.cwd,
       project: own.team.cwd,
+      siblings: manager.list().filter((x) => x.id !== hubId && x.team?.id === own.team.id && x.worktreePath).map((x) => x.worktreePath!),
       also: [path.join(os.homedir(), '.claude', 'plans'), path.join(os.homedir(), '.claude', 'projects'), geminiBrainDir()],
       others: [...new Set([...manager.list().map((x) => x.cwd), prefs.data.lastCwd ?? ''].filter((x) => x && path.isAbsolute(x) && !isNetworkPath(x)))],
       manager: own.manager,
@@ -2119,6 +2121,7 @@ function keepApprovals() {
 }
 
 function wireMainComputer() {
+  access.roRecheck = recheckAccounts;
   devices.serve = {
     offers: () => ({ access: AGENT_KINDS.filter((a) => access.usable(a)), imon: imon ? AGENT_KINDS.filter((a) => imon!.usable(a)) : [] }),
     roStamp: () => access.roStamp(),
@@ -2220,9 +2223,9 @@ function syncAccounts(wait = 1000) {
     const paired = new Set(devices.getState().peers.map((p) => p.id));
     for (const f of access.roFrom()) if (!paired.has(f.id)) access.roTake(f, []);
     access.keepRoThere(paired);
-    for (const { id, name, stamp, has } of devices.accountsThere()) {
+    for (const { id, name, stamp, has, rev } of devices.accountsThere()) {
       const wanted = access.roWanted(id);
-      const key = JSON.stringify([stamp, has, stamp || has ? wanted : 0]);
+      const key = JSON.stringify([stamp, has, rev, stamp || has ? wanted : 0]);
       if (accountsAsked.get(id) === key) continue;
       accountsAsked.set(id, key);
       try {
@@ -2236,6 +2239,18 @@ function syncAccounts(wait = 1000) {
       }
     }
   }, wait);
+}
+
+/** Before a read-only account is made here: what the connected computers have now, not what they said before. */
+async function recheckAccounts() {
+  if (!devices) return;
+  await Promise.all(
+    devices.accountsThere().map(async ({ id, name, stamp, has }) => {
+      const wanted = access.roWanted(id);
+      const ids = !stamp && has && wanted.length ? await devices.accountsKnown(id, wanted).catch(() => undefined) : [];
+      if (ids) access.setRoThere(id, name, ids);
+    }),
+  );
 }
 
 /** A chat here asks for a server or for iMonitoring of the main computer: the request runs there. */
