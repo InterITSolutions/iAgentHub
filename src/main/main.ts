@@ -2236,7 +2236,12 @@ function syncAccounts(wait = 1000) {
       try {
         access.roTake({ id, name }, stamp && wanted.length ? await devices.askAccounts(id, wanted) : []);
         // Not shared: which servers here already have an account there, so none is made twice.
-        access.setRoThere(id, name, !stamp && has && wanted.length ? await devices.accountsKnown(id, wanted) : []);
+        if (!stamp) access.setRoThere(id, name, has && wanted.length ? await devices.accountsKnown(id, wanted) : []);
+        // Shared, but locked there now: asked for again until it comes.
+        if (access.roLocked(id)) {
+          accountsAsked.delete(id);
+          setTimeout(() => syncAccounts(), 60_000).unref();
+        }
       } catch (e) {
         console.error('[access] accounts of', name, (e as Error).message);
         accountsAsked.delete(id);
@@ -2256,7 +2261,7 @@ async function recheckAccounts() {
       try {
         // What it shares may not have come yet.
         if (stamp) access.roTake({ id, name }, await devices.askAccounts(id, wanted));
-        access.setRoThere(id, name, !stamp && has ? await devices.accountsKnown(id, wanted) : []);
+        else access.setRoThere(id, name, has ? await devices.accountsKnown(id, wanted) : []);
       } catch (e) {
         throw new Error(`${name} did not say which read-only accounts it has, so none is made now: there could be one already. Try again. (${(e as Error).message})`);
       }
@@ -3900,7 +3905,7 @@ function registerIpc() {
   ipcMain.handle('hub:accessSetAgents', (_e, id: string, agents: AgentKind[]) => access.setAgents(String(id), Array.isArray(agents) ? agents : []));
   ipcMain.handle('hub:accessSetMode', (_e, id: string, mode: AccessMode) => access.setMode(String(id), mode));
   ipcMain.handle('hub:accessRoPlan', (_e, id: string, action: 'create' | 'remove', user?: string) => access.roPlan(String(id), action === 'remove' ? 'remove' : 'create', user));
-  ipcMain.handle('hub:accessRoApply', (_e, id: string, defaultName: boolean) => access.roApply(String(id), !!defaultName));
+  ipcMain.handle('hub:accessRoApply', (_e, id: string, defaultName: boolean, plan: string) => access.roApply(String(id), !!defaultName, String(plan)));
   ipcMain.handle('hub:accessDecide', (_e, id: string, choice: AccessChoice, keep?: boolean) => access.decide(String(id), choice, keep !== false));
   ipcMain.handle('hub:accessSetAskUnlisted', (_e, agents: AgentKind[]) => access.setAskUnlisted(Array.isArray(agents) ? agents : []));
   ipcMain.handle('hub:accessSetSource', (_e, src: { kind?: string; url?: string; key?: string; secret?: string }) => access.setSource(src ?? {}));

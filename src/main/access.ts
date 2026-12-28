@@ -106,7 +106,7 @@ export type RoGift = { id: string; user: string; system: SavedRo['system']; secr
 export type RoWanted = { id: string; host?: string; port?: number; win?: boolean };
 /** What a chat of a team that works on its own may use. */
 export type TeamScope = { name: string; servers: string[] };
-type RoDraft = AccessRoPlan & { key?: RoKey; secret?: string; computer?: string; tokenName: string; at: number };
+type RoDraft = Omit<AccessRoPlan, 'plan'> & { /** To remove: the account that was shown. */ fp?: string; key?: RoKey; secret?: string; computer?: string; tokenName: string; at: number };
 type RoAs = { roUser: string; roKey: string } | { roUser: string; roPass: string; roDomain: string } | { token: string };
 type Kind = 'ssh' | 'api' | 'ps';
 
@@ -1591,10 +1591,12 @@ export class AccessManager extends EventEmitter {
   }
 
   /** Servers here whose account is on another computer that does not share it (yet). Only in memory. */
-  private roThere = new Map<string, { name: string; ids: string[] }>();
-  setRoThere(peerId: string, name: string, ids: string[]) {
-    if (JSON.stringify(this.roThere.get(peerId)?.ids ?? []) === JSON.stringify(ids)) return;
-    if (ids.length) this.roThere.set(peerId, { name, ids });
+  private roThere = new Map<string, { name: string; ids: string[]; locked: boolean }>();
+  /** `locked`: that computer shares them, but can not unlock their keys now. */
+  setRoThere(peerId: string, name: string, ids: string[], locked = false) {
+    const was = this.roThere.get(peerId);
+    if (JSON.stringify([was?.ids ?? [], !!was?.locked]) === JSON.stringify([ids, locked && ids.length > 0])) return;
+    if (ids.length) this.roThere.set(peerId, { name, ids, locked });
     else this.roThere.delete(peerId);
     this.changed();
   }
@@ -1602,9 +1604,9 @@ export class AccessManager extends EventEmitter {
   keepRoThere(paired: Set<string>) {
     for (const id of [...this.roThere.keys()]) if (!paired.has(id)) this.setRoThere(id, '', []);
   }
-  private roElsewhere(id: string): { peer: string; name: string } | undefined {
+  private roElsewhere(id: string): { peer: string; name: string; locked?: boolean } | undefined {
     if (this.saved.ro?.[id]) return undefined;
-    for (const [peer, x] of this.roThere) if (x.ids.includes(id)) return { peer, name: x.name };
+    for (const [peer, x] of this.roThere) if (x.ids.includes(id)) return { peer, name: x.name, ...(x.locked ? { locked: true } : {}) };
   }
 
   /** Changes when an account made here is added, removed or made again; empty without any. */
@@ -1651,6 +1653,16 @@ export class AccessManager extends EventEmitter {
 
   /** Keeps what the other computer gave, sealed here, and forgets what it no longer gives. An account made here always stays. */
   roTake(from: { id: string; name: string }, gifts: RoGift[]): void {
+    this.roStore(from, gifts);
+    // An account that is there but could not be taken over is an account all the same: no second one is made.
+    const left = gifts.flatMap((g) => (g && typeof g.id === 'string' && (this.saved.allowed ?? []).includes(g.id) && !this.saved.ro?.[g.id] && !this.roMaking.has(g.id) ? [g.id] : []));
+    this.setRoThere(from.id, from.name, left, true);
+  }
+  /** Whether some of what that computer shares could not be taken over yet. */
+  roLocked(peerId: string): boolean {
+    return !!this.roThere.get(peerId)?.locked;
+  }
+  private roStore(from: { id: string; name: string }, gifts: RoGift[]): void {
     const ro = (this.saved.ro ??= {});
     const text = (x: unknown, max: number) => typeof x === 'string' && x.length > 0 && x.length <= max;
     const keep = new Set<string>();
@@ -1751,7 +1763,15 @@ export class AccessManager extends EventEmitter {
 
   // ---------- read-only accounts ----------
 
-  private roDraft: RoDraft | null = null;
+  /** Plans that were shown, by their number: a button runs exactly the plan above it, whatever another window shows since. */
+  private roDrafts = new Map<string, RoDraft>();
+  private keepPlan(draft: RoDraft): AccessRoPlan {
+    for (const [k, d] of this.roDrafts) if (Date.now() - d.at > RO_DRAFT_MS || this.roDrafts.size > 20) this.roDrafts.delete(k);
+    const id = crypto.randomUUID();
+    this.roDrafts.set(id, draft);
+    const { key: _k, tokenName: _t, at: _a, secret: _s, computer: _c, fp: _f, ...plan } = draft;
+    return { ...plan, plan: id };
+  }
 
   private roTag(): string {
     if (!this.saved.roTag) {
@@ -1806,14 +1826,12 @@ export class AccessManager extends EventEmitter {
       if (r.from) throw new Error(`This account was made on ${r.from.name}, which shares it with this computer. Remove it there, or turn off sharing there in Settings → Devices.`);
       if (r.system === 'windows') {
         const steps = [{ title: `Remove the Windows user ${r.user} and the profile folder Windows made for it`, script: winRemoveScript(r.user, r.sid ?? '') }];
-        draft = { entryId: id, entryName: e.name, action, user: r.user, system: 'windows', pve: false, root: true, steps, tokenName, at: Date.now() };
-        this.roDraft = draft;
-        const { key: _k, tokenName: _t, at: _a, secret: _s, computer: _c, ...plan } = draft;
-        return plan;
+        draft = { entryId: id, entryName: e.name, action, user: r.user, system: 'windows', pve: false, root: true, steps, tokenName, fp: r.fp, at: Date.now() };
+        return this.keepPlan(draft);
       }
       const steps = [{ title: `Take this computer's key away from ${r.user}; when no computer has a key left, remove ${r.user}`, script: r.system === 'esxi' ? esxiRemoveScript(r.user, r.body) : linuxRemoveScript(r.user, r.body) }];
       if (r.token) steps.push({ title: `Remove this computer's Proxmox token; when none is left, remove the Proxmox user ${r.user}@pve`, script: pveTokenRemoveScript(r.user, tokenName) });
-      draft = { entryId: id, entryName: e.name, action, user: r.user, system: r.system, pve: !!r.token, root: true, steps, tokenName, at: Date.now() };
+      draft = { entryId: id, entryName: e.name, action, user: r.user, system: r.system, pve: !!r.token, root: true, steps, tokenName, fp: r.fp, at: Date.now() };
     } else {
       if (this.saved.ro?.[id]) throw new Error('This server already has a read-only account from this computer. Remove it first to make another one.');
       if (!safeStorage.isEncryptionAvailable()) throw new Error('This computer can not keep the key safely (no system key store), so no account is made.');
@@ -1843,9 +1861,7 @@ export class AccessManager extends EventEmitter {
           at: Date.now(),
           untested: 'Not tried on a real Windows server yet.',
         };
-        this.roDraft = draft;
-        const { key: _k, tokenName: _t, at: _a, secret: _s, computer: _c, ...plan } = draft;
-        return plan;
+        return this.keepPlan(draft);
       }
       const user = cleanRoUser(userRaw ?? this.saved.roUser ?? RO_DEFAULT_USER);
       const out = await this.roRun(e, RO_PROBE, 'Checked the system for a read-only account');
@@ -1877,9 +1893,7 @@ export class AccessManager extends EventEmitter {
         ...(p.kind === 'esxi' ? { untested: 'Not tried on a real VMware ESXi yet. Some ESXi versions only let accounts with shell access sign in over SSH.' } : {}),
       };
     }
-    this.roDraft = draft;
-    const { key: _k, tokenName: _t, at: _a, secret: _s, computer: _c, ...plan } = draft;
-    return plan;
+    return this.keepPlan(draft);
   }
 
   /** Servers an account is being made on now: none is taken over from another computer meanwhile. */
@@ -1891,14 +1905,19 @@ export class AccessManager extends EventEmitter {
   }
   private roTaken(id: string) {
     const there = this.roElsewhere(id);
+    if (there?.locked) throw new Error(`${there.name} already made a read-only account on this server and shares it, but can not unlock its key right now. No second one is made. Unlock ${there.name} (its key store), then try again.`);
     if (there) throw new Error(`${there.name} already made a read-only account on this server. Close this and press "Use the account from ${there.name}", so no second one is made.`);
     const has = this.saved.ro?.[id];
     if (has) throw new Error(has.from ? `This server just got the read-only account from ${has.from.name}, so no second one is made. Close this.` : 'This server already has a read-only account from this computer.');
   }
 
-  /** Runs the plan shown last for this server, then checks the new account by signing in with its key. */
-  async roApply(id: string, defaultName: boolean): Promise<AccessState> {
-    if (this.roDraft?.entryId !== id || this.roDraft.action !== 'create') return this.roRunPlan(id, defaultName);
+  /** Runs this plan, as it was shown, then checks the new account by signing in with its key. */
+  async roApply(id: string, defaultName: boolean, plan: string): Promise<AccessState> {
+    const d = this.roDrafts.get(plan);
+    // Used once, whatever comes of it.
+    this.roDrafts.delete(plan);
+    if (!d || d.entryId !== id || Date.now() - d.at > RO_DRAFT_MS) throw new Error('Show the plan again; it is no longer current.');
+    if (d.action !== 'create') return this.roRunPlan(d, defaultName);
     // It may have got one while the plan was open.
     await this.roFree(id);
     if (this.roMaking.has(id)) throw new Error('This account is being made already.');
@@ -1906,20 +1925,19 @@ export class AccessManager extends EventEmitter {
     this.roMaking.add(id);
     try {
       this.roTaken(id);
-      return await this.roRunPlan(id, defaultName);
+      return await this.roRunPlan(d, defaultName);
     } finally {
       this.roMaking.delete(id);
       this.emit('roMade');
     }
   }
 
-  private async roRunPlan(id: string, defaultName: boolean): Promise<AccessState> {
-    const d = this.roDraft;
-    if (!d || d.entryId !== id || Date.now() - d.at > RO_DRAFT_MS) throw new Error('Show the plan again; it is no longer current.');
-    this.roDraft = null;
+  private async roRunPlan(d: RoDraft, defaultName: boolean): Promise<AccessState> {
+    const id = d.entryId;
     const e = this.roEntry(id);
     if (d.action === 'remove') {
       const r = this.saved.ro?.[id];
+      if (!r || r.from || r.fp !== d.fp) throw new Error('This account changed since the plan was shown. Show the plan again.');
       for (const s of d.steps) await this.roRun(e, s.script, s.title, undefined, d.system === 'linux');
       if (r) delete this.saved.ro![id];
       this.save();

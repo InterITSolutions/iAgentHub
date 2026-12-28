@@ -147,18 +147,20 @@ export function writesOutside(command: string, start: string, shell: Shell, x: T
       if (!low.some((w) => /^-(delete|fprint\w*|fls)$/.test(w)) && runs.length === 1 && onlyReads({ prog: path.basename(low[runs[0] + 1] ?? ''), words: p.words.slice(runs[0] + 2).filter((w) => !/^(\{\}|;|\+)$/.test(w)), dir: p.dir })) continue;
     }
     // What stands after an option that names a file to write: in the next word, after = or right behind it.
-    const after = (long: RegExp, short: string): string[] =>
+    // `other`: letters whose value would be read as these otherwise (-oPage).
+    const after = (long: RegExp, short: string, other = ''): string[] =>
       p.words.flatMap((w, k) => {
         const l = /^(--[\w-]+)(?:=(.*))?$/.exec(w);
         if (l) return long.test(l[1]) ? [l[2] ?? p.words[k + 1] ?? ''] : [];
-        const s = short && !w.startsWith('--') ? new RegExp(`^-[a-zA-Z]*?[${short}](.*)$`).exec(w) : null;
+        const s = short && !w.startsWith('--') ? new RegExp(`^-(?:(?![${short}${other}])[a-zA-Z])*[${short}](.*)$`).exec(w) : null;
         return s ? [s[1] || (p.words[k + 1] ?? '')] : [];
       });
     if (/^(curl|wget)$/.test(p.prog)) {
-      const to = p.prog === 'curl' ? after(/^--(output|output-dir|cookie-jar|dump-header|trace|trace-ascii|stderr|libcurl|etag-save|hsts|alt-svc)$/, 'ocD') : after(/^--(output-document|directory-prefix|output-file|append-output|save-cookies|warc-file)$/, 'OPoa');
+      const page = p.prog === 'wget' ? after(/^--(output-document|directory-prefix)$/, 'OP', 'oaeiBtTwQUlARDIX') : [];
+      const to = p.prog === 'curl' ? after(/^--(output|output-dir|cookie-jar|dump-header|trace|trace-ascii|stderr|libcurl|etag-save|hsts|alt-svc)$/, 'ocD') : [...page, ...after(/^--(output-file|append-output|save-cookies|warc-file|rejected-log|hsts-file)$/, 'oa', 'OPeiBtTwQUlARDIX')];
       const f = to.map((w) => (w === '-' || !w ? null : at(p, w))).find((w) => bad(w));
       if (f) return f;
-      if ((p.prog === 'wget' ? !to.length : p.words.some((w) => /^(-[a-zA-Z]*O|--remote-name.*)$/.test(w))) && bad(p.dir)) return p.dir;
+      if ((p.prog === 'wget' ? !page.length : p.words.some((w) => /^(-[a-zA-Z]*O|--remote-name.*)$/.test(w))) && bad(p.dir)) return p.dir;
       continue;
     }
     if (/^(sort|tree)$/.test(p.prog)) {

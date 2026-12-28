@@ -235,10 +235,11 @@ function RoDialog({ entry, st, action, onClose, onState }: { entry: AccessEntry;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const apply = async () => {
+    if (!plan) return;
     setBusy('apply');
     setError('');
     try {
-      onState(await hub.accessRoApply(entry.id, action === 'create' && everyServer));
+      onState(await hub.accessRoApply(entry.id, action === 'create' && everyServer, plan.plan));
       onClose();
     } catch (e) {
       setError(errorText(e));
@@ -272,7 +273,7 @@ function RoDialog({ entry, st, action, onClose, onState }: { entry: AccessEntry;
                   itself refuses a change even if a command was misjudged. On Proxmox VE it also gets an API token with the PVEAuditor role.
                 </p>
                 <p className="set-desc">
-                  The key is made on this computer and kept only here: it is not synced to your other devices. Another computer makes its own key for the same user. Nothing is restarted on the
+                  The key is made and kept on this computer. Another computer gets it only when you share it in Settings → Devices. Nothing is restarted on the
                   server.
                 </p>
               </>
@@ -618,6 +619,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
     const ro = st?.ro?.[e.id];
     const there = st?.roThere?.[e.id];
     if (ro) return ro.from ? `read-only account from ${ro.from}` : 'read-only account made here';
+    if (there?.locked) return `the read-only account is on ${there.name}, which can not unlock its key now`;
     if (there) return `reading ${st?.modes?.[e.id] === 'ask' ? 'asks: its' : 'uses the full account: the read-only'} account is on ${there.name}, not shared yet`;
     return (st?.modes?.[e.id] ?? 'ask') === 'ask' ? 'reading asks: no read-only account' : 'no read-only account';
   };
@@ -649,8 +651,8 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
           <button
             type="button"
             className="ro-chip warn"
-            title={`${st.roThere[e.id].name} already made a read-only account on this server. This asks there whether this computer may use it; no second one is made.`}
-            disabled={!!busy}
+            title={st.roThere[e.id].locked ? `${st.roThere[e.id].name} shares its read-only account on this server, but can not unlock the key now. iAgentHub asks again every minute; no second one is made.` : `${st.roThere[e.id].name} already made a read-only account on this server. This asks there whether this computer may use it; no second one is made.`}
+            disabled={!!busy || st.roThere[e.id].locked}
             onClick={(ev) => {
               ev.preventDefault();
               const there = st.roThere[e.id];
@@ -660,7 +662,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
               });
             }}
           >
-            Use the account from {st.roThere[e.id].name}
+            {st.roThere[e.id].locked ? `Locked on ${st.roThere[e.id].name}` : `Use the account from ${st.roThere[e.id].name}`}
           </button>
         ) : (
           <button

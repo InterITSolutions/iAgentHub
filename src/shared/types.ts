@@ -1143,7 +1143,7 @@ export interface AccessState {
   /** Read-only accounts iAgentHub made on servers, by server; the key is on this computer only. */
   ro: Record<string, AccessRoAccount>;
   /** Ticked servers without an account here whose account is on another computer that does not share it. */
-  roThere: Record<string, { peer: string; name: string }>;
+  roThere: Record<string, { peer: string; name: string; /** It is shared, but its key can not be unlocked there now. */ locked?: boolean }>;
   /** Times the user approved ahead for changes, e.g. tonight 02:00 to 04:00 for updates. */
   timeGrants: AccessTimeGrant[];
   /** The name a new read-only account gets unless another is entered. */
@@ -1216,6 +1216,8 @@ export interface AccessMaintSnapshot {
 
 /** What iAgentHub will run on a server to make or remove a read-only account, shown before it runs. */
 export type AccessRoPlan = {
+  /** The number of this plan: only it is run by its button. */
+  plan: string;
   entryId: string;
   entryName: string;
   action: 'create' | 'remove';
@@ -2046,7 +2048,7 @@ export interface HubApi extends TriggerApi {
   /** Checks the server (reading only) and returns what would run; nothing changes yet. */
   accessRoPlan(id: string, action: 'create' | 'remove', user?: string): Promise<AccessRoPlan>;
   /** Runs the plan last shown for this server. */
-  accessRoApply(id: string, defaultName: boolean): Promise<AccessState>;
+  accessRoApply(id: string, defaultName: boolean, plan: string): Promise<AccessState>;
   accessDecide(requestId: string, choice: AccessChoice, keep?: boolean): Promise<AccessState>;
   accessSetAskUnlisted(agents: AgentKind[]): Promise<AccessState>;
   accessSetSource(s: { kind: AccessSource['kind']; url?: string; key?: string; secret?: string }): Promise<AccessState>;

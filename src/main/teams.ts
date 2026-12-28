@@ -301,6 +301,8 @@ export class TeamManager extends EventEmitter {
   private toManager(t: Team, s: HubSession, tries = 12) {
     const now = this.d.sessions.list().find((x) => x.id === s.id);
     if (!t.auto || !now?.alive || now.status !== 'waiting' || now.statusSince !== s.statusSince) return;
+    // Out of Codex's sandbox: only the user can tell. Theirs from the first moment, before its menu is read: the manager can neither answer nor close it.
+    if (asAgent(s.agent) === 'codex') return this.toUser(t, now, 'Codex asks to leave its own folder or to use the network; only you can allow that.');
     const q = this.d.ownQuestion?.(s.id) ? undefined : this.d.question?.(s.id);
     if (!q) {
       if (tries > 0) setTimeout(() => this.toManager(t, s, tries - 1), 500).unref();
@@ -309,8 +311,6 @@ export class TeamManager extends EventEmitter {
     }
     const key = this.questionKey(q);
     if (this.asks.get(s.id)?.key === key) return;
-    // Out of Codex's sandbox: only the user can tell. It stays open for them; the manager can not say no to it either.
-    if (asAgent(s.agent) === 'codex') return this.toUser(t, now, 'Codex asks to leave its own folder or to use the network; only you can allow that.');
     this.asks.set(s.id, { key, since: s.statusSince });
     const no = managerMayAllow(q.text, asAgent(s.agent));
     this.d.queue(
@@ -959,7 +959,9 @@ export class TeamManager extends EventEmitter {
     if (c.route === '/team/interrupt') {
       const w = this.members(t).find((s) => s.team!.name.toLowerCase() === c.to.trim().toLowerCase());
       if (!w) return { status: 404, text: `No worker called "${c.to}" in this team. See /team/status for the names.` };
-      if (t.auto && w.status === 'waiting' && this.asks.get(w.id)?.user) return { status: 409, text: `${w.team!.name} waits for the user's answer, and stopping it would take the question away from them. Go on with the rest.` };
+      // Also while its question is still being read: it may be one for the user.
+      const ask = this.asks.get(w.id);
+      if (t.auto && w.status === 'waiting' && (!ask || ask.user || asAgent(w.agent) === 'codex' || this.d.ownQuestion?.(w.id))) return { status: 409, text: `${w.team!.name} shows a question that may be for the user, and stopping it would take that away from them. Go on with the rest; what you can answer comes to you as a message.` };
       if (!this.d.interrupt(w.id)) return { status: 409, text: `${w.team!.name} is not running its agent right now, so there is nothing to stop.` };
       return { status: 200, text: `Stopped the current step of ${w.team!.name}. Ask it now with /team/send what it was doing and what is unclear.` };
     }
