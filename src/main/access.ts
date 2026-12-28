@@ -1647,15 +1647,25 @@ export class AccessManager extends EventEmitter {
         out.push({ id: w.id, user: r.user, system: r.system, secret: '', body: '', fp: r.fp, at: r.at, locked: true });
       }
     }
-    if (out.length) this.addLog({ instance: 'iAgentHub', entryName: `${out.length} server${out.length === 1 ? '' : 's'}`, kind: 'access', detail: `Gave the read-only accounts made here to ${to}`, result: 'ok' });
+    // Asked for again every minute while one is locked: written down once.
+    const same = JSON.stringify(out.map((x) => [x.id, x.fp, x.at, !!x.locked]));
+    if (out.length && this.gave.get(to) !== same) this.addLog({ instance: 'iAgentHub', entryName: `${out.length} server${out.length === 1 ? '' : 's'}`, kind: 'access', detail: `Gave the read-only accounts made here to ${to}`, result: 'ok' });
+    this.gave.set(to, same);
     return out;
   }
+  /** What each computer was given last. */
+  private gave = new Map<string, string>();
 
   /** Keeps what the other computer gave, sealed here, and forgets what it no longer gives. An account made here always stays. */
   roTake(from: { id: string; name: string }, gifts: RoGift[]): void {
     this.roStore(from, gifts);
-    // An account that is there but could not be taken over is an account all the same: no second one is made.
-    const left = gifts.flatMap((g) => (g && typeof g.id === 'string' && (this.saved.allowed ?? []).includes(g.id) && !this.saved.ro?.[g.id] && !this.roMaking.has(g.id) ? [g.id] : []));
+    // An account that is there but could not be taken over is an account all the same: no second one is made. The same when
+    // only the one before it is here: it was made again there, and the new one is still to come.
+    const left = gifts.flatMap((g) => {
+      if (!g || typeof g.id !== 'string' || !(this.saved.allowed ?? []).includes(g.id) || this.roMaking.has(g.id)) return [];
+      const cur = this.saved.ro?.[g.id];
+      return !cur || (cur.from?.id === from.id && (cur.fp !== g.fp || cur.at !== (Number(g.at) || 0))) ? [g.id] : [];
+    });
     this.setRoThere(from.id, from.name, left, true);
   }
   /** Whether some of what that computer shares could not be taken over yet. */
@@ -1896,7 +1906,7 @@ export class AccessManager extends EventEmitter {
     return this.keepPlan(draft);
   }
 
-  /** Servers an account is being made on now: none is taken over from another computer meanwhile. */
+  /** Servers whose account is being made or removed now: one thing at a time, and none is taken over from another computer meanwhile. */
   private roMaking = new Set<string>();
   /** Throws when the server has an account by now, here or on another computer of the user. */
   private async roFree(id: string) {
@@ -1917,14 +1927,17 @@ export class AccessManager extends EventEmitter {
     // Used once, whatever comes of it.
     this.roDrafts.delete(plan);
     if (!d || d.entryId !== id || Date.now() - d.at > RO_DRAFT_MS) throw new Error('Show the plan again; it is no longer current.');
-    if (d.action !== 'create') return this.roRunPlan(d, defaultName);
+    const busy = () => {
+      if (this.roMaking.has(id)) throw new Error('The account of this server is being made or removed right now. Wait for that, then show the plan again.');
+    };
+    busy();
     // It may have got one while the plan was open.
-    await this.roFree(id);
-    if (this.roMaking.has(id)) throw new Error('This account is being made already.');
-    // From here on nothing is taken over for this server until the account is made.
+    if (d.action === 'create') await this.roFree(id);
+    busy();
+    // From here on nothing else changes the account of this server until this is done.
     this.roMaking.add(id);
     try {
-      this.roTaken(id);
+      if (d.action === 'create') this.roTaken(id);
       return await this.roRunPlan(d, defaultName);
     } finally {
       this.roMaking.delete(id);
@@ -1939,7 +1952,8 @@ export class AccessManager extends EventEmitter {
       const r = this.saved.ro?.[id];
       if (!r || r.from || r.fp !== d.fp) throw new Error('This account changed since the plan was shown. Show the plan again.');
       for (const s of d.steps) await this.roRun(e, s.script, s.title, undefined, d.system === 'linux');
-      if (r) delete this.saved.ro![id];
+      // Only the one that was removed.
+      if (this.saved.ro?.[id]?.fp === d.fp) delete this.saved.ro![id];
       this.save();
       this.changed();
       return this.state();
