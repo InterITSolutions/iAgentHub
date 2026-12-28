@@ -308,6 +308,11 @@ export interface Team {
   plan?: { at: number; summary: string; workers: TeamWorker[] };
   /** The manager says everything is done. */
   ready?: { at: number; summary: string };
+  /**
+   * Works on its own: the manager answers the workers' questions and works to the end. It keeps to its project and to
+   * these servers (ids of Server access), which it may change without asking. Only on this computer, never synced.
+   */
+  auto?: { at: number; servers: string[] };
   /** Wrap up and push: the workers hand over, then the manager merges and pushes; done when all of it is on the Git server. */
   wrap?: { at: number; step: 'workers' | 'manager' | 'done'; /** What it waits for. */ note?: string; /** It was done, and work went on after that. */ again?: boolean };
 }
@@ -449,6 +454,10 @@ export interface DevicePeer {
   shareRo: boolean;
   /** It gives this computer the ones made there. */
   givesRo: boolean;
+  /** Accounts made here that the user has not said yes or no about for it; 0 when there is nothing to ask. */
+  askShareRo: number;
+  /** Accounts made there that it does not share with this one. */
+  hasRo: number;
   /** It lets agents here use its server access / iMonitoring (set there). */
   servesHere: { access: boolean; imon: boolean };
   /** It lets this computer's Telegram see its chats (set there). */
@@ -1131,6 +1140,8 @@ export interface AccessState {
   modes: Record<string, AccessMode>;
   /** Read-only accounts iAgentHub made on servers, by server; the key is on this computer only. */
   ro: Record<string, AccessRoAccount>;
+  /** Ticked servers without an account here whose account is on another computer that does not share it. */
+  roThere: Record<string, { peer: string; name: string }>;
   /** Times the user approved ahead for changes, e.g. tonight 02:00 to 04:00 for updates. */
   timeGrants: AccessTimeGrant[];
   /** The name a new read-only account gets unless another is entered. */
@@ -1881,6 +1892,8 @@ export interface HubApi extends TriggerApi {
   devicesAllowControl(peerId: string, allow: boolean): Promise<DevicesState>;
   /** Gives that computer the read-only server accounts made here, or takes them back. */
   devicesShareAccounts(peerId: string, share: boolean): Promise<DevicesState>;
+  /** Has the other computer ask there whether its read-only accounts may be used here. */
+  devicesPleaseShareAccounts(peerId: string): Promise<DevicesState>;
   devicesUseServices(peerId: string, use: boolean): Promise<DevicesState>;
   remoteChatAnswer(peerId: string, id: string, question: string, choice: number): Promise<void>;
   remoteChats(): Promise<RemoteChat[]>;
@@ -1989,7 +2002,11 @@ export interface HubApi extends TriggerApi {
   teams(): Promise<Team[]>;
   onTeams(cb: (t: Team[]) => void): () => void;
   /** Starts a team's manager; gives its instance id. */
-  teamCreate(o: { cwd: string; name: string; agent: AgentKind; model: string; prompt: string; cols: number; rows: number }): Promise<string>;
+  teamCreate(o: { cwd: string; name: string; agent: AgentKind; model: string; prompt: string; auto?: { servers: string[] }; cols: number; rows: number }): Promise<string>;
+  /** Turns Works on its own on with these servers, or off (null). */
+  teamAuto(teamId: string, auto: { servers: string[] } | null): Promise<void>;
+  /** The servers a team can be given. */
+  teamServers(): Promise<{ id: string; name: string; host: string; group: string; agents: AgentKind[] }[]>;
   /** Starts the workers of the plan as the user left it. */
   teamAccept(teamId: string, workers: TeamWorker[], size: { cols: number; rows: number }): Promise<string[]>;
   /** Sends the plan back to the manager with the user's words. */

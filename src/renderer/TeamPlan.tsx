@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AGENT_LABEL } from '../shared/agents';
 import type { AgentKind, Team, TeamModel, TeamWorker } from '../shared/types';
 import { errorText, hub } from './api';
 import { Modal } from './Modals';
@@ -153,6 +154,100 @@ export function TeamPlanModal({ team, size, onClose, onStarted }: { team: Team; 
   );
 }
 
+type TeamServer = Awaited<ReturnType<typeof hub.teamServers>>[number];
+
+/** The switch Works on its own, with the servers the team may use. null: off. */
+export function AutoPicker({ value, onChange }: { value: string[] | null; onChange: (v: string[] | null) => void }) {
+  const [servers, setServers] = useState<TeamServer[] | null>(null);
+  const [find, setFind] = useState('');
+  const on = value !== null;
+  useEffect(() => {
+    if (on && !servers)
+      void hub
+        .teamServers()
+        .then(setServers)
+        .catch(() => setServers([]));
+  }, [on, servers]);
+  const q = find.trim().toLowerCase();
+  const shown = (servers ?? []).filter((s) => value?.includes(s.id) || !q || `${s.name} ${s.host} ${s.group}`.toLowerCase().includes(q));
+  return (
+    <div className="option team-auto">
+      <label className="check">
+        <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked ? [] : null)} />
+        <span>
+          Works on its own
+          <small>You start the plan once. Then the manager answers the questions of its workers, decides smaller things, has the work tested and tells you when it is done. You check it at the end.</small>
+        </span>
+      </label>
+      {on && (
+        <>
+          <p className="set-desc">
+            It keeps to this project, each agent in its own copy. Always left for you: push, release and deploy, sending email, paying, passwords and anything outside the project.
+          </p>
+          <div className="field">
+            <span>Servers of this team</span>
+            <small className="muted">Commands on a ticked server run without asking, changes too, so tick only machines that belong to this project. All others are closed to the team.</small>
+            {servers === null ? (
+              <p className="muted small">Reading the servers…</p>
+            ) : !servers.length ? (
+              <p className="muted small">No server to choose. Tick it first in Settings → Server access; hosts that run other machines (Proxmox, ESXi) can not be given to a team.</p>
+            ) : (
+              <>
+                {servers.length > 8 && <input value={find} onChange={(e) => setFind(e.target.value)} placeholder="Search servers" aria-label="Search servers" />}
+                <div className="team-servers">
+                  {shown.map((s) => (
+                    <label key={s.id} className="check">
+                      <input type="checkbox" checked={value.includes(s.id)} onChange={(e) => onChange(e.target.checked ? [...value, s.id] : value.filter((x) => x !== s.id))} />
+                      <span>
+                        {s.name} <span className="muted">{s.host}</span>
+                        <small>For {s.agents.map((a) => AGENT_LABEL[a]).join(', ')}, as set in Server access</small>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Turns Works on its own on or off for a team that runs, or changes its servers. */
+export function AutoModal({ team, onClose }: { team: Team; onClose: () => void }) {
+  const [value, setValue] = useState<string[] | null>(team.auto?.servers ?? null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const save = async () => {
+    setBusy(true);
+    try {
+      await hub.teamAuto(team.id, value ? { servers: value } : null);
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title={`${team.name}: works on its own`} onClose={onClose}>
+      <div className="form">
+        <AutoPicker value={value} onChange={setValue} />
+        <p className="hint">It counts at once. How often agents that already run ask changes when they are started again.</p>
+        {error && <p className="form-error">{error}</p>}
+        <div className="form-actions">
+          <button className="btn ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn primary" disabled={busy} onClick={() => void save()}>
+            {busy ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 export const wrapText = (w: NonNullable<Team['wrap']>) =>
   w.step === 'done' ? 'All work of the team is on Git. You can go on on another computer.' : w.step === 'workers' ? `Wrapping up, 1 of 2: ${w.note || 'the workers hand over'}` : `Wrapping up, 2 of 2: ${w.note || 'the manager merges and pushes'}`;
 
@@ -194,8 +289,7 @@ export function WrapUpModal({ team, onClose }: { team: Team; onClose: () => void
 }
 
 /** Shown above a manager's terminal: a plan to look at, or a team that is done. */
-export function TeamBar({ team, workers, onPlan, onReview, onWrap, onError }: { team: Team; workers: number; onPlan: () => void; onReview: () => void; onWrap: () => void; onError: (m: string) => void }) {
-  if (!team.plan && !team.ready && !team.wrap && !workers) return null;
+export function TeamBar({ team, workers, onPlan, onReview, onWrap, onAuto, onError }: { team: Team; workers: number; onAuto: () => void; onPlan: () => void; onReview: () => void; onWrap: () => void; onError: (m: string) => void }) {
   return (
     <div className="team-bar">
       {team.plan && (
@@ -221,7 +315,7 @@ export function TeamBar({ team, workers, onPlan, onReview, onWrap, onError }: { 
           </button>
         </>
       )}
-      {!team.plan && !team.ready && !team.wrap && <span className="muted">{workers === 1 ? '1 worker' : `${workers} workers`}, each on its own branch on this computer</span>}
+      {!team.plan && !team.ready && !team.wrap && <span className="muted">{!workers ? 'No workers yet' : workers === 1 ? '1 worker' : `${workers} workers`}{workers ? ', each on its own branch on this computer' : ''}</span>}
       {team.wrap && (
         <span className={team.wrap.step === 'done' ? 'team-ready' : ''} title={team.wrap.note}>
           {wrapText(team.wrap)}
@@ -232,6 +326,9 @@ export function TeamBar({ team, workers, onPlan, onReview, onWrap, onError }: { 
           {team.wrap.step === 'done' ? 'OK' : 'Stop wrapping up'}
         </button>
       )}
+      <button className={`btn small ghost ${team.auto ? 'team-auto-on' : ''}`} onClick={onAuto} title={team.auto ? 'The manager answers the workers and works to the end. Click to change its servers or turn it off' : 'Let the manager answer the workers and work to the end by itself'}>
+        {team.auto ? `Works on its own${team.auto.servers.length ? ` · ${team.auto.servers.length === 1 ? '1 server' : `${team.auto.servers.length} servers`}` : ''}` : 'Works on its own: off'}
+      </button>
       {!team.wrap && workers > 0 && (
         <button className="btn small" onClick={onWrap} title="The workers hand over, the manager merges and pushes everything once">
           Wrap up and push…

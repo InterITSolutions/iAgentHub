@@ -63,6 +63,7 @@ import { ScheduleManager } from './schedules';
 import { ProjectNotes, projectKey } from './notes';
 import { branchInfo, mergeBranch, removeCopy } from './team';
 import { managerPrompt, TeamManager } from './teams';
+import { teamRefuses } from './teamRules';
 import { OpenChats, fromChatPrompt, openChatsPrompt, type Ask } from './openchats';
 import { ChatManager, conversationFile, recentTurns, turnsText } from './chats';
 import { findProject, projectList, projects, readAllOf, sameKey, talkAnswer, talkList, talkSearch, type Project } from './talk';
@@ -145,6 +146,8 @@ let prefs: PrefsStore;
 let storage: StorageManager;
 let devices: DeviceManager;
 let teams: TeamManager;
+/** This Claude Code has the permission mode "auto". */
+let claudeAuto = false;
 let chats: ChatManager;
 let openChats: OpenChats | undefined;
 let crossChecks: CrossChecks | undefined;
@@ -1154,7 +1157,10 @@ async function init() {
   // Told about iMonitoring only when the user allowed at least one tenant for this agent.
   manager.mayUseMonitoring = (agent) => (imon?.usable(agent) ?? false) || !!devices?.servedBy('imon', agent);
   manager.codexMail = () => (google ? codexMailPrompt(google.signature()) : '');
-  manager.managerPrompt = managerPrompt;
+  manager.managerPrompt = (id) => managerPrompt(!!id && !!teams?.isAuto(id));
+  manager.teamAuto = (id) => !!teams?.isAuto(id);
+  manager.claudeAuto = () => claudeAuto;
+  void runTool('claude', ['--help'], { timeout: 20_000 }).then((x) => (claudeAuto = /"auto"/.test(x))).catch(() => {});
   manager.openChatsPrompt = openChatsPrompt;
   // A chat in No project is told it can be moved into a project when the user asks.
   manager.noProjectPrompt = (cwd) => (inFolder(cwd, path.join(storage.dataDir, 'No project')) ? moveChatPrompt(process.platform === 'win32') : '');
@@ -1484,6 +1490,10 @@ async function init() {
     usage: () => usage.state(),
     ownLlms: () => llms.all(),
     interrupt: (id) => manager.interrupt(id),
+    question: (id) => manager.managerQuestion(id),
+    answer: (id, question, choice, allowed) => manager.answerQuestion(id, question, choice, () => allowed() && !remoteApproval(id), true),
+    ownQuestion: (id) => !!remoteApproval(id),
+    servers: () => access.teamServers(),
     notice: (title, body, id) => {
       if (worker || prefs.data.notifications === false || !Notification.isSupported()) return;
       const n = new Notification({ title, body });
@@ -1497,6 +1507,11 @@ async function init() {
       n.show();
     },
   });
+  access.teamScope = (hubId) => {
+    const a = teams.autoOf(hubId);
+    return a && { name: a.team.name, servers: a.team.auto?.servers ?? [] };
+  };
+  teams.on('needsUser', (s: HubSession, title: string, body: string) => tellUser(s, 'waiting', title, body));
   teams.on('changed', (t) => {
     send('hub:teams', t);
     devices?.pushWraps();
@@ -1644,7 +1659,26 @@ async function init() {
       n.show();
     }
   });
+  /** A team that works on its own: what is outside its project is refused, and so is what would ask the user, who is not there. */
   const hubGuard = (p: HookPayload, hubId: string): Guarded | null | Promise<Guarded | null> => {
+    const own = hubId ? teams?.autoOf(hubId) : undefined;
+    const s = own && manager.list().find((x) => x.id === hubId);
+    if (!own || !s) return usualGuard(p, hubId);
+    const why = teamRefuses(String(p.tool_name ?? ''), (p.tool_input ?? {}) as Record<string, unknown>, typeof p.cwd === 'string' ? p.cwd : undefined, {
+      team: own.team.name,
+      home: s.worktreePath || s.cwd,
+      project: own.team.cwd,
+      also: [path.join(os.homedir(), '.claude', 'plans'), path.join(os.homedir(), '.claude', 'projects'), geminiBrainDir()],
+      others: [...new Set([...manager.list().map((x) => x.cwd), prefs.data.lastCwd ?? ''].filter((x) => x && path.isAbsolute(x) && !isNetworkPath(x)))],
+      manager: own.manager,
+      mayPush: own.team.wrap?.step === 'manager' && !own.team.wrap.again,
+    });
+    if (why) return { decision: 'deny', reason: why };
+    return Promise.resolve(usualGuard(p, hubId)).then((g) =>
+      g?.decision === 'ask' ? { decision: 'deny', reason: `iAgentHub: this needs the user, and the team "${own.team.name}" works on its own. Leave it, go on with the rest, and write it in your report for the user. (${g.reason})` } : g,
+    );
+  };
+  const usualGuard = (p: HookPayload, hubId: string): Guarded | null | Promise<Guarded | null> => {
       // Every email Claude writes gets the user's signature, and nothing goes out without the user's OK.
       const tool = String(p.tool_name ?? '');
       const mail = mailWithSignature(tool, (p.tool_input ?? {}) as Record<string, unknown>, google.signature());
@@ -1713,7 +1747,7 @@ async function init() {
         const v = c.headers[k];
         return String((Array.isArray(v) ? v[0] : v) ?? '').trim();
       };
-      return teams.handle({ route: c.route, method: c.method, hubId: c.hubId, token: h('x-iagenthub-team'), to: h('x-to'), body: c.body });
+      return teams.handle({ route: c.route, method: c.method, hubId: c.hubId, token: h('x-iagenthub-team'), to: h('x-to'), question: h('x-question'), body: c.body });
     },
     onStatusLine: (body) => usage.report(body),
     onChat: (c) => (chats ? chats.send(c.hubId, c.body, String(c.headers['x-to'] ?? '')) : { status: 503, text: 'iAgentHub is still starting.' }),
@@ -2088,6 +2122,8 @@ function wireMainComputer() {
   devices.serve = {
     offers: () => ({ access: AGENT_KINDS.filter((a) => access.usable(a)), imon: imon ? AGENT_KINDS.filter((a) => imon!.usable(a)) : [] }),
     roStamp: () => access.roStamp(),
+    roCount: () => access.roCount(),
+    known: (wanted) => access.roKnown(wanted),
     accounts: (peerName, wanted) => access.roGive(wanted, peerName),
     // Also the requests of chats that computer started here: you are there.
     pending: (peerId) => {
@@ -2183,13 +2219,16 @@ function syncAccounts(wait = 1000) {
     accountsTimer = undefined;
     const paired = new Set(devices.getState().peers.map((p) => p.id));
     for (const f of access.roFrom()) if (!paired.has(f.id)) access.roTake(f, []);
-    for (const { id, name, stamp } of devices.accountsThere()) {
+    access.keepRoThere(paired);
+    for (const { id, name, stamp, has } of devices.accountsThere()) {
       const wanted = access.roWanted(id);
-      const key = JSON.stringify([stamp, stamp ? wanted : 0]);
+      const key = JSON.stringify([stamp, has, stamp || has ? wanted : 0]);
       if (accountsAsked.get(id) === key) continue;
       accountsAsked.set(id, key);
       try {
         access.roTake({ id, name }, stamp && wanted.length ? await devices.askAccounts(id, wanted) : []);
+        // Not shared: which servers here already have an account there, so none is made twice.
+        access.setRoThere(id, name, !stamp && has && wanted.length ? await devices.accountsKnown(id, wanted) : []);
       } catch (e) {
         console.error('[access] accounts of', name, (e as Error).message);
         accountsAsked.delete(id);
@@ -2496,7 +2535,10 @@ async function handleAccess(c: AccessCall): Promise<{ status: number; text: stri
   // The servers of the main computer as well, when it lets chats here use them: each request goes to the computer that has
   // that server.
   const mine = access.usable(s.agent ?? 'claude');
-  const via = devices?.servedBy('access', asAgent(s.agent));
+  // A team that works on its own has only the servers given to it here, none of another computer, and needs no approved time.
+  const own = teams.autoOf(s.id);
+  if (own && c.route.startsWith('/access/maintenance')) return { status: 403, text: `The team "${own.team.name}" works on its own: its servers need no approved time, and others are closed to it.` };
+  const via = own ? undefined : devices?.servedBy('access', asAgent(s.agent));
   if (!mine && !via) return { status: 403, text: `No server is allowed for ${AGENT_NAME[asAgent(s.agent)]}. The user can allow one in iAgentHub → Settings → Server access.` };
   if (via) {
     const ask = (route: string, name?: string) =>
@@ -3303,6 +3345,8 @@ function onStatus(s: HubSession, prev: string) {
   crossChecks?.onStatus(s, prev);
   const waiting = manager.list().filter((x) => x.status === 'waiting').length;
   if (isMac) app.dock?.setBadge(waiting ? String(waiting) : '');
+  // A worker of a team that works on its own: its manager answers and gets the report; the user is told when it can not.
+  if (teams?.quiet(s)) return;
 
   let title: string;
   let body: string;
@@ -3320,6 +3364,10 @@ function onStatus(s: HubSession, prev: string) {
     body = s.waitingReason || 'An error occurred.';
     kind = 'error';
   } else return;
+  tellUser(s, kind, title, body);
+}
+
+function tellUser(s: HubSession, kind: 'waiting' | 'done' | 'error', title: string, body: string) {
   // The phone gets the full answer; its own setting decides whether it is sent while the app is in front.
   if (s.managed) telegram.notify(s, kind, title, kind === 'done' ? s.lastAssistant?.trim() || body : body, anyFocused());
   // Also to the computers whose Telegram may see the chats here.
@@ -3708,7 +3756,9 @@ function registerIpc() {
     return teams.models();
   });
   ipcMain.handle('hub:teams', () => teams.all());
-  ipcMain.handle('hub:teamCreate', (_e, o: { cwd: string; name: string; agent?: AgentKind; model: string; prompt: string; cols: number; rows: number }) => teams.create(o));
+  ipcMain.handle('hub:teamCreate', (_e, o: { cwd: string; name: string; agent?: AgentKind; model: string; prompt: string; auto?: { servers?: unknown }; cols: number; rows: number }) => teams.create(o));
+  ipcMain.handle('hub:teamAuto', (_e, id: string, auto: { servers?: unknown } | null) => teams.setAuto(String(id), auto && typeof auto === 'object' ? auto : null));
+  ipcMain.handle('hub:teamServers', () => access.teamServers());
   ipcMain.handle('hub:teamAccept', (_e, id: string, workers: TeamWorker[], size: { cols: number; rows: number }) => teams.accept(String(id), Array.isArray(workers) ? workers : [], size));
   ipcMain.handle('hub:teamReject', (_e, id: string, comment: string) => teams.reject(String(id), String(comment ?? '')));
   ipcMain.handle('hub:teamWrapUp', (_e, id: string) => teams.wrapUp(String(id)));
@@ -3867,6 +3917,7 @@ function registerIpc() {
   ipcMain.handle('hub:devicesAllowAnswers', (_e, peerId: string, allow: boolean) => devices.allowAnswers(peerId, allow));
   ipcMain.handle('hub:devicesAllowServices', (_e, peerId: string, allow: boolean) => devices.allowServices(String(peerId), allow === true));
   ipcMain.handle('hub:devicesAllowControl', (_e, peerId: string, allow: boolean) => devices.allowControl(String(peerId), allow === true));
+  ipcMain.handle('hub:devicesPleaseShareAccounts', (_e, peerId: string) => devices.pleaseShareAccounts(String(peerId)));
   ipcMain.handle('hub:devicesShareAccounts', (_e, peerId: string, share: boolean) => devices.shareAccounts(String(peerId), share === true));
   ipcMain.handle('hub:devicesUseServices', (_e, peerId: string, use: boolean) => devices.useServices(String(peerId), use === true));
   ipcMain.handle('hub:remoteChatAnswer', (_e, peerId: string, id: string, question: string, choice: number) =>

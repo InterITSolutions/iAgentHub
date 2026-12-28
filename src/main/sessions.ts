@@ -738,7 +738,10 @@ export class SessionManager extends EventEmitter {
   /** Which tool calls Gemini runs without asking. */
   geminiApprovals: () => GeminiApprovals = () => 'read';
   /** Extra instructions for a team's manager. */
-  managerPrompt: () => string = () => '';
+  managerPrompt: (teamId?: string) => string = () => '';
+  /** Whether this chat's team works on its own; and whether this Claude Code has the mode that asks only for what is risky. */
+  teamAuto: (teamId: string) => boolean = () => false;
+  claudeAuto: () => boolean = () => false;
   /** How to open another chat with a task; set by the app. */
   openChatsPrompt: () => string = () => '';
   /** For a chat in No project: how its agent asks to move it into a project. */
@@ -1100,6 +1103,12 @@ export class SessionManager extends EventEmitter {
     const mail = checks ? '' : this.codexMail();
     if (codex) keepUserAccess(e.meta.cwd);
     const manager = e.meta.team?.role === 'manager';
+    const lead = manager ? this.managerPrompt(e.meta.team!.id) : '';
+    // A team that works on its own asks less: Claude and Codex keep to their folder and ask for the rest, which the manager answers.
+    if (e.meta.team && !readOnlyArgs(e.meta).length && this.teamAuto(e.meta.team.id)) {
+      if (agent === 'claude') claudeArgs = [...claudeArgs, '--permission-mode', this.claudeAuto() ? 'auto' : 'acceptEdits'];
+      else if (codex) claudeArgs = [...claudeArgs, '-s', 'workspace-write', '-a', 'on-request'];
+    }
     // Any instance may open other chats when the user asks it, except one that was opened that way or works in a team.
     // A chat the user opened from another one (New chat from here) may open chats like any other.
     // A Cross-check and a role that only reads may not start other chats or tasks, which would not be held to reading.
@@ -1111,7 +1120,7 @@ export class SessionManager extends EventEmitter {
     // Gemini: iAgentHub's instructions are in a folder of the chat's own that agy reads at every start, also when a
     // conversation is continued. Without that folder they go into the first message of a new conversation, and a
     // continued one is told the current ones when it does not have them yet (geminiInstructionsUpToDate).
-    const geminiBody = gemini ? CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : '') + (monitoring ? IMON_PROMPT : '') + mail + opens + (manager ? ` ${this.managerPrompt()}` : '') : '';
+    const geminiBody = gemini ? CODEX_SYSTEM_PROMPT + (servers ? CODEX_SERVER_PROMPT : '') + (monitoring ? IMON_PROMPT : '') + mail + opens + (lead ? ` ${lead}` : '') : '';
     const geminiFresh = gemini && !claudeArgs.includes('--conversation');
     const rulesDir = gemini ? this.geminiRules(e, geminiBody) : undefined;
     // Approvals as the user set them: the read-only rules come in a settings file of this chat only.
@@ -1139,8 +1148,8 @@ export class SessionManager extends EventEmitter {
     const spec: { file: string; args: string[]; promptEnv?: string; sysEnv: string; exe?: string; trustEnv?: string; addDirEnv?: string; rulesEnv?: string; settingsEnv?: string } = gemini
       ? buildGeminiLaunch(claudeArgs, geminiFirst, gitDirOf(e.meta), rulesDir, approvals, !!filesDir)
       : codex
-      ? buildCodexLaunch(claudeArgs, prompt, servers, manager ? this.managerPrompt() : '', trustDirs, codex ? gitDirOf(e.meta) : undefined, (monitoring ? IMON_PROMPT : '') + mail + opens, codexHasPlaywright())
-      : buildLaunch(this.claudeChrome() && !own ? [...claudeArgs, '--chrome'] : own ? ownLlmArgs(claudeArgs) : claudeArgs, prompt, manager ? this.managerPrompt() : '', (monitoring ? IMON_PROMPT : '') + opens, !!own?.mcp, !!filesDir);
+      ? buildCodexLaunch(claudeArgs, prompt, servers, lead, trustDirs, codex ? gitDirOf(e.meta) : undefined, (monitoring ? IMON_PROMPT : '') + mail + opens, codexHasPlaywright())
+      : buildLaunch(this.claudeChrome() && !own ? [...claudeArgs, '--chrome'] : own ? ownLlmArgs(claudeArgs) : claudeArgs, prompt, lead, (monitoring ? IMON_PROMPT : '') + opens, !!own?.mcp, !!filesDir);
     // The key for server access and iMonitoring goes only to agents the user allowed one of them; each checks its own allowance.
     e.token = servers || monitoring ? randomBytes(32).toString('hex') : undefined;
     e.teamToken = manager ? randomBytes(32).toString('hex') : undefined;
@@ -1888,6 +1897,12 @@ export class SessionManager extends EventEmitter {
     if (agent === 'claude' && e.sawHook) return e;
   }
 
+  /** The question a worker shows, for the manager of its team (only in a team that works on its own). */
+  managerQuestion(id: string) {
+    this.remoteQuestion(id);
+    return this.agentWaiting(id)?.remoteScreen?.forManager();
+  }
+
   remoteQuestion(id: string) {
     const e = this.agentWaiting(id);
     if (!e?.size || e.size.cols > 500 || e.size.rows > 200) return;
@@ -1898,14 +1913,14 @@ export class SessionManager extends EventEmitter {
     return e.remoteScreen.question();
   }
 
-  async answerQuestion(id: string, question: string, choice: number, allowed: () => boolean) {
+  async answerQuestion(id: string, question: string, choice: number, allowed: () => boolean, byManager = false) {
     const e = this.agentWaiting(id);
     const screen = e?.remoteScreen;
     const proc = e?.proc;
     if (!e || !screen || !proc) throw new Error('The chat is no longer asking this question.');
     await screen.answer(question, choice,
       () => allowed() && this.agentWaiting(id) === e && e.proc === proc && e.remoteScreen === screen,
-      (key) => key.startsWith('\x1b[') ? proc.write(key) : this.write(id, key));
+      (key) => key.startsWith('\x1b[') ? proc.write(key) : this.write(id, key), byManager);
   }
 
   write(id: string, data: string) {

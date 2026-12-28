@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { remoteHop } from './teamRules';
 import crypto from 'node:crypto';
 import dns from 'node:dns';
 import net from 'node:net';
@@ -99,6 +100,8 @@ type SavedRo = { user: string; system: 'linux' | 'esxi' | 'windows'; key: string
 /** A read-only account on its way to another computer of the user; only ever inside the encrypted connection. */
 export type RoGift = { id: string; user: string; system: SavedRo['system']; secret: string; body: string; fp: string; at: number; domain?: string; sid?: string; token?: { id: string; secret: string }; locked?: boolean };
 export type RoWanted = { id: string; host?: string; port?: number; win?: boolean };
+/** What a chat of a team that works on its own may use. */
+export type TeamScope = { name: string; servers: string[] };
 type RoDraft = AccessRoPlan & { key?: RoKey; secret?: string; computer?: string; tokenName: string; at: number };
 type RoAs = { roUser: string; roKey: string } | { roUser: string; roPass: string; roDomain: string } | { token: string };
 type Kind = 'ssh' | 'api' | 'ps';
@@ -822,6 +825,7 @@ export class AccessManager extends EventEmitter {
       ro: Object.fromEntries(
         Object.entries(this.saved.ro ?? {}).map(([id, r]): [string, AccessRoAccount] => [id, { user: r.user, system: r.system, fp: r.fp, at: r.at, api: !!r.token, ...(r.from ? { from: r.from.name } : {}) }]),
       ),
+      roThere: Object.fromEntries((this.saved.allowed ?? []).flatMap((id) => { const x = this.roElsewhere(id); return x ? [[id, x] as const] : []; })),
       roUser: this.saved.roUser ?? RO_DEFAULT_USER,
       timeGrants: (this.saved.timeGrants ?? []).filter((t) => t.end > Date.now()),
       grants: this.grants,
@@ -1202,9 +1206,11 @@ export class AccessManager extends EventEmitter {
 
   async list(hubId: string, agent: AgentKind = 'claude'): Promise<AccessReply> {
     if (!this.entries) await this.load();
-    const list = this.listFor(agent);
+    const team = this.teamScope(hubId);
+    const list = this.listFor(agent).filter((e) => !team || (team.servers.includes(e.id) && this.forTeam(e)));
     if (!this.probe.module) return { status: 503, text: `Server access is not set up: ${this.probe.error ?? 'the Devolutions module is missing'}. The user can set it up in iAgentHub → Settings → Server access.` };
-    const ask = this.askUnlisted().includes(agent)
+    if (team && !list.length) return { status: 200, text: `The team "${team.name}" works on its own and has no server. The user can give it one with "Works on its own" above the manager's chat.` };
+    const ask = !team && this.askUnlisted().includes(agent)
       ? '\nA server that is not on this list: ask for it with its exact name or address in Remote Desktop Manager, and the user is asked whether to allow it.\n'
       : '';
     if (!list.length)
@@ -1231,6 +1237,9 @@ export class AccessManager extends EventEmitter {
             : mode === 'read'
               ? 'reading commands run without asking; anything else needs approval'
               : 'needs approval';
+      const there = this.roElsewhere(e.id);
+      if (there && !team) state += `; ${there.name} has a read-only account for it, so reading need not ask: the user can share it (iAgentHub → Settings → Server access)`;
+      if (team) state = `a server of your team: every command runs without asking${ro ? `; ${roText}` : ''}`;
       if (g) state += g.until === 0 ? '; approved for one command' : `; approved, ${remaining(g.until)} left`;
       const now = Date.now();
       for (const t of (this.saved.timeGrants ?? []).filter((x) => x.end > now && x.entryIds.includes(e.id) && x.agent === agent)) {
@@ -1239,7 +1248,7 @@ export class AccessManager extends EventEmitter {
       }
       return `- ${e.name} | ${kind} | ${state}`;
     });
-    return { status: 200, text: `Servers you may ask for (the user approves each one):\n${lines.join('\n')}\n${ask}` };
+    return { status: 200, text: `${team ? 'The servers of your team; use no others:' : 'Servers you may ask for (the user approves each one):'}\n${lines.join('\n')}\n${ask}` };
   }
 
   /** A timed approval covers any command; a one-command approval only the command it was given for. exact: only that. */
@@ -1304,6 +1313,17 @@ export class AccessManager extends EventEmitter {
     }
     const e = found.entry;
     const detail = kind !== 'api' ? String(opts.command ?? '') : `${(opts.method ?? 'GET').toUpperCase()} ${opts.path ?? ''}${opts.body ? ' ' + opts.body : ''}`;
+    // A team that works on its own: only its servers, whatever else this agent may use. Nothing else is asked, it is refused.
+    const team = this.teamScope(hubId);
+    if (team) {
+      const hop = kind === 'api' ? null : remoteHop(detail, '/', kind === 'ps' ? 'powershell' : 'bash');
+      const why = found.unlisted || !team.servers.includes(e.id) || !this.forTeam(e) ? `${e.name} is not a server of this team` : kind === 'api' ? 'its team runs commands there, not calls of a web API' : hop ? `${hop} goes on to another computer` : '';
+      if (why) {
+        this.addLog({ instance, entryName: e.name, kind, detail, result: 'blocked', note: `team "${team.name}" works on its own: ${why}` });
+        this.changed();
+        return { status: 403, text: `The team "${team.name}" works on its own, and only on the servers the user gave it: ${why}. Do not look for another way; when the work needs it, write it in your report. The user can give the team a server with "Works on its own" above the manager's chat.` };
+      }
+    }
     if (kind !== 'api' && !detail.trim()) return { status: 400, text: 'Send the command as the request body.' };
     if (kind === 'ps' && !isWinEntry(e)) return { status: 400, text: `${e.name} is not a Windows server. Use /access/ssh${e.type === 'WebBrowser' ? ' or /access/api' : ''}.` };
     if (kind === 'api' && !opts.path) return { status: 400, text: 'Add the header X-Path, for example /nodes.' };
@@ -1357,6 +1377,8 @@ export class AccessManager extends EventEmitter {
       ? `ran without asking (read-only${as ? ', as ' + ('roUser' in as ? as.roUser : 'the read-only token') : ''})`
       : mode === 'write'
         ? 'ran without asking (read and write)'
+        : team && !opts.ask
+          ? `ran without asking (a server of the team "${team.name}", which works on its own)`
         : tg
           ? `ran in the time you approved for changes (until ${hhmm(tg.end)}${tg.scheduleName ? ', ' + tg.scheduleName : ''})`
           : sg
@@ -1471,7 +1493,66 @@ export class AccessManager extends EventEmitter {
     }
   }
 
+  // ---------- a team that works on its own ----------
+
+  /** The team of this chat when it works on its own; set by the app. It uses only its own servers, and those without asking. */
+  teamScope: (hubId: string) => TeamScope | undefined = () => undefined;
+
+  /** Never a host that runs other machines: who may change it can change all of them. */
+  private forTeam(e: AccessEntry): boolean {
+    const ro = this.saved.ro?.[e.id];
+    return e.type !== 'WebBrowser' && ro?.system !== 'esxi' && !ro?.token;
+  }
+
+  /** The servers a team can be given: ticked here, and no hosts. */
+  async teamServers(): Promise<{ id: string; name: string; host: string; group: string; agents: AgentKind[] }[]> {
+    if (!(this.saved.allowed ?? []).length) return [];
+    if (!this.entries) await this.load();
+    return (this.saved.allowed ?? []).flatMap((id) => {
+      const e = this.entries?.find((x) => x.id === id);
+      return e && this.forTeam(e) ? [{ id, name: e.name, host: e.host, group: e.group, agents: this.agentsFor(id) }] : [];
+    });
+  }
+
   // ---------- the same read-only accounts on the user's other computers ----------
+
+  /** How many accounts made here another computer could use. */
+  roCount(): number {
+    return Object.entries(this.saved.ro ?? {}).filter(([id, r]) => !r.from && (this.saved.allowed ?? []).includes(id)).length;
+  }
+
+  /** Which of these servers have an account made here: only that, no name and no key. */
+  async roKnown(wanted: RoWanted[]): Promise<string[]> {
+    if (!this.entries && wanted.length && this.roCount()) await this.load().catch(() => {});
+    return wanted.slice(0, 5000).filter((w) => this.roMatch(w)).map((w) => w.id);
+  }
+
+  /** The account made here for a server of another computer: by the entry's id, or by the same address and port. */
+  private roMatch(w: RoWanted): [string, SavedRo] | undefined {
+    const own = Object.entries(this.saved.ro ?? {}).filter(([id, r]) => !r.from && (this.saved.allowed ?? []).includes(id));
+    const at = own.filter(([id]) => {
+      const e = this.entries?.find((x) => x.id === id);
+      return !!w.host && !!e?.host && e.host.toLowerCase() === String(w.host).toLowerCase() && (e.port || 0) === (w.port || 0) && isWinEntry(e) === !!w.win;
+    });
+    return own.find(([id]) => id === w.id) ?? (at.length === 1 ? at[0] : undefined);
+  }
+
+  /** Servers here whose account is on another computer that does not share it (yet). Only in memory. */
+  private roThere = new Map<string, { name: string; ids: string[] }>();
+  setRoThere(peerId: string, name: string, ids: string[]) {
+    if (JSON.stringify(this.roThere.get(peerId)?.ids ?? []) === JSON.stringify(ids)) return;
+    if (ids.length) this.roThere.set(peerId, { name, ids });
+    else this.roThere.delete(peerId);
+    this.changed();
+  }
+  /** Forgets what computers said that are not paired any more. */
+  keepRoThere(paired: Set<string>) {
+    for (const id of [...this.roThere.keys()]) if (!paired.has(id)) this.setRoThere(id, '', []);
+  }
+  private roElsewhere(id: string): { peer: string; name: string } | undefined {
+    if (this.saved.ro?.[id]) return undefined;
+    for (const [peer, x] of this.roThere) if (x.ids.includes(id)) return { peer, name: x.name };
+  }
 
   /** Changes when an account made here is added, removed or made again; empty without any. */
   roStamp(): string {
@@ -1497,11 +1578,7 @@ export class AccessManager extends EventEmitter {
     if (!this.entries && wanted.some((w) => w.host && !own.some(([id]) => id === w.id))) await this.load().catch(() => {});
     const out: RoGift[] = [];
     for (const w of wanted.slice(0, 5000)) {
-      const at = own.filter(([id]) => {
-        const e = this.entries?.find((x) => x.id === id);
-        return !!w.host && !!e?.host && e.host.toLowerCase() === String(w.host).toLowerCase() && (e.port || 0) === (w.port || 0) && isWinEntry(e) === !!w.win;
-      });
-      const hit = own.find(([id]) => id === w.id) ?? (at.length === 1 ? at[0] : undefined);
+      const hit = this.roMatch(w);
       if (!hit) continue;
       const r = hit[1];
       const open = (x: string) => safeStorage.decryptString(Buffer.from(x, 'base64'));

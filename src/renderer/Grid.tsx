@@ -1,3 +1,4 @@
+import { AutoPicker } from './TeamPlan';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { AgentKind, GitState, HubSession, ProjectInfo, TeamModel } from '../shared/types';
 import { AgentBadge, AgentPicker, AGENT_LABEL, useCodexState, useGeminiState } from './Agents';
@@ -230,8 +231,10 @@ export function TeamModal({
   onClose: () => void;
   onStart: (o: { cwd: string; name?: string; worktree: boolean; members: { agent: AgentKind; task: string; name?: string }[] }) => Promise<void>;
   /** A manager agent that plans the team with the user and then leads it. */
-  onStartManaged: (o: { cwd: string; name: string; agent: AgentKind; model: string; prompt: string }) => Promise<void>;
+  onStartManaged: (o: { cwd: string; name: string; agent: AgentKind; model: string; prompt: string; auto?: { servers: string[] } }) => Promise<void>;
 }) {
+  /** Works on its own: the servers it may use; null when it is off. */
+  const [auto, setAuto] = useState<string[] | null>(null);
   /** Different tasks, or one task done by several agents to compare, or a team led by a manager. */
   const [mode, setMode] = useState<'tasks' | 'compare' | 'manager'>('tasks');
   const [models, setModels] = useState<TeamModel[]>([]);
@@ -297,7 +300,7 @@ export function TeamModal({
       setError('');
       try {
         const [a, ...m] = managerModel.split('|');
-        await onStartManaged({ cwd: cwd.trim(), name: name.trim(), agent: asAgent(a), model: m.join('|'), prompt: goal.trim() });
+        await onStartManaged({ cwd: cwd.trim(), name: name.trim(), agent: asAgent(a), model: m.join('|'), prompt: goal.trim(), ...(auto ? { auto: { servers: auto } } : {}) });
       } catch (e) {
         setError(errorText(e));
         setBusy(false);
@@ -450,6 +453,7 @@ export function TeamModal({
               />
               <small className="muted">The manager talks it through with you first. Nothing else starts until you accept its plan.</small>
             </label>
+            <AutoPicker value={auto} onChange={setAuto} />
             {git && <GitStart git={git} cwd={cwd.trim()} why="A team with a manager needs Git in this project, so each one works on its own branch." onDone={(st) => { setGit(st); setError(''); }} />}
           </>
         )}

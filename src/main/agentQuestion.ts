@@ -5,9 +5,11 @@ import type { RemoteQuestion } from '../shared/types';
 const pointer = /^[❯›▶▸➜>]\s*/;
 const number = /^([1-9])[.)]\s+(.+)$/;
 const unsafe = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]|iagenthub|server access|cross[- ]check|maintenance (?:time|window)|scheduled task|open(?:ing)? another chat|sign[ -]?in|password|api key/i;
+/** For a team's own manager: iAgentHub's own questions never reach it (they are refused there), only sign-ins stay with the user. */
+const signIn = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]|(?:enter|type|paste|your) (?:\w+ )?(?:password|passphrase|api key|token)|(?:sign|log)[ -]?in (?:to|with)/i;
 const footer = /^(?:enter to |esc (?:to |cancel)|press enter|↑↓ |use (?:↑|the arrow))/i;
 
-type Menu = { question: RemoteQuestion; selected: number; identity: string };
+type Menu = { question: RemoteQuestion; /** What stands above the question, e.g. the command. */ above: string; /** May be shown on another computer. */ shareable: boolean; selected: number; identity: string };
 
 /** The session already detected a question. Only expose a complete, selected menu at the bottom of the visible screen. */
 function menu(lines: string[], trust?: RegExp): Menu | undefined {
@@ -34,14 +36,15 @@ function menu(lines: string[], trust?: RegExp): Menu | undefined {
   selected = choices.length - selected;
   if (numbered && choices.some((s, i) => Number(s.match(number)?.[1]) !== i + 1)) return;
   const labels = choices.map((s) => s.replace(number, '$2'));
-  if (labels.some((s) => s.length > 300 || unsafe.test(s))) return;
+  if (labels.some((s) => s.length > 300 || signIn.test(s))) return;
   if (trust && (labels.length !== 2 || !labels.some((s) => /^yes,? (?:i trust|proceed)/i.test(s)) || !labels.some((s) => /^no\b/i.test(s)))) return;
   const start = rows.findLastIndex((s) => trust ? trust.test(s) : /\?\s*$/.test(s));
   if (start < 0) return;
   const text = rows.slice(start).join('\n');
   // The whole screen, not only the question: iAgentHub's own reason for asking (an email, a read-only chat) can stand above it.
-  if (text.length > 2000 || unsafe.test(text) || rows.some((r) => unsafe.test(r))) return;
-  return { question: { id: randomUUID(), text, choices: labels }, selected, identity: JSON.stringify([rows, choices]) };
+  if (text.length > 2000 || signIn.test(text)) return;
+  const shareable = !labels.some((s) => unsafe.test(s)) && !unsafe.test(text) && !rows.some((r) => unsafe.test(r));
+  return { above: rows.slice(Math.max(0, start - 30), start).join('\n').slice(-3000), shareable, question: { id: randomUUID(), text, choices: labels }, selected, identity: JSON.stringify([rows, choices]) };
 }
 
 /** No DOM or terminal input channel. Render escapes locally so erased or overwritten choices cannot be answered. */
@@ -82,7 +85,12 @@ export class AgentQuestionScreen {
   }
 
   question() {
-    if (!this.locked && this.current && this.current.identity !== this.consumed) return this.current.question;
+    if (!this.locked && this.current?.shareable && this.current.identity !== this.consumed) return this.current.question;
+  }
+
+  /** The question for the manager of a team that works on its own, with what stands above it. */
+  forManager(): (RemoteQuestion & { above: string }) | undefined {
+    if (!this.locked && this.current && this.current.identity !== this.consumed) return { ...this.current.question, above: this.current.above };
   }
 
   resize(cols: number, rows: number) {
@@ -104,9 +112,9 @@ export class AgentQuestionScreen {
     this.terminal.dispose();
   }
 
-  async answer(id: string, choice: number, allowed: () => boolean, write: (key: string) => void) {
+  async answer(id: string, choice: number, allowed: () => boolean, write: (key: string) => void, byManager = false) {
     const shown = this.current;
-    if (!shown || this.question()?.id !== id || !Number.isInteger(choice) || choice < 1 || choice > shown.question.choices.length || !allowed())
+    if (!shown || this.forManager()?.id !== id || (!byManager && !shown.shareable) || !Number.isInteger(choice) || choice < 1 || choice > shown.question.choices.length || !allowed())
       throw new Error('The question changed or can no longer be answered here.');
     this.locked = true;
     try {

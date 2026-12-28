@@ -152,6 +152,13 @@ const controlChat = (v: unknown): ControlChat | null => {
 /** How long a server command through another computer may take: waiting for approval plus the command itself. */
 const SERVICE_TIMEOUT = 15 * 60_000;
 
+/** The servers another computer asks about, cleaned. */
+const roWantedOf = (x: unknown): RoWanted[] =>
+  (Array.isArray(x) ? (x as Record<string, unknown>[]) : [])
+    .filter((w) => typeof w?.id === 'string' && w.id.length <= 100)
+    .slice(0, 5000)
+    .map((w) => ({ id: String(w.id), ...(typeof w.host === 'string' && w.host.length <= 300 ? { host: w.host, port: Number(w.port) || 0, win: w.win === true } : {}) }));
+
 interface PeerRec {
   /** This computer's server access and iMonitoring may be used by that one (its agents ask; approvals as always). */
   allowServices?: boolean;
@@ -159,7 +166,7 @@ interface PeerRec {
   allowControl?: boolean;
   /** Agents here use that computer's server access and iMonitoring when it offers them (chosen here). */
   useServices?: boolean;
-  /** That computer gets the read-only server accounts made here (keys and all), to use them itself. */
+  /** That computer gets the read-only server accounts made here (keys and all), to use them itself. Undefined: not answered yet. */
   shareRo?: boolean;
   allowChats?: boolean;
   allowAnswers?: boolean;
@@ -222,6 +229,8 @@ interface Live {
   serves: Serves;
   /** Its read-only accounts for this computer: changes when they change, empty when it shares none. Undefined: not said yet. */
   ro?: string;
+  /** How many read-only accounts it made and does not share with this one. */
+  roHas: number;
   /** That computer lets this one's Telegram see and type into its chats; and those chats. */
   control: boolean;
   controlChats: ControlChat[];
@@ -633,6 +642,8 @@ export class DeviceManager extends EventEmitter {
           useServices: p.useServices === true,
           shareRo: p.shareRo === true,
           givesRo: !!l && !l.ch.isClosed && !!l.ro,
+          askShareRo: p.shareRo === undefined && !!l && !l.ch.isClosed ? (this.serve?.roCount?.() ?? 0) : 0,
+          hasRo: l && !l.ch.isClosed ? l.roHas : 0,
           servesHere: { access: !!l && !l.ch.isClosed && l.serves.access.length > 0, imon: !!l && !l.ch.isClosed && l.serves.imon.length > 0 },
           controlHere: !!l && !l.ch.isClosed && l.control,
           online: !!l && !l.ch.isClosed,
@@ -738,9 +749,27 @@ export class DeviceManager extends EventEmitter {
     return this.getState();
   }
 
+  /** Has that computer ask its user whether the accounts made there may be used here. */
+  async pleaseShareAccounts(peerId: string) {
+    const l = this.live.get(peerId);
+    const name = this.peer(peerId)?.name ?? 'The other computer';
+    if (!l || l.ch.isClosed) throw new Error(`${name} is not connected now.`);
+    await this.request(l, 'ro-please', {}, 20_000);
+    return this.getState();
+  }
+
+  /** Which of these servers that computer has an account for. */
+  async accountsKnown(peerId: string, wanted: RoWanted[]): Promise<string[]> {
+    const l = this.live.get(peerId);
+    if (!l || l.ch.isClosed) return [];
+    const r = await this.request<{ ids?: unknown }>(l, 'ro-known', { wanted }, 60_000);
+    const asked = new Set(wanted.map((w) => w.id));
+    return Array.isArray(r?.ids) ? (r.ids as unknown[]).filter((x): x is string => typeof x === 'string' && asked.has(x)) : [];
+  }
+
   /** What each connected computer said about sharing its read-only accounts. */
-  accountsThere(): { id: string; name: string; stamp: string }[] {
-    return [...this.live].flatMap(([id, l]) => (l.ch.isClosed || l.ro === undefined ? [] : [{ id, name: this.peer(id)?.name ?? 'the other computer', stamp: l.ro }]));
+  accountsThere(): { id: string; name: string; stamp: string; has: number }[] {
+    return [...this.live].flatMap(([id, l]) => (l.ch.isClosed || l.ro === undefined ? [] : [{ id, name: this.peer(id)?.name ?? 'the other computer', stamp: l.ro, has: l.roHas }]));
   }
 
   async askAccounts(peerId: string, wanted: RoWanted[]): Promise<RoGift[]> {
@@ -1294,7 +1323,7 @@ export class DeviceManager extends EventEmitter {
       old.ch.removeAllListeners('close');
       old.ch.close();
     }
-    const l: Live = { ch, chats: new Map(), open: new Set(), pending: new Map(), lastSeen: Date.now(), serves: NO_SERVES, control: false, controlChats: [], served: new Set() };
+    const l: Live = { ch, chats: new Map(), open: new Set(), pending: new Map(), lastSeen: Date.now(), serves: NO_SERVES, roHas: 0, control: false, controlChats: [], served: new Set() };
     this.live.set(p.id, l);
     p.name = ch.peer.name || p.name;
     p.platform = ch.peer.platform || p.platform;
@@ -1421,6 +1450,7 @@ export class DeviceManager extends EventEmitter {
       case 'services': {
         l.serves = servesOf(m.serves);
         l.ro = typeof m.ro === 'string' ? m.ro.slice(0, 64) : undefined;
+        l.roHas = Math.min(5000, Math.max(0, Math.floor(Number(m.roHas) || 0)));
         l.control = m.control === true;
         if (!l.control) l.controlChats = [];
         this.emit('services', peerId);
@@ -1497,14 +1527,26 @@ export class DeviceManager extends EventEmitter {
         this.live.get(peerId)?.served.add(hubId);
         return this.serve.call(peerId, p.name, what, a);
       }
+      case 'ro-please': {
+        const p = this.peer(peerId);
+        if (!p || !(this.serve?.roCount?.() ?? 0)) throw new Error(`${this.name} has no read-only server accounts of its own.`);
+        // Asked anew, also after a no; only the user here says yes.
+        if (p.shareRo !== true) {
+          p.shareRo = undefined;
+          this.save(true);
+          this.changed();
+          this.emit('notice', `${p.name} asks to use the read-only server accounts made here. Answer it in the iAgentHub window.`);
+        }
+        return { ok: true };
+      }
+      case 'ro-known': {
+        if (!this.peer(peerId) || !this.serve?.known) return { ids: [] };
+        return { ids: await this.serve.known(roWantedOf(a.wanted)) };
+      }
       case 'ro-accounts': {
         const p = this.peer(peerId);
         if (!p || p.shareRo !== true || !this.serve?.accounts) throw new Error(`${this.name} does not share its read-only server accounts with ${p?.name ?? 'this computer'}.`);
-        const wanted = (Array.isArray(a.wanted) ? (a.wanted as Record<string, unknown>[]) : [])
-          .filter((w) => typeof w?.id === 'string' && w.id.length <= 100)
-          .slice(0, 5000)
-          .map((w) => ({ id: String(w.id), ...(typeof w.host === 'string' && w.host.length <= 300 ? { host: w.host, port: Number(w.port) || 0, win: w.win === true } : {}) }));
-        return { accounts: await this.serve.accounts(p.name, wanted) };
+        return { accounts: await this.serve.accounts(p.name, roWantedOf(a.wanted)) };
       }
       case 'chat-ask': {
         // Only for a chat this computer started there and still sees.
@@ -2125,6 +2167,8 @@ export class DeviceManager extends EventEmitter {
     pending(peerId: string): AccessRequest[];
     /** The read-only server accounts made here, for a computer that shares them. */
     roStamp?(): string;
+    roCount?(): number;
+    known?(wanted: RoWanted[]): Promise<string[]>;
     accounts?(peerName: string, wanted: RoWanted[]): Promise<RoGift[]>;
   } | null = null;
   /** The chats here, for a computer whose Telegram may see and type into them. Set by the app. */
@@ -2137,10 +2181,12 @@ export class DeviceManager extends EventEmitter {
       if (!p || l.ch.isClosed) continue;
       const serves = p.allowServices === true && this.serve ? this.serve.offers() : NO_SERVES;
       const ro = p.shareRo === true ? (this.serve?.roStamp?.() ?? '') : '';
-      const key = JSON.stringify([serves, p.allowControl === true, ro]);
+      const roHas = p.shareRo === true ? 0 : (this.serve?.roCount?.() ?? 0);
+      const key = JSON.stringify([serves, p.allowControl === true, ro, roHas]);
       if (key === l.sentServices) continue;
       l.sentServices = key;
-      l.ch.send({ t: 'services', serves, control: p.allowControl === true, ro });
+      l.ch.send({ t: 'services', serves, control: p.allowControl === true, ro, roHas });
+      this.changed();
     }
   }
 

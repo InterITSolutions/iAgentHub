@@ -38,7 +38,7 @@ export function useDictationEnds() {
 
 /** The field that is being dictated into, for the windows that show it at the field itself. */
 type FieldState = 'starting' | 'recording' | 'working' | null;
-let now: { el: Field | null; at: FieldState; lost: string } = { el: null, at: null, lost: '' };
+let now: { el: Field | null; /** Or the chat it is for. */ chat: string | null; at: FieldState; lost: string } = { el: null, chat: null, at: null, lost: '' };
 const STATE = 'hub-dictation-state';
 
 /** Whether this field is being dictated into: the microphone is being opened, it listens, or it still turns the last words into text. */
@@ -51,6 +51,37 @@ export function useDictating(box: React.RefObject<Field | null>): FieldState {
     return () => window.removeEventListener(STATE, on);
   }, [box]);
   return at;
+}
+
+/** The microphone in the corner of a chat's terminal, next to where you type. What is said is for that chat, whatever was open or had the keys. */
+export function TermMic({ id, name, hotkey, onPress }: { id: string; name: string; hotkey: string; /** Opens that chat, when it is not the one in front. */ onPress: () => void }) {
+  const [at, setAt] = useState<FieldState>(null);
+  useEffect(() => {
+    const on = () => setAt(now.chat === id ? now.at : null);
+    on();
+    window.addEventListener(STATE, on);
+    return () => window.removeEventListener(STATE, on);
+  }, [id]);
+  const on = at === 'recording';
+  return (
+    <button
+      type="button"
+      className={`term-mic ${on ? 'on' : ''} ${at && !on ? 'busy' : ''}`}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => {
+        window.dispatchEvent(new CustomEvent('hub-dictate', { detail: { chat: id } }));
+        onPress();
+      }}
+      title={on ? `Stop (${hotkey})` : `Speak to ${name} (${hotkey})`}
+      aria-label={on ? `Stop dictating for ${name}` : `Dictate for ${name}`}
+      aria-pressed={on}
+    >
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" fill={on ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.4" />
+        <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2.2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      </svg>
+    </button>
+  );
 }
 
 /** Stops dictating into this field and waits for the last words. Throws when there are none, so nothing starts without them. */
@@ -264,7 +295,8 @@ export function DictationControl({
     const p = phaseRef.current;
     const target = p.at === 'recording' || p.at === 'working' ? p.target : starting.current?.target;
     const el = target?.kind === 'field' ? target.el : null;
-    now = { el, at: !el ? null : p.at === 'recording' || p.at === 'working' ? p.at : 'starting', lost: lost.current };
+    const chat = target?.kind === 'chat' ? target.id : null;
+    now = { el, chat, at: !el && !chat ? null : p.at === 'recording' || p.at === 'working' ? p.at : 'starting', lost: lost.current };
     window.dispatchEvent(new Event(STATE));
   };
   const callOff = () => {
@@ -394,8 +426,8 @@ export function DictationControl({
     if (send) pressSend(target);
   };
 
-  /** `el`: the field of the microphone that was pressed. `goOn`: more for the text in the box. */
-  const start = async (el?: Field | null, goOn = false) => {
+  /** `el`: the field of the microphone that was pressed; `forChat`: the chat of it. `goOn`: more for the text in the box. */
+  const start = async (el?: Field | null, goOn = false, forChat?: string) => {
     lost.current = '';
     const st = live.current.d;
     if (!st?.ready) {
@@ -407,12 +439,12 @@ export function DictationControl({
     // A chat on another computer open in the main area: its message box, never a chat hidden under it.
     // In the Overview: the box of the chat in front, also while its terminal has the keys.
     const review = phaseRef.current.at === 'review' ? phaseRef.current.target : null;
-    if (!el && box.current && document.activeElement === box.current) goOn = true;
-    const field = writableField(el ?? null) ?? writableField(document.activeElement) ?? writableField(document.querySelector('.holo.front .ov-send textarea')) ?? writableField(document.querySelector('.rc-pane .rc-box textarea'));
-    const chat = live.current.sessions.find((s) => s.id === live.current.selectedId);
+    if (!el && !forChat && box.current && document.activeElement === box.current) goOn = true;
+    const field = forChat ? null : writableField(el ?? null) ?? writableField(document.activeElement) ?? writableField(document.querySelector('.holo.front .ov-send textarea')) ?? writableField(document.querySelector('.rc-pane .rc-box textarea'));
+    const chat = live.current.sessions.find((s) => s.id === (forChat ?? live.current.selectedId));
     let target: Target;
     // Going on after a stop: into the same box, but only for the chat that is open.
-    if (review && (goOn || (!field && review.kind === 'chat' && review.id === live.current.selectedId))) target = review;
+    if (review && (goOn || (!field && review.kind === 'chat' && review.id === (forChat ?? live.current.selectedId)))) target = review;
     else if (field) target = { kind: 'field', el: field, label: field.getAttribute('aria-label') || field.placeholder?.slice(0, 40) || 'this field' };
     else if (chat && chat.managed && chat.alive) target = { kind: 'chat', id: chat.id, label: displayName(chat) };
     else {
@@ -571,13 +603,13 @@ export function DictationControl({
     stop();
   };
 
-  const toggle = (el?: Field | null, goOn = false) => {
+  const toggle = (el?: Field | null, goOn = false, forChat?: string) => {
     const opening = starting.current?.target;
     if (phaseRef.current.at === 'recording') stop();
     // Pressed again while the microphone is still being opened: not a second recording next to it.
-    else if (opening && !(el && (opening.kind !== 'field' || opening.el !== el))) callOff();
-    else if (phaseRef.current.at !== 'working') void start(el, goOn);
-    else if (el) onError('What you said before is still being written. Try again in a moment.');
+    else if (opening && !(el && (opening.kind !== 'field' || opening.el !== el)) && !(forChat && (opening.kind !== 'chat' || opening.id !== forChat))) callOff();
+    else if (phaseRef.current.at !== 'working') void start(el, goOn, forChat);
+    else if (el || forChat) onError('What you said before is still being written. Try again in a moment.');
   };
 
   // A microphone elsewhere in the window (the box of a chat on another computer) asks for the same.
@@ -586,7 +618,11 @@ export function DictationControl({
   const stopRef = useRef(stop);
   stopRef.current = stop;
   useEffect(() => {
-    const on = (e: Event) => toggleRef.current((e as CustomEvent<Field | null>).detail);
+    const on = (e: Event) => {
+      const x = (e as CustomEvent<Field | { chat: string } | null>).detail;
+      if (x && 'chat' in x) toggleRef.current(null, false, x.chat);
+      else toggleRef.current(x);
+    };
     // The window with the field was closed.
     const gone = () => {
       const s = starting.current?.target;

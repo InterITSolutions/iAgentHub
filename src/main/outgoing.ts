@@ -84,6 +84,9 @@ function codePushes(code: string): boolean {
   return /\b(?:exec\w*|spawn\w*)\s*\(\s*['"`]git(?:\.exe)?['"`]\s*,\s*\[[^\]]*['"`]push['"`]/i.test(code);
 }
 
+/** A program a command runs; `dir` is null when only the shell knows the folder. */
+export type Program = { prog: string; words: string[]; dir: string | null };
+
 class Reader {
   out: Outgoing[] = [];
   /** Git commands whose subcommand only the shell knows; they count when the word push is among what can come there. */
@@ -97,6 +100,8 @@ class Reader {
 
   constructor(
     private win: boolean,
+    /** Told of every program that is run, with its words and the folder it runs in. */
+    private seen?: (p: Program) => void,
   ) {
     this.p = win ? path.win32 : path.posix;
   }
@@ -518,6 +523,7 @@ class Reader {
     const words = args.map((a) => a.text);
     const low = words.map((x) => x.toLowerCase());
     const plain = words.filter((x) => !x.startsWith('-'));
+    this.seen?.({ prog: prog.toLowerCase(), words, dir: scope.dir });
 
     if (w[0].dyn && w[0].text.includes(DYN)) {
       // A program only the shell knows ($GIT push).
@@ -692,6 +698,13 @@ class Reader {
     if (first === 'send-pack' || ((first === 'subtree' || first === 'lfs') && opts[0] === 'push') || (first === 'svn' && opts[0] === 'dcommit')) return this.add('git push', dir);
     if (first === 'submodule' && opts.includes('foreach')) this.read(opts.slice(opts.indexOf('foreach') + 1).filter((o) => o !== '--recursive').join(' '), { dir: null, vars: new Map(scope.vars) }, ps, depth + 1);
   }
+}
+
+/** Every program a command runs, in order, read the way the shell reads it. */
+export function programs(command: string, start: string, shell: Shell = 'bash', win = process.platform === 'win32'): Program[] {
+  const list: Program[] = [];
+  new Reader(win, (p) => list.push(p)).read(command, { dir: start, vars: new Map() }, shell === 'powershell');
+  return list;
 }
 
 /** What of a command goes out, with the folder of each, in order. `start` is the folder the shell is in. */

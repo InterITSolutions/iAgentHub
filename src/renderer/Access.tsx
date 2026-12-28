@@ -604,6 +604,8 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
   const setMode = (id: string, m: AccessMode) => void act('mode', () => hub.accessSetMode(id, m));
   const [roFor, setRoFor] = useState<{ entry: AccessEntry; action: 'create' | 'remove' } | null>(null);
   const [timeGrantOpen, setTimeGrantOpen] = useState(false);
+  /** The computer that was asked to share its read-only accounts. */
+  const [askedThere, setAskedThere] = useState('');
   const codexServers = (st?.allowed ?? []).filter((id) => st?.agents?.[id]?.includes('codex')).length;
   const toggle = (id: string, on: boolean) => setAllowed(on ? [...allowed, id] : [...allowed].filter((x) => x !== id));
   const toggleGroup = (items: AccessEntry[], on: boolean) => {
@@ -611,12 +613,21 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
     for (const e of items) on ? ids.add(e.id) : ids.delete(e.id);
     setAllowed([...ids]);
   };
+  /** Where its read-only account is from, or why reading asks. */
+  const reading = (e: AccessEntry) => {
+    const ro = st?.ro?.[e.id];
+    const there = st?.roThere?.[e.id];
+    if (ro) return ro.from ? `read-only account from ${ro.from}` : 'read-only account made here';
+    if (there) return `reading ${st?.modes?.[e.id] === 'ask' ? 'asks: its' : 'uses the full account: the read-only'} account is on ${there.name}, not shared yet`;
+    return (st?.modes?.[e.id] ?? 'ask') === 'ask' ? 'reading asks: no read-only account' : 'no read-only account';
+  };
   const row = (e: AccessEntry & { missing?: boolean }, withFolder = false) => (
     <label key={e.id} className={`access-entry ${allowed.has(e.id) ? 'on' : ''}`}>
       <input type="checkbox" checked={allowed.has(e.id)} onChange={(ev) => toggle(e.id, ev.target.checked)} />
       <span className="access-name">
         {e.name}
         {withFolder && e.group ? <span className="access-folder"> · {e.group}</span> : null}
+        {allowed.has(e.id) && !e.missing ? <span className="access-reading" title={reading(e)}>{reading(e)}</span> : null}
       </span>
       <span className="access-host">{e.missing ? `No longer in ${remote ? 'the server list' : 'Remote Desktop Manager'}` : kindLabel(e)}</span>
       {allowed.has(e.id) ? <ServerAgents value={st?.agents?.[e.id] ?? ['claude']} onChange={(a) => setAgents(e.id, a)} disabled={!!busy} /> : <span />}
@@ -633,6 +644,23 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
             }}
           >
             {st.ro[e.id].user}
+          </button>
+        ) : st?.roThere?.[e.id] ? (
+          <button
+            type="button"
+            className="ro-chip warn"
+            title={`${st.roThere[e.id].name} already made a read-only account on this server. This asks there whether this computer may use it; no second one is made.`}
+            disabled={!!busy}
+            onClick={(ev) => {
+              ev.preventDefault();
+              const there = st.roThere[e.id];
+              void act('ro-please', async () => {
+                await hub.devicesPleaseShareAccounts(there.peer);
+                setAskedThere(there.name);
+              });
+            }}
+          >
+            Use the account from {st.roThere[e.id].name}
           </button>
         ) : (
           <button
@@ -992,6 +1020,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
         above.
       </p>
       {error && <div className="git-error">{error}</div>}
+      {askedThere && Object.values(st?.roThere ?? {}).some((x) => x.name === askedThere) && <div className="warn">Now answer the question in the iAgentHub window on {askedThere}. After Share, the accounts are here within seconds.</div>}
       {log.length > 0 && (
         <pre className="setup-log" ref={logRef}>
           {log.join('\n')}

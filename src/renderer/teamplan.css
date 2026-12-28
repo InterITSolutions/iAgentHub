@@ -16,3 +16,6 @@
 .plan-row input:focus, .plan-row textarea:focus, .team-select:focus { border-color: var(--focus); outline: none; }
 .plan-row textarea { line-height: 1.5; }
 .team-mode .segmented { align-self: flex-start; }
+.team-auto { display: grid; gap: 10px; }
+.team-servers { display: grid; gap: 6px; max-height: 220px; overflow-y: auto; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--ink-1); }
+.team-auto-on { border-color: rgba(80, 180, 120, 0.5); color: #9fe0b8; }

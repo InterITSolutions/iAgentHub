@@ -556,7 +556,7 @@ function PeerRow({ p, busy, act, prefs, onPrefs }: { p: DevicePeer; busy: string
         </div>
         <div className="set-desc">
           {p.name} then uses the same accounts, with the same keys, Windows passwords and Proxmox tokens, for the servers ticked there: nothing has to be made again. They go over the encrypted connection and are sealed by the system there. Turn it off, or remove an account here, and {p.name} forgets it.
-          {p.givesRo ? ` ${p.name} shares its accounts with this computer.` : ''}
+          {p.givesRo ? ` ${p.name} shares its accounts with this computer.` : p.hasRo ? ` ${p.name} has ${p.hasRo === 1 ? 'an account' : `${p.hasRo} accounts`} it does not share with this computer; the same switch there gives them to it.` : ''}
         </div>
         <div className="folder-row">
           <Toggle
@@ -636,6 +636,44 @@ function PeerRow({ p, busy, act, prefs, onPrefs }: { p: DevicePeer; busy: string
         )}
         <ConfirmButton label="Remove" confirmLabel="Unpair?" danger className="small" onConfirm={() => void act('remove', () => hub.devicesRemove(p.id))} />
       </div>
+    </div>
+  );
+}
+
+/**
+ * Asked once for each paired computer, as soon as both are connected: may it use the read-only server accounts made here?
+ * After a yes they go there at once, so no server gets a second one.
+ */
+export function ShareAccountsBar({ onError }: { onError: (m: string) => void }) {
+  const [st, setSt] = useState<DevicesState | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void hub.devices().then(setSt).catch(() => {});
+    return hub.onDevices(setSt);
+  }, []);
+  const p = st?.peers.find((x) => x.askShareRo > 0);
+  if (!p) return null;
+  const answer = async (yes: boolean) => {
+    setBusy(true);
+    try {
+      setSt(await hub.devicesShareAccounts(p.id, yes));
+    } catch (e) {
+      onError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="restore-bar">
+      <span title={`${p.name} gets the keys, Windows passwords and Proxmox tokens of these read-only accounts over the encrypted connection. Changes on servers still ask. You can take it back in Settings → Devices.`}>
+        Let {p.name} use the {p.askShareRo === 1 ? 'read-only server account' : `${p.askShareRo} read-only server accounts`} made on this computer? Reading then runs there without asking, and no second user is made on the servers.
+      </span>
+      <button className="btn small primary" disabled={busy} onClick={() => void answer(true)}>
+        Share with {p.name}
+      </button>
+      <button className="btn small ghost" disabled={busy} onClick={() => void answer(false)}>
+        Don’t share
+      </button>
     </div>
   );
 }

@@ -54,3 +54,12 @@
 .dict-box-guess, .dict-box-note { margin: 0; overflow-wrap: anywhere; }
 .dict-box-guess { color: var(--text-3, #8a8f98); font-size: 13.5px; }
 .dict-guess { color: var(--text-3, #8a8f98); }
+
+/* The microphone in the corner of a terminal. The terminal is that much narrower, so no text is under it. */
+.stage.has-mic .term-host:not(.in-grid) { right: 38px; }
+.term-mic-place { position: absolute; inset: 0; pointer-events: none; }
+.term-mic { position: absolute; right: 5px; bottom: 10px; z-index: 3; width: 32px; height: 32px; display: grid; place-items: center; padding: 0; color: var(--text-2); background: var(--ink-2); border: 1px solid var(--ink-4); border-radius: 50%; cursor: pointer; pointer-events: auto; }
+.term-mic:hover { color: var(--text); border-color: var(--text-3); }
+.term-mic:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.term-mic.on { color: #ff6b6b; border-color: rgba(255, 107, 107, 0.55); background: #2a1719; }
+.term-mic.busy { opacity: 0.6; cursor: progress; }

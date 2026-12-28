@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RemoteChatPane, RemoteRow, RemoteWraps } from './RemoteChat';
 import type { DevicesState, RemoteChat, RemoteWrap, AgentKind, GroupInfo, HooksState, HubSession, Prefs, SavedPrompt, SharedChat, Team } from '../shared/types';
 import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
-import { TeamBar, TeamPlanModal, WrapUpModal } from './TeamPlan';
+import { AutoModal, TeamBar, TeamPlanModal, WrapUpModal } from './TeamPlan';
+import { ShareAccountsBar } from './Devices';
 import { SharedChatBar } from './SharedChat';
 import { SubAgentsPanel, SubAgentStrip } from './SubAgents';
 import { CrossCheckBar, useCrossChecks } from './CrossCheck';
@@ -13,7 +14,7 @@ import { errorText, hub, isMac } from './api';
 import { GitModal } from './GitPanel';
 import { AccessPrompt, useAccess } from './Access';
 import { UsageMeter } from './Usage';
-import { DictationControl } from './Dictation';
+import { DictationControl, TermMic, useDictationState } from './Dictation';
 import { playSound } from './sounds';
 import { EditorPane, FilesPanel, joinPath } from './Files';
 import { MediaPane, mediaKind } from './Media';
@@ -933,6 +934,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
   /** The team whose plan is open. */
   const [planTeam, setPlanTeam] = useState<string | null>(null);
   const [wrapTeam, setWrapTeam] = useState<string | null>(null);
+  const [autoTeam, setAutoTeam] = useState<string | null>(null);
   // What the list next to the rail shows; remembered on this computer.
   const [sideView, setSideViewState] = useState<SideView>(() => {
     const v = localStorage.getItem('iagenthub.sideView') as SideView | null;
@@ -1291,6 +1293,9 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
     });
   const panes = useMemo(() => view.map((id) => terminals.find((t) => t.id === id)).filter((t): t is HubSession => !!t), [view, terminals]);
   const gridOn = panes.length >= 2 && panes.some((p) => p.id === selectedId);
+  const dictation = useDictationState();
+  /** A microphone in the corner of each terminal, once dictation is set up. The terminal leaves it a narrow edge, so it covers nothing. */
+  const mics = !!dictation?.enabled && dictation.ready;
   const boxes = useMemo(() => gridBoxes(panes.length, gridMode), [panes.length, gridMode]);
   // Terminals that are in no other view come first, so a new view does not break up one that is kept.
   const inView = (id: string) => views.some((v) => v.includes(id));
@@ -2094,8 +2099,9 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
           {selected?.team?.role === 'manager' &&
             (() => {
               const t = teams.find((x) => x.id === selected.team!.id);
-              return t ? <TeamBar team={t} workers={sessions.filter((s) => s.team?.id === t.id && s.team.role === 'worker').length} onWrap={() => setWrapTeam(t.id)} onPlan={() => setPlanTeam(t.id)} onReview={() => setReviewOne(t.managerId)} onError={setToast} /> : null;
+              return t ? <TeamBar team={t} workers={sessions.filter((s) => s.team?.id === t.id && s.team.role === 'worker').length} onAuto={() => setAutoTeam(t.id)} onWrap={() => setWrapTeam(t.id)} onPlan={() => setPlanTeam(t.id)} onReview={() => setReviewOne(t.managerId)} onError={setToast} /> : null;
             })()}
+          {!secondary && <ShareAccountsBar onError={setToast} />}
           {!secondary && <MissedTasksBar onError={setToast} />}
           {!remote && wrapsHere}
           {restoreItems.length > 0 && (
@@ -2162,7 +2168,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
             />
           )}
           <div className="work">
-          <div className={`stage ${gridOn ? 'grid' : ''}`}>
+          <div className={`stage ${gridOn ? 'grid' : ''} ${mics ? 'has-mic' : ''}`}>
             {terminals.map((s) => {
               const i = gridOn ? panes.findIndex((p) => p.id === s.id) : -1;
               return (
@@ -2171,7 +2177,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                   id={s.id}
                   visible={i >= 0 || s.id === selectedId}
                   focused={s.id === selectedId}
-                  box={i >= 0 ? boxes[i].term : undefined}
+                  box={i >= 0 ? (mics ? { ...boxes[i].term, width: `calc(${boxes[i].term.width} - 38px)` } : boxes[i].term) : undefined}
                   fontSize={fontSize}
                   gpu={prefs?.terminalGpu !== false}
                   onFocus={() => gridOn && i >= 0 && s.id !== selectedId && setSelectedId(s.id)}
@@ -2183,6 +2189,17 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
                 />
               );
             })}
+            {mics &&
+              !remote &&
+              terminals.map((s) => {
+                const i = gridOn ? panes.findIndex((p) => p.id === s.id) : -1;
+                if (!s.alive || (gridOn ? i < 0 : s.id !== selectedId)) return null;
+                return (
+                  <div key={`m-${s.id}`} className="term-mic-place" style={i >= 0 ? boxes[i].term : undefined}>
+                    <TermMic id={s.id} name={displayName(s)} hotkey={dictation!.hotkey} onPress={() => s.id !== selectedId && setSelectedId(s.id)} />
+                  </div>
+                );
+              })}
             {gridOn &&
               panes.map((p, i) => (
                 <CellHead
@@ -2391,6 +2408,11 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
               }}
             />
           );
+        })()}
+      {autoTeam &&
+        (() => {
+          const t = teams.find((x) => x.id === autoTeam);
+          return t ? <AutoModal team={t} onClose={() => { setAutoTeam(null); focusTerminalSoon(); }} /> : null;
         })()}
       {reviewOne &&
         (() => {
