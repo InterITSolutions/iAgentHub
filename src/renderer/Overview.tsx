@@ -4,6 +4,7 @@ import { errorText, hub, isMac } from './api';
 import { AgentBadge } from './Agents';
 import { Modal } from './Modals';
 import { useCrossChecks } from './CrossCheck';
+import { finishDictating, useDictating, useDictationState } from './Dictation';
 import { TerminalPane } from './TerminalPane';
 import { displayName, firstLine } from './util';
 import { visible } from '../shared/visible';
@@ -1292,25 +1293,23 @@ const Icon = ({ d, size = 14 }: { d: string; size?: number }) => (
   </svg>
 );
 
-/**
- * An agent's chat, opened over the map like a hologram: it unfolds from the agent, a light runs between them, and it
- * can be moved, resized and folded. Its terminal is live; you can type in it or send a message below.
- */
-function HoloWindow({ holo, s, where, now, front, area, onFront, onChange, onStep, onOpen, inWindow, onWindow, onClose, onSent }: HoloProps) {
-  const [text, setText] = useState('');
+/** The message for an agent in the Overview, typed or spoken. */
+function HoloSend({ s, text, setText, setNote, held, onSent }: { s: HubSession; text: string; setText: (t: string) => void; setNote: (t: string) => void; held: boolean; onSent: () => void }) {
+  const box = useRef<HTMLTextAreaElement>(null);
+  const dictation = useDictationState();
+  const speaking = useDictating(box);
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState('');
-  useEffect(() => {
-    setText('');
-    setNote('');
-  }, [s.id]);
-  const held = !!s.queuePaused && !!s.queue?.length;
-  const lined = s.queue?.length ?? 0;
+  // Closed, folded or on another agent while it listens: the words must not go to that one.
+  useEffect(() => () => void window.dispatchEvent(new Event('hub-dictate-gone')), []);
   const send = async () => {
-    const t = text.trim();
-    if (!t || busy) return;
+    const el = box.current;
+    if (busy || !el || (!text.trim() && !speaking)) return;
     setBusy(true);
     try {
+      // Still speaking: the last words belong to the message as well.
+      await finishDictating(el);
+      const t = el.value.trim();
+      if (!t || !el.isConnected) return;
       await hub.queueAdd(s.id, { text: t });
       setText('');
       setNote(s.status === 'idle' && !held ? 'Sent.' : 'Lined up: it goes in when the agent is ready for it.');
@@ -1321,6 +1320,70 @@ function HoloWindow({ holo, s, where, now, front, area, onFront, onChange, onSte
       setBusy(false);
     }
   };
+  const speak = () => {
+    if (!dictation?.ready) return setNote('Voice dictation is not set up yet: Settings → Voice dictation.');
+    setNote('');
+    box.current?.focus();
+    window.dispatchEvent(new Event('hub-dictate'));
+  };
+  const label = speaking === 'recording' ? 'Stop dictating' : speaking === 'starting' ? 'Opening the microphone…' : speaking === 'working' ? 'Writing it…' : 'Dictate';
+  return (
+    <form
+      className="ov-send"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send();
+      }}
+    >
+      <textarea
+        ref={box}
+        rows={2}
+        value={text}
+        placeholder={`Message ${displayName(s)}`}
+        aria-label={`Message to ${displayName(s)}`}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            void send();
+          }
+        }}
+      />
+      <button
+        type="button"
+        className={`ov-mic ${speaking ?? ''}`}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={speak}
+        disabled={busy || speaking === 'working'}
+        aria-label={label}
+        aria-pressed={speaking === 'recording'}
+        title={speaking ? label : dictation?.ready ? `Speak instead of typing (${dictation.hotkey})` : 'Set it up in Settings → Voice dictation'}
+      >
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" fill={speaking === 'recording' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.4" />
+          <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2.2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+      </button>
+      <button type="submit" disabled={busy || (!text.trim() && speaking !== 'recording')}>
+        Send
+      </button>
+    </form>
+  );
+}
+
+/**
+ * An agent's chat, opened over the map like a hologram: it unfolds from the agent, a light runs between them, and it
+ * can be moved, resized and folded. Its terminal is live; you can type in it or send a message below.
+ */
+function HoloWindow({ holo, s, where, now, front, area, onFront, onChange, onStep, onOpen, inWindow, onWindow, onClose, onSent }: HoloProps) {
+  const [text, setText] = useState('');
+  const [note, setNote] = useState('');
+  useEffect(() => {
+    setText('');
+    setNote('');
+  }, [s.id]);
+  const held = !!s.queuePaused && !!s.queue?.length;
+  const lined = s.queue?.length ?? 0;
   const state = needsYou(s) ? s.waitingReason || what(s) : what(s);
 
   // Moved by its title bar and resized by its corner, always kept where it can be reached.
@@ -1426,30 +1489,7 @@ function HoloWindow({ holo, s, where, now, front, area, onFront, onChange, onSte
               </button>
             </div>
           )}
-          <form
-            className="ov-send"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void send();
-            }}
-          >
-            <textarea
-              rows={2}
-              value={text}
-              placeholder={`Message ${displayName(s)}`}
-              aria-label={`Message to ${displayName(s)}`}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void send();
-                }
-              }}
-            />
-            <button type="submit" disabled={!text.trim() || busy}>
-              Send
-            </button>
-          </form>
+          <HoloSend key={s.id} s={s} text={text} setText={setText} setNote={setNote} held={held} onSent={onSent} />
           <div className="ov-chat-note">{note || (lined ? `${lined} ${lined === 1 ? 'message' : 'messages'} lined up for it.` : 'Enter sends. You can also type in its terminal.')}</div>
           <div className="holo-grip" onPointerDown={(e) => drag(e, 'size')} aria-hidden="true" />
         </>

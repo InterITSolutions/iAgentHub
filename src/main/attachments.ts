@@ -73,6 +73,15 @@ export function filesOf(root: string, id: string): string | undefined {
 
 const goneFile = (root: string, id: string) => path.join(root, `${id}.gone`);
 
+/** Writes down that a chat left the list now, when it has copies. Done before it returns, so also right before a quit. */
+export function markGone(root: string, id: string) {
+  try {
+    if (fs.existsSync(path.join(root, id))) fs.writeFileSync(goneFile(root, id), String(Date.now()));
+  } catch {
+    /* the next cleaning writes it */
+  }
+}
+
 /** Removes the copies of a chat. */
 export async function dropFiles(root: string, id: string) {
   await fs.promises.rm(path.join(root, id), { recursive: true, force: true }).catch(() => {});
@@ -80,10 +89,10 @@ export async function dropFiles(root: string, id: string) {
 }
 
 /**
- * Removes the copies of chats that are gone from the list for a month. The month starts when a chat is first seen to
- * be gone, which is written next to its folder: never early, also after iAgentHub was closed for long.
+ * Removes the copies of chats that are gone from the list for a month (see markGone). One without a time, for example
+ * after a crash, gets it now: never early.
  */
-export async function cleanAttached(root: string, listed: Set<string>) {
+export async function cleanAttached(root: string, listed: { has(id: string): boolean }) {
   for (const it of await fs.promises.readdir(root, { withFileTypes: true }).catch(() => [] as fs.Dirent[])) {
     if (!it.isDirectory() || !/^[0-9a-f-]{36}$/.test(it.name)) continue;
     const mark = goneFile(root, it.name);

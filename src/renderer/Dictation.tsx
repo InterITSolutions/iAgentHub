@@ -46,7 +46,7 @@ export function useDictating(box: React.RefObject<Field | null>): FieldState {
 export async function finishDictating(el: Field | null): Promise<void> {
   if (!el || now.el !== el || !now.at) return;
   // Not waited for: the system may be asking for the microphone, and nothing was said yet.
-  if (now.at === 'starting') throw new Error('The microphone is still being turned on. Say what you want to say, then start. Or press the button under the text again to start without speaking.');
+  if (now.at === 'starting') throw new Error('The microphone is still being turned on. Say what you want to say first. Or press the microphone button again to go on without it.');
   if (now.at === 'recording') window.dispatchEvent(new Event('hub-dictate'));
   await new Promise<void>((done) => {
     const on = () => {
@@ -158,7 +158,7 @@ function insertInto(el: Field, text: string, focus = true) {
 
 type Target = { kind: 'field'; el: Field; label: string } | { kind: 'chat'; id: string; label: string };
 /** Whether it has a Send of its own; any other field only gets the text. */
-const canSend = (t: Target) => t.kind === 'chat' || !!t.el.closest('.shared-chat-input, .rc-box');
+const canSend = (t: Target) => t.kind === 'chat' || !!t.el.closest('.shared-chat-input, .rc-box, .ov-send');
 /** What is written in while you speak: `typed` is there already, and only what comes after it is added. */
 interface Typing {
   typed: string;
@@ -179,9 +179,12 @@ export function DictationControl({
   selectedId,
   onError,
   onSetup,
+  bare,
 }: {
   sessions: HubSession[];
   selectedId: string | null;
+  /** Without the button in the title bar: the window has a microphone at its fields. */
+  bare?: boolean;
   onError: (m: string) => void;
   onSetup: () => void;
 }) {
@@ -229,7 +232,7 @@ export function DictationControl({
   /** Why the last words of this dictation did not become text. */
   const lost = useRef('');
   const nothingHeard = () => {
-    lost.current = 'Nothing was heard, so it was not started. Say it again, or start it with what is written here.';
+    lost.current = 'Nothing was heard, so nothing was sent. Say it again, or go on with what is written here.';
     onError('Nothing was heard. Check the microphone and speak a little louder.');
   };
   /** A start that still waits for the microphone; not the one that is set here any more: called off. */
@@ -280,8 +283,8 @@ export function DictationControl({
       const el = target.el;
       window.setTimeout(() => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: true, bubbles: true })), 80);
     }
-    // The box of a chat on another computer sends with Enter.
-    if (target.el.closest('.rc-box')) {
+    // The box of a chat on another computer and the one in the Overview send with Enter.
+    if (target.el.closest('.rc-box, .ov-send')) {
       const el = target.el;
       window.setTimeout(() => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })), 80);
     }
@@ -339,7 +342,8 @@ export function DictationControl({
     }
     // Where the text goes is decided now, not when you stop talking.
     // A chat on another computer open in the main area: its message box, never a chat hidden under it.
-    const field = writableField(document.activeElement) ?? writableField(document.querySelector('.rc-pane .rc-box textarea'));
+    // In the Overview: the box of the chat in front, also while its terminal has the keys.
+    const field = writableField(document.activeElement) ?? writableField(document.querySelector('.holo.front .ov-send textarea')) ?? writableField(document.querySelector('.rc-pane .rc-box textarea'));
     const chat = live.current.sessions.find((s) => s.id === live.current.selectedId);
     let target: Target;
     // Going on after a stop: into the same box.
@@ -425,7 +429,7 @@ export function DictationControl({
           .catch((e) => {
             if (target.kind === 'chat' && draftRef.current) setBoxNote(`The last words could not be turned into text: ${errorText(e)}`);
             else {
-              lost.current = 'The last words could not be turned into text. Say or write them again, then start.';
+              lost.current = 'The last words could not be turned into text. Say or write them again.';
               onError(errorText(e));
             }
           })
@@ -479,7 +483,7 @@ export function DictationControl({
         .catch((e) => {
           if (target.kind === 'chat' && draftRef.current) setBoxNote(`The last words could not be turned into text: ${errorText(e)}`);
           else {
-            lost.current = 'The last words could not be turned into text. Say or write them again, then start.';
+            lost.current = 'The last words could not be turned into text. Say or write them again.';
             onError(errorText(e));
           }
         })
@@ -581,7 +585,7 @@ export function DictationControl({
   const secs = recording ? Math.floor((Date.now() - phase.since) / 1000) : 0;
   return (
     <>
-      <button
+      {!bare && <button
         // Keeps the cursor in the field you were writing in, so the text goes there.
         onMouseDown={(e) => e.preventDefault()}
         className={`tb-btn tb-icon dict-btn ${recording ? 'on' : ''} ${phase.at === 'working' ? 'busy' : ''} ${d.ready ? '' : 'unset'}`}
@@ -594,7 +598,7 @@ export function DictationControl({
           <rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" fill={recording ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.4" />
           <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2.2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
         </svg>
-      </button>
+      </button>}
       {boxed && (
         <div className={`dict-box ${phase.at}`} role="dialog" aria-label={`Dictation for ${phase.target.label}`}>
           <div className="dict-box-head">

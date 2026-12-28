@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { HubSession, Team } from '../shared/types';
 import { hub } from './api';
+import { DictationControl } from './Dictation';
 import { OverviewModal } from './Overview';
 import './windows.css';
 
@@ -9,6 +10,12 @@ export function WallWindow() {
   const [sessions, setSessions] = useState<HubSession[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [intro, setIntro] = useState<boolean | null>(null);
+  const [note, setNote] = useState('');
+  useEffect(() => {
+    if (!note) return;
+    const t = window.setTimeout(() => setNote(''), 8000);
+    return () => window.clearTimeout(t);
+  }, [note]);
   useEffect(() => {
     document.title = 'iAgentHub Overview';
     void hub.list().then(setSessions);
@@ -25,5 +32,16 @@ export function WallWindow() {
   }, []);
   if (intro === null) return <div className="wall-blank" />;
   // Open in main view: the main window (or the window the chat was moved to) shows it and comes to the front.
-  return <OverviewModal wall sessions={sessions} teams={teams} intro={intro} onSelect={(id) => void hub.windowShowChat(id)} />;
+  return (
+    <>
+      {/* First, so that Esc stops a dictation before it closes the chat in front. */}
+      <DictationControl bare sessions={sessions} selectedId={null} onError={setNote} onSetup={() => {}} />
+      <OverviewModal wall sessions={sessions} teams={teams} intro={intro} onSelect={(id) => void hub.windowShowChat(id)} />
+      {note && (
+        <div className="toast" role="alert" onClick={() => setNote('')}>
+          {note}
+        </div>
+      )}
+    </>
+  );
 }

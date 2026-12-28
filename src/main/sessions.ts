@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanAttached, filesOf } from './attachments';
+import { cleanAttached, filesOf, markGone } from './attachments';
 import type { AgentKind, CreateOptions, HubSession, ResumeOptions, SessionStatus, Snapshot, SubAgentInfo } from '../shared/types';
 import { CODEX_BROWSER_ASK, CodexFollower, codexHasPlaywright, codexTitles, findCodexRollout, findNewRollout, isPacked, parseCodexLine, readCodexInfo, type CodexEvent } from './codex';
 import { describeTool } from './describe';
@@ -763,7 +763,7 @@ export class SessionManager extends EventEmitter {
     setInterval(() => this.pruneExternal(), 60_000).unref();
     setTimeout(() => this.pruneGeminiRules(), 60_000).unref();
     // iAgentHub may stay open for months, so not only after the start.
-    const cleanFiles = () => void cleanAttached(this.filesRoot(), new Set(this.entries.keys()));
+    const cleanFiles = () => void cleanAttached(this.filesRoot(), this.entries);
     setTimeout(cleanFiles, 60_000).unref();
     setInterval(cleanFiles, 6 * 3600_000).unref();
   }
@@ -1972,13 +1972,19 @@ export class SessionManager extends EventEmitter {
     }
   }
 
+  /** Takes a chat off the list; the month its copied files are kept starts now. */
+  private takeOff(id: string) {
+    this.entries.delete(id);
+    markGone(this.filesRoot(), id);
+  }
+
   remove(id: string) {
     const e = this.entries.get(id);
     if (!e) return;
     this.kill(id);
     e.proc = undefined;
     clearInterval(e.codexTimer);
-    this.entries.delete(id);
+    this.takeOff(id);
     fs.rm(path.join(this.geminiRulesRoot(), id), { recursive: true, force: true }, () => {});
     this.changed();
   }
@@ -1990,7 +1996,7 @@ export class SessionManager extends EventEmitter {
 
   /** Drops every list entry for a conversation that was deleted. */
   forgetConversation(claudeSessionId: string) {
-    for (const [id, e] of this.entries) if (e.meta.claudeSessionId === claudeSessionId && !e.proc) this.entries.delete(id);
+    for (const [id, e] of this.entries) if (e.meta.claudeSessionId === claudeSessionId && !e.proc) this.takeOff(id);
     this.changed();
   }
 
@@ -2133,7 +2139,7 @@ export class SessionManager extends EventEmitter {
     }
     for (const key of del) {
       const e = byKey.get(key);
-      if (e && !e.proc) this.entries.delete(e.meta.id);
+      if (e && !e.proc) this.takeOff(e.meta.id);
       done.push(key);
     }
     if (done.length) this.changed();
@@ -2850,7 +2856,7 @@ export class SessionManager extends EventEmitter {
       if (e.meta.managed) continue;
       const age = now - e.meta.updatedAt;
       if ((e.meta.status === 'ended' && age > 30 * 60_000) || age > 12 * 3600_000) {
-        this.entries.delete(id);
+        this.takeOff(id);
         removed = true;
       }
     }

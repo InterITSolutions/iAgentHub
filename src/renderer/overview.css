@@ -646,6 +646,10 @@
 .holo .ov-send { margin-top: 8px; }
 .holo .ov-send textarea { min-height: 40px; max-height: 120px; resize: none; }
 .holo .ov-send button { min-width: 70px; }
+.holo .ov-send .ov-mic { display: grid; place-items: center; min-width: 38px; width: 38px; padding: 0; background: rgba(95, 225, 255, 0.08); border: 1px solid rgba(95, 225, 255, 0.3); color: var(--overview-holo); }
+.holo .ov-send .ov-mic.recording { color: #ff6b6b; border-color: rgba(255, 107, 107, 0.6); background: rgba(255, 107, 107, 0.12); }
+.holo .ov-send .ov-mic.starting, .holo .ov-send .ov-mic.working { opacity: 0.6; }
+.holo .ov-send .ov-mic:focus-visible { outline: 2px solid var(--overview-holo); outline-offset: 1px; }
 .holo .ov-chat-note { min-height: 15px; margin-top: 4px; font-size: 11.5px; }
 .holo-grip {
   position: absolute !important;
