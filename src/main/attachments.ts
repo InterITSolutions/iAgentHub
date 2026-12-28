@@ -71,21 +71,28 @@ export function filesOf(root: string, id: string): string | undefined {
   return fs.existsSync(dir) ? dir : undefined;
 }
 
-/** The copies of a chat that did not start. */
+const goneFile = (root: string, id: string) => path.join(root, `${id}.gone`);
+
+/** Removes the copies of a chat. */
 export async function dropFiles(root: string, id: string) {
   await fs.promises.rm(path.join(root, id), { recursive: true, force: true }).catch(() => {});
+  await fs.promises.rm(goneFile(root, id), { force: true }).catch(() => {});
 }
 
-/** Removes the copies of chats that have not been on the list for a month. The time of the folder says when it last was. */
+/**
+ * Removes the copies of chats that are gone from the list for a month. The month starts when a chat is first seen to
+ * be gone, which is written next to its folder: never early, also after iAgentHub was closed for long.
+ */
 export async function cleanAttached(root: string, listed: Set<string>) {
-  for (const n of await fs.promises.readdir(root).catch(() => [] as string[])) {
-    if (!/^[0-9a-f-]{36}$/.test(n)) continue;
-    if (listed.has(n)) {
-      const at = new Date();
-      await fs.promises.utimes(path.join(root, n), at, at).catch(() => {});
+  for (const it of await fs.promises.readdir(root, { withFileTypes: true }).catch(() => [] as fs.Dirent[])) {
+    if (!it.isDirectory() || !/^[0-9a-f-]{36}$/.test(it.name)) continue;
+    const mark = goneFile(root, it.name);
+    if (listed.has(it.name)) {
+      await fs.promises.rm(mark, { force: true }).catch(() => {});
       continue;
     }
-    const st = await fs.promises.stat(path.join(root, n)).catch(() => null);
-    if (st?.isDirectory() && st.mtimeMs < Date.now() - KEEP_MS) await dropFiles(root, n);
+    const since = Number(await fs.promises.readFile(mark, 'utf8').catch(() => ''));
+    if (!since) await fs.promises.writeFile(mark, String(Date.now())).catch(() => {});
+    else if (since < Date.now() - KEEP_MS) await dropFiles(root, it.name);
   }
 }

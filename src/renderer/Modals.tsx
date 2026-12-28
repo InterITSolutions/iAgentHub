@@ -347,7 +347,11 @@ export function NewSessionModal({
     setError('');
     try {
       // Still speaking: the last words belong to the task as well.
+      // Looked at from now on: a file that fails while the last words are written must not be missed.
+      const saved = files.ready();
+      saved.catch(() => {});
       await finishDictating(promptRef.current);
+      await saved;
       const added = await files.ready();
       const task = (promptRef.current?.value ?? prompt).trim();
       if (peerId) {

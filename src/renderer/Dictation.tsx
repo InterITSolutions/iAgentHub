@@ -26,12 +26,13 @@ export function useDictationState(): DictationState | null {
 }
 
 /** The field that is being dictated into, for the windows that show it at the field itself. */
-let now: { el: Field | null; at: 'recording' | 'working' | null; lost: string } = { el: null, at: null, lost: '' };
+type FieldState = 'starting' | 'recording' | 'working' | null;
+let now: { el: Field | null; at: FieldState; lost: string } = { el: null, at: null, lost: '' };
 const STATE = 'hub-dictation-state';
 
-/** Whether this field is being dictated into: it listens, or it still turns the last words into text. */
-export function useDictating(box: React.RefObject<Field | null>): 'recording' | 'working' | null {
-  const [at, setAt] = useState<'recording' | 'working' | null>(null);
+/** Whether this field is being dictated into: the microphone is being opened, it listens, or it still turns the last words into text. */
+export function useDictating(box: React.RefObject<Field | null>): FieldState {
+  const [at, setAt] = useState<FieldState>(null);
   useEffect(() => {
     const on = () => setAt(now.el && now.el === box.current ? now.at : null);
     on();
@@ -44,6 +45,8 @@ export function useDictating(box: React.RefObject<Field | null>): 'recording' | 
 /** Stops dictating into this field and waits for the last words. Throws when there are none, so nothing starts without them. */
 export async function finishDictating(el: Field | null): Promise<void> {
   if (!el || now.el !== el || !now.at) return;
+  // Not waited for: the system may be asking for the microphone, and nothing was said yet.
+  if (now.at === 'starting') throw new Error('The microphone is still being turned on. Say what you want to say, then start. Or press the button under the text again to start without speaking.');
   if (now.at === 'recording') window.dispatchEvent(new Event('hub-dictate'));
   await new Promise<void>((done) => {
     const on = () => {
@@ -230,12 +233,20 @@ export function DictationControl({
     onError('Nothing was heard. Check the microphone and speak a little louder.');
   };
   /** A start that still waits for the microphone; not the one that is set here any more: called off. */
-  const starting = useRef<object | null>(null);
-  useEffect(() => {
-    const field = (phase.at === 'recording' || phase.at === 'working') && phase.target.kind === 'field';
-    now = { el: field ? (phase.target as Extract<Target, { kind: 'field' }>).el : null, at: field ? (phase.at as 'recording' | 'working') : null, lost: lost.current };
+  const starting = useRef<{ target: Target } | null>(null);
+  /** Tells the windows with a field what happens to it. */
+  const publish = () => {
+    const p = phaseRef.current;
+    const target = p.at === 'recording' || p.at === 'working' ? p.target : starting.current?.target;
+    const el = target?.kind === 'field' ? target.el : null;
+    now = { el, at: !el ? null : p.at === 'recording' || p.at === 'working' ? p.at : 'starting', lost: lost.current };
     window.dispatchEvent(new Event(STATE));
-  }, [phase]);
+  };
+  const callOff = () => {
+    starting.current = null;
+    publish();
+  };
+  useEffect(publish, [phase]);
   const live = useRef({ sessions, selectedId, d });
   live.current = { sessions, selectedId, d };
 
@@ -339,15 +350,16 @@ export function DictationControl({
       onError('Open a running chat (or click into a text field) first; the text goes there.');
       return;
     }
-    const me = {};
+    const me = { target };
     starting.current = me;
+    publish();
     // Called off, or the window with the field was closed: the microphone must not go on for it.
     const off = () => starting.current !== me || (target.kind === 'field' && !target.el.isConnected);
     let opening = true;
     let mic: MediaStream | null = null;
     const letGo = () => {
       mic?.getTracks().forEach((t) => t.stop());
-      if (starting.current === me) starting.current = null;
+      if (starting.current === me) callOff();
     };
     try {
       const allowed = await hub.micAccess();
@@ -433,8 +445,9 @@ export function DictationControl({
     } catch (e) {
       const called = opening && off();
       letGo();
-      release();
+      // Called off: what records now is a later start, and that one goes on.
       if (called) return;
+      release();
       const msg = errorText(e);
       onError(/NotFound|Requested device not found/i.test(msg) ? 'No microphone was found. Over Remote Desktop, turn on "Record from this computer" for Remote audio.' : /NotAllowed|Permission/i.test(msg) ? 'The microphone is not allowed. Allow it in the system settings (Privacy → Microphone).' : msg);
       setPhase(phaseRef.current.at === 'review' ? phaseRef.current : { at: 'idle' });
@@ -489,7 +502,7 @@ export function DictationControl({
   const toggle = () => {
     if (phaseRef.current.at === 'recording') stop();
     // Pressed again while the microphone is still being opened: not a second recording next to it.
-    else if (starting.current) starting.current = null;
+    else if (starting.current) callOff();
     else if (phaseRef.current.at !== 'working') void start();
   };
 
@@ -502,6 +515,8 @@ export function DictationControl({
     const on = () => toggleRef.current();
     // The window with the field was closed.
     const gone = () => {
+      const s = starting.current?.target;
+      if (s?.kind === 'field' && !s.el.isConnected) callOff();
       const p = phaseRef.current;
       if (p.at === 'recording' && p.target.kind === 'field' && !p.target.el.isConnected) stopRef.current(true);
     };

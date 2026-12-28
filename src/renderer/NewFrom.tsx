@@ -39,7 +39,11 @@ export function NewFromModal({ from, onClose, onOpened }: { from: HubSession; on
     setBusy(true);
     setError('');
     try {
+      // Looked at from now on: a file that fails while the last words are written must not be missed.
+      const saved = files.ready();
+      saved.catch(() => {});
       await finishDictating(box.current);
+      await saved;
       const added = await files.ready();
       const id = await hub.newChatFrom({ fromId: from.id, agent, model, name: name.trim(), message: box.current?.value ?? message, files: added, context, cols: 140, rows: 38 });
       onOpened(id);

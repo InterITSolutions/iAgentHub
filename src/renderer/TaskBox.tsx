@@ -19,7 +19,7 @@ export interface TaskFiles {
   /** Adds files that may still have to be saved; says what went wrong, or nothing. */
   add: (get: Promise<string>[] | Promise<string[]>) => Promise<string>;
   remove: (file: string) => void;
-  /** All files, once the last one is saved. Throws when one of those could not be, so the chat does not start without it. */
+  /** All files, once the last one is saved. Asked as soon as Start is pressed, before waiting for anything else. Throws when one of those could not be, so the chat does not start without it. */
   ready: () => Promise<string[]>;
 }
 
@@ -209,7 +209,7 @@ export function TaskBox({
               <rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" fill={speaking === 'recording' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.4" />
               <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2.2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
             </svg>
-            {speaking === 'recording' ? 'Stop' : speaking === 'working' ? 'Writing it…' : 'Dictate'}
+            {speaking === 'recording' ? 'Stop' : speaking === 'starting' ? 'Opening the microphone…' : speaking === 'working' ? 'Writing it…' : 'Dictate'}
           </button>
           {takes && (
             <>
