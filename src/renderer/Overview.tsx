@@ -4,7 +4,8 @@ import { errorText, hub, isMac } from './api';
 import { AgentBadge } from './Agents';
 import { Modal } from './Modals';
 import { useCrossChecks } from './CrossCheck';
-import { dictateInto, finishDictating, useDictating, useDictationEnds, useDictationState, useUnsent } from './Dictation';
+import { dictateInto, finishDictating, useDictating, useDictationEnds, useDictationState } from './Dictation';
+import { useUnsent } from './unsent';
 import { TerminalPane } from './TerminalPane';
 import { displayName, firstLine } from './util';
 import { visible } from '../shared/visible';
@@ -1294,7 +1295,8 @@ const Icon = ({ d, size = 14 }: { d: string; size?: number }) => (
 );
 
 /** The message for an agent in the Overview, typed or spoken. */
-function HoloSend({ s, text, setText, setNote, held, onSent }: { s: HubSession; text: string; setText: (t: string) => void; setNote: (t: string) => void; held: boolean; onSent: () => void }) {
+function HoloSend({ s, message, setNote, held, onSent }: { s: HubSession; message: ReturnType<typeof useUnsent>; setNote: (t: string) => void; held: boolean; onSent: () => void }) {
+  const { text, setText, sending } = message;
   const box = useRef<HTMLTextAreaElement>(null);
   const dictation = useDictationState();
   const speaking = useDictating(box);
@@ -1303,15 +1305,12 @@ function HoloSend({ s, text, setText, setNote, held, onSent }: { s: HubSession; 
   useDictationEnds();
   const send = async () => {
     const el = box.current;
-    if (busy || !el || (!text.trim() && !speaking)) return;
+    if (busy || sending || !el || (!text.trim() && !speaking)) return;
     setBusy(true);
     try {
       // Still speaking: the last words belong to the message as well.
       await finishDictating(el);
-      const t = el.value.trim();
-      if (!t || !el.isConnected) return;
-      await hub.queueAdd(s.id, { text: t });
-      setText('');
+      if (!el.isConnected || !(await message.send((t) => hub.queueAdd(s.id, { text: t })))) return;
       setNote(s.status === 'idle' && !held ? 'Sent.' : 'Lined up: it goes in when the agent is ready for it.');
       onSent();
     } catch (e) {
@@ -1363,8 +1362,8 @@ function HoloSend({ s, text, setText, setNote, held, onSent }: { s: HubSession; 
           <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2.2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
         </svg>
       </button>
-      <button type="submit" disabled={busy || (!text.trim() && speaking !== 'recording')}>
-        Send
+      <button type="submit" disabled={busy || !!sending || (!text.trim() && speaking !== 'recording')}>
+        {sending ? 'Sending…' : 'Send'}
       </button>
     </form>
   );
@@ -1375,7 +1374,7 @@ function HoloSend({ s, text, setText, setNote, held, onSent }: { s: HubSession; 
  * can be moved, resized and folded. Its terminal is live; you can type in it or send a message below.
  */
 function HoloWindow({ holo, s, where, now, front, area, onFront, onChange, onStep, onOpen, inWindow, onWindow, onClose, onSent }: HoloProps) {
-  const [text, setText] = useUnsent(`overview:${s.id}`);
+  const message = useUnsent(`overview:${s.id}`);
   const [note, setNote] = useState('');
   useEffect(() => setNote(''), [s.id]);
   const held = !!s.queuePaused && !!s.queue?.length;
@@ -1485,8 +1484,8 @@ function HoloWindow({ holo, s, where, now, front, area, onFront, onChange, onSte
               </button>
             </div>
           )}
-          <HoloSend key={s.id} s={s} text={text} setText={setText} setNote={setNote} held={held} onSent={onSent} />
-          <div className="ov-chat-note">{note || (lined ? `${lined} ${lined === 1 ? 'message' : 'messages'} lined up for it.` : 'Enter sends. You can also type in its terminal.')}</div>
+          <HoloSend key={s.id} s={s} message={message} setNote={setNote} held={held} onSent={onSent} />
+          <div className="ov-chat-note">{note || message.error || (lined ? `${lined} ${lined === 1 ? 'message' : 'messages'} lined up for it.` : 'Enter sends. You can also type in its terminal.')}</div>
           <div className="holo-grip" onPointerDown={(e) => drag(e, 'size')} aria-hidden="true" />
         </>
       )}

@@ -2,8 +2,12 @@ import { useEffect, useState } from 'react';
 import type { AgentKind, HubSession, SharedChat } from '../shared/types';
 import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
 import { errorText, hub, isMac } from './api';
-import { useDictationEnds, useUnsent } from './Dictation';
+import { useDictationEnds } from './Dictation';
+import { useUnsent } from './unsent';
 import './sharedchat.css';
+
+/** Who a message that was not sent yet is for, by shared chat and the chat it was written in. */
+const recipients = new Map<string, AgentKind[]>();
 
 /** Above the terminal of an instance in a shared chat: who is in it, and one box to write to one agent or all of them. */
 export function SharedChatBar({
@@ -26,12 +30,16 @@ export function SharedChatBar({
 }) {
   const members = chat.members.map((m) => sessions.find((x) => x.id === m)).filter((x): x is HubSession => !!x);
   const mine = asAgent(s.agent);
-  const [to, setTo] = useState<AgentKind[]>([mine]);
+  const key = `shared:${chat.id}:${s.id}`;
+  const message = useUnsent(key);
+  const { text, setText, sending } = message;
+  const [to, setTo] = useState<AgentKind[]>(() => ((text || sending) && recipients.get(key)) || [mine]);
+  useEffect(() => {
+    if (text) recipients.set(key, to);
+    else if (!sending) recipients.delete(key);
+  }, [key, text, sending, to]);
   const [joining, setJoining] = useState<AgentKind | null>(null);
-  const [text, setText] = useUnsent(`shared:${s.id}`);
   useDictationEnds();
-  const [busy, setBusy] = useState(false);
-  useEffect(() => setTo([mine]), [s.id, mine]);
   const others = members.filter((m) => m.id !== s.id);
   const inChat = AGENT_KINDS.filter((a) => members.some((m) => asAgent(m.agent) === a));
   const chosen = to.filter((a) => inChat.includes(a));
@@ -46,15 +54,10 @@ export function SharedChatBar({
   const everyone = inChat.length > 1 && chosen.length === inChat.length;
   const names = (l: AgentKind[]) => l.map((a) => AGENT_LABEL[a]).join(l.length > 2 ? ', ' : ' and ');
   const send = async () => {
-    if (!text.trim() || busy || !chosen.length) return;
-    setBusy(true);
-    try {
-      await hub.chatSay(chat.id, everyone ? 'all' : chosen, text);
-      setText('');
-    } catch (e) {
-      onError(errorText(e));
-    }
-    setBusy(false);
+    if (!chosen.length) return;
+    // Not sent: the text is in the box again, for the same agents.
+    recipients.set(key, to);
+    await message.send((t) => hub.chatSay(chat.id, everyone ? 'all' : chosen, t)).catch((e) => onError(errorText(e)));
   };
   return (
     <div className="shared-chat">
@@ -91,6 +94,8 @@ export function SharedChatBar({
               <button
                 key={a}
                 type="button"
+                // The one on its way comes back for the same agents when it does not go.
+                disabled={!!sending}
                 aria-pressed={chosen.includes(a)}
                 className={chosen.includes(a) ? 'on' : ''}
                 onClick={() => toggle(a)}
@@ -116,7 +121,7 @@ export function SharedChatBar({
             ) : null,
           )}
           {inChat.length > 2 && (
-            <button type="button" className="all" onClick={() => setTo(inChat)} title="All of them get the message">
+            <button type="button" className="all" disabled={!!sending} onClick={() => setTo(inChat)} title="All of them get the message">
               All
             </button>
           )}
@@ -137,8 +142,8 @@ export function SharedChatBar({
             }
           }}
         />
-        <button className="btn small primary" disabled={!text.trim() || busy || !chosen.length} onClick={() => void send()} title={`${isMac ? '⌘' : 'Ctrl'}+Enter`}>
-          Send
+        <button className="btn small primary" disabled={!text.trim() || !!sending || !chosen.length} onClick={() => void send()} title={`${isMac ? '⌘' : 'Ctrl'}+Enter`}>
+          {sending ? 'Sending…' : 'Send'}
         </button>
       </div>
     </div>

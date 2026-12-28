@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DictationCheckStep, DictationState, DictationStats, HubSession } from '../shared/types';
 import { SPEECH_SERVICE_EMAIL, SPEECH_SERVICE_PRICE } from '../shared/speechService';
 import { errorText, hub } from './api';
@@ -23,22 +23,6 @@ export function useDictationState(): DictationState | null {
     return hub.onDictation(setD);
   }, []);
   return d;
-}
-
-/** Text written or spoken for a chat and not sent yet, by the box it is in: it stays with that chat and is there again when you come back. */
-const unsent = new Map<string, string>();
-export function useUnsent(key: string): [string, (t: string) => void] {
-  const [held, setHeld] = useState({ key, text: unsent.get(key) ?? '' });
-  const text = held.key === key ? held.text : unsent.get(key) ?? '';
-  const set = useCallback(
-    (t: string) => {
-      if (t) unsent.set(key, t);
-      else unsent.delete(key);
-      setHeld({ key, text: t });
-    },
-    [key],
-  );
-  return [text, set];
 }
 
 /** A microphone at a field: what is said goes into that field, whatever else is open or waits to be sent. */
@@ -286,8 +270,6 @@ export function DictationControl({
   const callOff = () => {
     starting.current = null;
     publish();
-    // Looked at again: a text that waits for the open chat comes back.
-    if (phaseRef.current.at === 'idle') setPhase({ at: 'idle' });
   };
   useEffect(publish, [phase]);
   /** Puts the text in the box away for its chat. */
@@ -303,20 +285,31 @@ export function DictationControl({
   };
   const takeBack = (id: string) => {
     const k = kept.current.get(id);
-    if (!k) return false;
+    if (!k) return null;
     kept.current.delete(id);
     setDraft(k.text);
     setBoxNote(k.note);
     return k;
   };
-  // The box is only there while its chat is the open one, so what you say or send next is never for another.
+  const showKept = (id: string) => {
+    const k = takeBack(id);
+    if (k) setPhase({ at: 'review', target: { kind: 'chat', id, label: k.label } });
+  };
+  /** The chat that was open before, and the one that Not sent was clicked for. */
+  const wasOpen = useRef(selectedId);
+  const wanted = useRef('');
+  // The box is only there while its chat is the open one, so what you say or send next is never for another. A text that
+  // waits comes back when you open its chat or click Not sent, never by itself: it would take the keys (and Enter) from
+  // the message you are writing somewhere else.
   useEffect(() => {
+    const opened = wasOpen.current !== selectedId;
+    wasOpen.current = selectedId;
     const p = phaseRef.current;
     if (p.at === 'review' && p.target.kind === 'chat' && p.target.id !== selectedId) park();
-    else if (p.at === 'idle' && !starting.current && selectedId) {
-      const k = takeBack(selectedId);
-      if (k) setPhase({ at: 'review', target: { kind: 'chat', id: selectedId, label: k.label } });
-    }
+    if (!opened || !selectedId || phaseRef.current.at !== 'idle' || starting.current) return;
+    const writing = document.activeElement !== box.current && !!writableField(document.activeElement);
+    if (wanted.current === selectedId || (!writing && !document.querySelector('.scrim'))) showKept(selectedId);
+    wanted.current = '';
   }, [phase, selectedId]);
   const live = useRef({ sessions, selectedId, d });
   live.current = { sessions, selectedId, d };
@@ -683,8 +676,12 @@ export function DictationControl({
         <button
           className="tb-btn dict-kept"
           onClick={() => {
-            const [id, k] = [...kept.current][0];
-            if (live.current.sessions.some((s) => s.id === id)) return onSelect?.(id);
+            const [id, k] = [...kept.current].find(([x]) => x === selectedId) ?? [...kept.current][0];
+            if (id === selectedId) return phaseRef.current.at === 'idle' && !starting.current ? showKept(id) : undefined;
+            if (live.current.sessions.some((s) => s.id === id)) {
+              wanted.current = id;
+              return onSelect?.(id);
+            }
             // Its chat is gone: the words are not.
             kept.current.delete(id);
             hub.clipboardWrite(k.text);

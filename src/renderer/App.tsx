@@ -2066,7 +2066,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
               return c ? (
                 <SharedChatBar
                   // One for each chat: a message for one is never sent from another.
-                  key={selected.id}
+                  key={c.id + selected.id}
                   chat={c}
                   s={selected}
                   sessions={sessions}

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RemoteChat, RemoteChatAction, RemoteWrap } from '../shared/types';
 import { AgentBadge } from './Agents';
-import { dictateInto, useDictationEnds, useUnsent } from './Dictation';
+import { dictateInto, useDictationEnds } from './Dictation';
+import { useUnsent } from './unsent';
 import { errorText, hub } from './api';
 import { ConfirmButton } from './ui';
+import { firstLine } from './util';
 import './remoteChat.css';
 
 function status(chat: RemoteChat) {
@@ -119,7 +121,8 @@ const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit
 
 /** A chat that runs on another computer, in the main area like any chat: what was said, and a box to write the next message. */
 export function RemoteChatPane({ chat, top, onClose }: { chat?: RemoteChat; top?: ReactNode; onClose: () => void }) {
-  const [draft, setDraft] = useUnsent(`remote:${chat?.peerId}:${chat?.id}`);
+  const message = useUnsent(`remote:${chat?.peerId}:${chat?.id}`);
+  const { text: draft, setText: setDraft, sending } = message;
   useDictationEnds();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -150,22 +153,27 @@ export function RemoteChatPane({ chat, top, onClose }: { chat?: RemoteChat; top?
 
   const act = async (action: RemoteChatAction) => {
     if (!chat || busy) return;
-    const text = draft.trim();
-    if (action === 'say' && !text) return;
+    if (action === 'say') {
+      setError('');
+      box.current?.focus();
+      await message
+        .send(async (text) => {
+          await hub.remoteChatAction(chat.peerId, chat.id, action, text);
+          thread.add(text);
+        })
+        // The text is in the box again, with the reason under it.
+        .catch(() => {});
+      return;
+    }
     setBusy(true);
     setError('');
     try {
-      await hub.remoteChatAction(chat.peerId, chat.id, action, action === 'say' ? text : undefined);
-      if (action === 'say') {
-        thread.add(text);
-        setDraft('');
-      }
+      await hub.remoteChatAction(chat.peerId, chat.id, action);
       if (action === 'close') onClose();
     } catch (e) {
       setError(errorText(e));
     } finally {
       setBusy(false);
-      if (action === 'say') box.current?.focus();
     }
   };
 
@@ -276,12 +284,12 @@ export function RemoteChatPane({ chat, top, onClose }: { chat?: RemoteChat; top?
               <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2.2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
             </svg>
           </button>
-          <button className="rc-send" disabled={busy || !draft.trim()} onClick={() => void act('say')} aria-label="Send" title="Send (Enter)">
+          <button className="rc-send" disabled={busy || !!sending || !draft.trim()} onClick={() => void act('say')} aria-label="Send" title="Send (Enter)">
             <svg width="14" height="14" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>
           </button>
         </div>
         <div className="rc-hint">
-          {error ? <span className="form-error">{error}</span> : <span>{needs ? 'It needs you first; your message waits in its queue.' : working ? 'Sent when it is ready.' : 'Enter sends, Shift+Enter makes a new line.'}</span>}
+          {error || message.error ? <span className="form-error">{error || message.error}</span> : <span>{sending ? `Sending to ${chat.peerName}: ${firstLine(sending, 60)}` : needs ? 'It needs you first; your message waits in its queue.' : working ? 'Sent when it is ready.' : 'Enter sends, Shift+Enter makes a new line.'}</span>}
           {chat.queued > 0 && <span>{chat.queued} queued{chat.paused ? ', queue paused' : ''}</span>}
         </div>
       </footer>
