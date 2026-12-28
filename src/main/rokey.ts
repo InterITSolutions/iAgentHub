@@ -79,7 +79,13 @@ export const RO_PROBE = 'uname -s; id -u; command -v pveum 2>/dev/null || true';
 
 /** What a server is, before a team that works on its own gets it. Only reads. */
 export const TEAM_PROBE =
-  'uname -s; PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin:/opt/xensource/bin"; for x in pveversion pveum qm esxcli vim-cmd virsh libvirtd xe xl; do command -v "$x" 2>/dev/null; done; [ -d /etc/pve ] && echo /etc/pve; echo CHECKED';
+  'uname -s; PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"; for x in pveversion esxcli vim-cmd; do command -v "$x" 2>/dev/null; done; ' +
+  'for x in /etc/pve /etc/xensource-inventory; do [ -e "$x" ] && echo "$x"; done; grep -qs control_d /proc/xen/capabilities && echo Xen; ' +
+  // What runs machines now, or is started as soon as somebody asks for it. A client alone (virsh) runs none.
+  "ps -eo comm= 2>/dev/null | grep -E '^(qemu-|kvm$|libvirtd|virtqemud|virtxend|virtlxcd|vmware-vmx|VBoxHeadless|firecracker|cloud-hyper|incusd|lxd$)' | sort -u; " +
+  'for x in libvirtd virtqemud; do for y in service socket; do [ "$(systemctl is-active $x.$y 2>/dev/null)" = active ] && echo "$x.$y"; done; done; ' +
+  // Docker there may be set to work on another computer.
+  'if command -v docker >/dev/null 2>&1; then for x in "$DOCKER_HOST" "$(docker context inspect -f "{{.Endpoints.docker.Host}}" 2>/dev/null)"; do case "$x" in ""|unix:*|fd:*|npipe:*) ;; *) echo "DOCKER $x";; esac; done; fi; echo CHECKED';
 export const TEAM_WIN_PROBE = "'WINDOWS'; if (Get-Service vmms -ErrorAction SilentlyContinue) { 'Hyper-V' }; 'CHECKED'";
 /** Why a team may not have it, or ''. Throws when the answer is not one that says what it is. */
 export function teamProbe(out: string): string {
@@ -88,6 +94,8 @@ export function teamProbe(out: string): string {
   const to = l.lastIndexOf('CHECKED');
   if (from < 0 || to < from) throw new Error('it did not answer as expected');
   if (l[from] === 'VMkernel') return 'it is a VMware ESXi host, which runs other machines';
+  const docker = l.slice(from + 1, to).find((x) => x.startsWith('DOCKER '));
+  if (docker) return `Docker on it works on another computer (${docker.slice(7, 100)})`;
   if (l.slice(from + 1, to).length) return `it runs other machines (${l[from + 1].split('/').pop()})`;
   return '';
 }

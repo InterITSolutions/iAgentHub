@@ -61,13 +61,14 @@ function dockerElsewhere(command: string): boolean {
 
 /**
  * A command that goes to another computer by itself instead of through iAgentHub's server access. `server`: it runs on a
- * server of the team, where the cluster that server is set up for is its own; another one named in the command is not.
+ * server of the team. A cluster is refused there too: which one that server is set up for is not in the command.
  */
 export function remoteHop(command: string, start: string, shell: Shell = 'bash', server?: { win: boolean }): string | null {
   for (const p of programs(command, start, shell, server ? server.win : undefined)) {
     if (REMOTE.test(p.prog)) return p.prog;
     const sub = p.words.find((w) => !w.startsWith('-')) ?? '';
-    if (CLUSTER.test(p.prog) && !LOCAL_ONLY[p.prog]?.test(sub) && (!server || p.words.some((w) => /^(-s|--server|--context|--kube-context|--cluster|--kubeconfig|--kube-apiserver)(=|$)/.test(w)) || /\bKUBECONFIG\b\s*=/.test(command) || (/^(config|kubectx)$/.test(sub) && /\buse-context\b|\bset/.test(p.words.join(' '))))) return p.prog;
+    if (CLUSTER.test(p.prog) && !LOCAL_ONLY[p.prog]?.test(sub)) return p.prog;
+    if (/^(k3s|k0s|rke2|microk8s|minikube)$/.test(p.prog) && /^(kubectl|helm\d?|kc)$/.test(sub)) return `${p.prog} ${sub}`;
     if (CLOUD.test(p.prog) && !LOCAL_ONLY[p.prog]?.test(sub)) return p.prog;
     if (/^(docker|podman|docker-compose)$/.test(p.prog) && ((sub === 'context' && p.words.includes('use')) || (server ? /\bDOCKER_(HOST|CONTEXT)\s*=/.test(command) : dockerElsewhere(command)))) return `${p.prog} on another computer`;
     // rsync to or from host:path, docker and kubectl on another machine.
@@ -104,20 +105,27 @@ function mine(x: TeamPlace, full: string): boolean {
 /** The project outside the folder of this chat. */
 const theirs = (x: TeamPlace, full: string) => !mine(x, full) && [x.project, ...x.siblings].some((r) => within(r, full));
 
-/** The places a program is told about. */
+/** The places a program is told about, also right after an option (-o/x, --prefix=/x). */
 const placesOf = (p: Program): string[] =>
   p.words
-    .map((w) => w.replace(/^[^=\s]+=(?=[~/\\.]|[a-z]:)/i, ''))
+    .map((w) => w.replace(/^[^=\s]+=(?=[~/\\.]|[a-z]:)/i, '').replace(/^-[a-zA-Z]+(?=[~/]|\.\.[\\/]|[a-z]:[\\/])/i, ''))
     .filter((w) => w.length < 1000 && (/[\\/]/.test(w) || w === '..' || w === '~') && !/[\n\u0000]|:\/\//.test(w))
     .flatMap((w) => at(p, w) ?? []);
 const at = (p: Program, w: string): string | null => (w.includes('\u0000') ? null : /^~(?=[\\/]|$)/.test(w) ? path.join(os.homedir(), w.slice(1)) : p.dir || path.isAbsolute(w) ? path.resolve(p.dir ?? '/', w) : null);
 
 /** Programs that only read what they are told about. */
 const READS =
-  /^(ls|ll|cat|bat|head|tail|less|more|e?grep|fgrep|rg|ag|fd|wc|stat|file|diff|cmp|comm|uniq|cut|tr|tree|du|df|pwd|cd|chdir|sl|pushd|popd|echo|printf|test|\[|\[\[|true|false|:|which|type|where|whereis|basename|dirname|realpath|readlink|jq|yq|md5|md5sum|shasum|sha\d+sum|cksum|od|xxd|hexdump|strings|nl|column|sleep|date|whoami|id|uname|hostname|ps|export|set|unset|source|\.|dir|gci|gc|gi|sls|select|measure|sort-object|foreach|set-location|push-location|pop-location|write-(host|output)|(get|test|select|measure|compare|resolve|format|where|group|convertfrom|convertto|split|join)-\w+)$/;
+  /^(ls|ll|cat|bat|head|tail|more|e?grep|fgrep|ag|wc|stat|diff|cmp|comm|cut|tr|du|df|pwd|cd|chdir|sl|pushd|popd|echo|printf|test|\[|\[\[|true|false|:|which|type|where|whereis|basename|dirname|realpath|readlink|jq|md5|md5sum|shasum|sha\d+sum|cksum|od|hexdump|strings|nl|column|sleep|date|whoami|id|uname|hostname|ps|export|set|unset|dir|gci|gc|gi|sls|select|measure|sort-object|foreach|set-location|push-location|pop-location|write-(host|output)|(get|test|select|measure|compare|resolve|format|where|group|convertfrom|convertto|split|join)-\w+)$/;
 /** Programs that change or make every place they are told about; the copying ones only the last. */
 const CHANGES = /^(rm|rmdir|unlink|mv|mkdir|touch|tee|chmod|chown|chgrp|truncate|shred|ri|rd|del|erase|mi|move|ren|rni|md|ni|sc|ac|remove-item|move-item|rename-item|new-item|set-content|add-content|clear-content|out-file|tee-object)$/;
 const COPIES = /^(cp|copy|cpi|copy-item|xcopy|robocopy|ln|install|rsync|ditto)$/;
+/** Programs that read, unless one of these options is there; `last`: with a second place it writes that one. */
+const READS_UNLESS: Record<string, RegExp> = {
+  yq: /^(-[a-zA-Z]*[is]|--in-?place|--split-exp.*)/, file: /^(-[a-zA-Z]*C|--compile)/, tree: /^(-o|--output)/, fd: /^(-[a-zA-Z]*[xX]|--exec.*)/, rg: /^--pre(=|$)/, less: /^(-[a-zA-Z]*[oO]|--log-file)/i,
+  sort: /^(-[a-zA-Z]*o|--output)/, sed: /^(-[a-zA-Z]*i|--in-place)|\bw\s+\S|\/[gipIm\d]*w\s+\S/, awk: /^(-i|--include)|[>|]|system|inplace/, gawk: /^(-i|--include)|[>|]|system|inplace/, uniq: /^$/, xxd: /^$/,
+};
+const onlyReads = (p: Program): boolean =>
+  READS.test(p.prog) || (Object.hasOwn(READS_UNLESS, p.prog) && !p.words.some((w) => READS_UNLESS[p.prog].test(w)) && !(/^(uniq|xxd)$/.test(p.prog) && p.words.filter((w) => !w.startsWith('-')).length > 1));
 const INLINE = /^(python[\d.]*|py|node|ruby|perl|php|deno|bun|osascript)$/;
 const GIT_READS = /^(status|log|diff|show|blame|ls-files|ls-tree|ls-remote|rev-parse|rev-list|cat-file|describe|merge-base|shortlog|grep|reflog|whatchanged|name-rev|for-each-ref|show-ref|diff-tree|diff-index|count-objects|fetch|version|help|check-ignore)$/;
 
@@ -132,18 +140,30 @@ export function writesOutside(command: string, start: string, shell: Shell, x: T
     // What these run is read as a program of its own.
     if (p.prog in WRAPPERS || /^(eval|iex|invoke-expression|cmd)$/.test(p.prog)) continue;
     if (/^(bash|sh|zsh|dash|ksh|fish|pwsh|powershell)$/.test(p.prog) && low.some((w) => /^-([a-z]*c|command)$/.test(w))) continue;
-    if (READS.test(p.prog)) continue;
-    if (p.prog === 'sort' && !low.some((w) => /^(-[a-z]*o|--output)/.test(w))) continue;
-    if (/^g?awk$/.test(p.prog) && !p.words.some((w) => /[>|]|system/.test(w))) continue;
-    if (p.prog === 'sed' && !low.some((w) => /^(-[a-z]*i|--in-place)/.test(w))) continue;
+    if (onlyReads(p)) continue;
     if (p.prog === 'find' && !low.some((w) => /^-(delete|exec|execdir|ok|okdir|fprint\w*|fls)$/.test(w))) continue;
-    if (p.prog === 'find' && !low.some((w) => /^-(delete|fprint\w*|fls)$/.test(w)) && READS.test(path.basename(low[low.findIndex((w) => /^-(exec|execdir|ok|okdir)$/.test(w)) + 1] ?? ''))) continue;
+    if (p.prog === 'find') {
+      const runs = low.flatMap((w, k) => (/^-(exec|execdir|ok|okdir)$/.test(w) ? [k] : []));
+      if (!low.some((w) => /^-(delete|fprint\w*|fls)$/.test(w)) && runs.length === 1 && onlyReads({ prog: path.basename(low[runs[0] + 1] ?? ''), words: p.words.slice(runs[0] + 2).filter((w) => !/^(\{\}|;|\+)$/.test(w)), dir: p.dir })) continue;
+    }
+    // What stands after an option that names a file to write: in the next word, after = or right behind it.
+    const after = (long: RegExp, short: string): string[] =>
+      p.words.flatMap((w, k) => {
+        const l = /^(--[\w-]+)(?:=(.*))?$/.exec(w);
+        if (l) return long.test(l[1]) ? [l[2] ?? p.words[k + 1] ?? ''] : [];
+        const s = short && !w.startsWith('--') ? new RegExp(`^-[a-zA-Z]*?[${short}](.*)$`).exec(w) : null;
+        return s ? [s[1] || (p.words[k + 1] ?? '')] : [];
+      });
     if (/^(curl|wget)$/.test(p.prog)) {
-      const o = p.words.findIndex((w) => (p.prog === 'curl' ? /^(-[a-zA-Z]*o|--output|--output-dir)$/ : /^(-[a-zA-Z]*[OP]|--output-document|--directory-prefix)$/).test(w));
-      const eq = p.words.map((w) => /^--(?:output|output-dir|output-document|directory-prefix)=(.+)$/.exec(w)?.[1]).find(Boolean);
-      const to = eq ?? (o >= 0 ? p.words[o + 1] : undefined);
-      if (to && to !== '-' && bad(at(p, to))) return at(p, to);
-      if ((p.prog === 'wget' ? !to : p.words.some((w) => /^(-[a-zA-Z]*O|--remote-name)$/.test(w))) && bad(p.dir)) return p.dir;
+      const to = p.prog === 'curl' ? after(/^--(output|output-dir|cookie-jar|dump-header|trace|trace-ascii|stderr|libcurl|etag-save|hsts|alt-svc)$/, 'ocD') : after(/^--(output-document|directory-prefix|output-file|append-output|save-cookies|warc-file)$/, 'OPoa');
+      const f = to.map((w) => (w === '-' || !w ? null : at(p, w))).find((w) => bad(w));
+      if (f) return f;
+      if ((p.prog === 'wget' ? !to.length : p.words.some((w) => /^(-[a-zA-Z]*O|--remote-name.*)$/.test(w))) && bad(p.dir)) return p.dir;
+      continue;
+    }
+    if (/^(sort|tree)$/.test(p.prog)) {
+      const f = after(/^--output$/, 'o').map((w) => at(p, w)).find((w) => bad(w));
+      if (f) return f;
       continue;
     }
     if (p.prog === 'git') {
@@ -156,8 +176,14 @@ export function writesOutside(command: string, start: string, shell: Shell, x: T
       }
       const sub = low[i] ?? '';
       const rest = low.slice(i + 1);
+      // git diff --output=<file>, in whatever git command: from where it stands or from -C.
+      for (const w of after(/^--(output|output-directory)$/, ''))
+        for (const d of where.length > 1 ? where : [p.dir]) {
+          const f = w ? at({ ...p, dir: d }, w) : null;
+          if (bad(f)) return f;
+        }
       const reads =
-        GIT_READS.test(sub) || !sub ||
+        (GIT_READS.test(sub) && !(sub === 'grep' && p.words.some((w) => /^(-[a-zA-Z]*O|--open-files)/.test(w))) && !(sub === 'reflog' && /^(expire|delete)$/.test(rest[0] ?? '')) && !(sub === 'fetch' && rest.some((w) => !w.startsWith('-') && /^\+?[^:/]+:[^:/]/.test(w)))) || !sub ||
         (sub === 'branch' && !rest.some((w) => !w.startsWith('-') || /^-[a-z]*[dmcfu]/.test(w) || /^--(delete|move|copy|force|set-up|unset|edit)/.test(w))) ||
         (/^(worktree|stash)$/.test(sub) && /^(list|show)$/.test(rest[0] ?? '')) ||
         (sub === 'config' && rest.some((w) => /^(--get.*|--list|-l|get|list)$/.test(w))) ||
@@ -172,10 +198,12 @@ export function writesOutside(command: string, start: string, shell: Shell, x: T
       continue;
     }
     if (COPIES.test(p.prog)) {
-      const t = low.findIndex((w) => /^(-t|--target-directory|-destination)$/.test(w));
-      const eq = p.words.map((w) => /^--target-directory=(.+)$/.exec(w)?.[1]).find(Boolean);
-      const to = eq ?? (t >= 0 ? p.words[t + 1] : plain[plain.length - 1]);
+      const t = low.findIndex((w) => /^-dest(ination)?$/.test(w));
+      const to = t >= 0 ? p.words[t + 1] : ((p.prog === 'rsync' ? undefined : after(/^--target-directory$/, p.prog === 'ln' || p.prog === 'cp' || p.prog === 'install' ? 't' : '')[0]) ?? (p.prog === 'robocopy' ? plain[1] : plain[plain.length - 1]));
       if (to && bad(at(p, to))) return at(p, to);
+      // Takes the files away where they were.
+      const f = low.some((w) => /^(--remove-source-files|--log-file|\/mov|\/move)/.test(w)) && placesOf(p).find((w) => bad(w));
+      if (f) return f;
       continue;
     }
     if (CHANGES.test(p.prog)) {
@@ -187,14 +215,18 @@ export function writesOutside(command: string, start: string, shell: Shell, x: T
     // Anything else (npm, make, a script) may write where it stands and in what it is told about.
     const f = [p.dir, ...placesOf(p)].find((w): w is string => !!w && theirs(x, w));
     if (f) return f;
-    if (INLINE.test(p.prog) && (low.some((w) => /^-(c|e|-eval|p|pe|ne|i.*)$/.test(w)) || !plain.length)) {
-      const text = command.replace(/\\\\/g, '\\');
+    const code = INLINE.test(p.prog) && (low.some((w) => /^-(c|e|-eval|p|pe|ne|i.*)$/.test(w)) || !plain.length);
+    const script = code || /^(sed|g?awk|yq)$/.test(p.prog);
+    // A place inside a longer word: code, a script for sed, an option with several values.
+    const texts = code ? [command] : p.words.filter((w) => /[\\/]/.test(w) && !w.includes('://'));
+    for (const one of texts) {
+      const text = one.replace(/\\\\/g, '\\');
       for (const root of [x.project, ...x.siblings].flatMap((r) => [r, real(r)]))
         for (let i = fold(text).indexOf(fold(root)); i >= 0; i = fold(text).indexOf(fold(root), i + 1)) {
           const full = root + (/^[^'"`\s),;]*/.exec(text.slice(i + root.length))?.[0] ?? '');
           if (theirs(x, full)) return full;
         }
-      for (const m of text.matchAll(/(?:\.\.[\\/])+[^'"`\s),;]*|\.\.(?=['"])/g)) {
+      if (script) for (const m of text.matchAll(/(?:\.\.[\\/])+[^'"`\s),;]*|\.\.(?=['"])/g)) {
         const full = p.dir && path.resolve(p.dir, m[0]);
         if (full && theirs(x, full)) return full;
       }

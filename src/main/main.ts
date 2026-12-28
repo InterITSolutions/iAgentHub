@@ -2122,6 +2122,11 @@ function keepApprovals() {
 
 function wireMainComputer() {
   access.roRecheck = recheckAccounts;
+  // What was left out while an account was made here is asked for again.
+  access.on('roMade', () => {
+    accountsAsked.clear();
+    syncAccounts();
+  });
   devices.serve = {
     offers: () => ({ access: AGENT_KINDS.filter((a) => access.usable(a)), imon: imon ? AGENT_KINDS.filter((a) => imon!.usable(a)) : [] }),
     roStamp: () => access.roStamp(),
@@ -2247,8 +2252,14 @@ async function recheckAccounts() {
   await Promise.all(
     devices.accountsThere().map(async ({ id, name, stamp, has }) => {
       const wanted = access.roWanted(id);
-      const ids = !stamp && has && wanted.length ? await devices.accountsKnown(id, wanted).catch(() => undefined) : [];
-      if (ids) access.setRoThere(id, name, ids);
+      if (!wanted.length) return;
+      try {
+        // What it shares may not have come yet.
+        if (stamp) access.roTake({ id, name }, await devices.askAccounts(id, wanted));
+        access.setRoThere(id, name, !stamp && has ? await devices.accountsKnown(id, wanted) : []);
+      } catch (e) {
+        throw new Error(`${name} did not say which read-only accounts it has, so none is made now: there could be one already. Try again. (${(e as Error).message})`);
+      }
     }),
   );
 }

@@ -186,7 +186,7 @@ export function AutoPicker({ value, onChange }: { value: string[] | null; onChan
           </p>
           <div className="field">
             <span>Servers of this team</span>
-            <small className="muted">Commands on a ticked server run without asking, changes too, so tick only machines that belong to this project. All others are closed to the team. iAgentHub signs in to each ticked server once to see that it runs no other machines.</small>
+            <small className="muted">Commands on a ticked server run without asking, changes too, so tick only machines that belong to this project. All others are closed to the team. iAgentHub signs in to each ticked server to see that it runs no other machines, now and before each change.</small>
             {servers === null ? (
               <p className="muted small">Reading the servers…</p>
             ) : !servers.length ? (

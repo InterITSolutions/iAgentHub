@@ -1392,6 +1392,16 @@ export class AccessManager extends EventEmitter {
             ? `ran in the time you approved for changes (${sg.what}, until ${hhmm(sg.grant.end)}${sg.grant.scheduleName ? ', ' + sg.grant.scheduleName : ''})`
             : '';
 
+    // A change nobody is asked about: the server is looked at right before it.
+    if (team && unasked && !readUnasked) {
+      const no = (await this.notForTeam(e, true)) || (this.teamScope(hubId)?.servers.includes(e.id) ? '' : `${e.name} is not a server of this team`);
+      if (no) {
+        this.addLog({ instance, entryName: e.name, kind, detail, result: 'blocked', note: `team "${team.name}" works on its own: ${no}` });
+        this.changed();
+        return { status: 403, text: `The team "${team.name}" works on its own, and this did not run: ${no}. Do not look for another way; write it in your report.` };
+      }
+    }
+
     // After a no, this instance does not ask again for a while; what runs as the read-only account asks nobody.
     const deniedUntil = this.denied.get(`${hubId}|${e.id}`);
     if (deniedUntil && deniedUntil > Date.now() && !(readUnasked && as)) return { status: 403, text: `The user said no to ${e.name}. Do not ask again unless the user asks you to.` };
@@ -1505,30 +1515,32 @@ export class AccessManager extends EventEmitter {
   /** The team of this chat when it works on its own; set by the app. It uses only its own servers, and those without asking. */
   teamScope: (hubId: string) => TeamScope | undefined = () => undefined;
 
-  /** What each server is, looked up on it once in each run of iAgentHub. */
-  private systems = new Map<string, Promise<string>>();
+  /** What each server is, as it said last. */
+  private systems = new Map<string, { at: number; why: Promise<string> }>();
   /**
    * Why a team may not have this server, or ''. The server itself is asked: neither its name nor a missing read-only account
-   * says whether it runs other machines. What can not be checked is not given.
+   * says whether it runs other machines. What can not be checked is not given. `fresh`: before a change, asked anew: it may
+   * have become a host since.
    */
-  private notForTeam(e: AccessEntry): Promise<string> {
+  private notForTeam(e: AccessEntry, fresh = false): Promise<string> {
     if (!this.forTeam(e)) return Promise.resolve('it runs other machines');
     const key = JSON.stringify([e.id, e.type, e.host, e.port]);
     const had = this.systems.get(key);
-    if (had) return had;
+    if (had && !fresh && Date.now() - had.at < 10 * 60_000) return had.why;
     const p = this.roRun(e, isWinEntry(e) ? TEAM_WIN_PROBE : TEAM_PROBE, 'Checked whether it runs other machines, for a team').then(teamProbe);
-    this.systems.set(key, p);
-    return p.catch((x: Error) => {
+    const why = p.catch((x: Error) => {
       this.systems.delete(key);
       return `iAgentHub could not check what it is (${x.message.slice(0, 300)})`;
     });
+    this.systems.set(key, { at: Date.now(), why });
+    return why;
   }
   async checkForTeam(ids: string[]): Promise<void> {
     if (ids.length && !this.entries) await this.load();
     const why = await Promise.all(
       ids.map(async (id) => {
         const e = this.entries?.find((x) => x.id === id);
-        const no = e ? await this.notForTeam(e) : 'it is not in the list';
+        const no = e ? await this.notForTeam(e, true) : 'it is not in the list';
         return no && `${e?.name ?? id}: ${no}.`;
       }),
     );
@@ -1651,6 +1663,7 @@ export class AccessManager extends EventEmitter {
       if (!g || typeof g !== 'object' || typeof g.id !== 'string' || !/^[\w{}.:-]{1,100}$/.test(g.id) || g.id in Object.prototype || !(this.saved.allowed ?? []).includes(g.id)) continue;
       const cur = Object.hasOwn(ro, g.id) ? ro[g.id] : undefined;
       if (cur && cur.from?.id !== from.id) continue;
+      if (this.roMaking.has(g.id)) continue;
       if (g.locked === true) {
         keep.add(g.id);
         continue;
@@ -1804,10 +1817,7 @@ export class AccessManager extends EventEmitter {
     } else {
       if (this.saved.ro?.[id]) throw new Error('This server already has a read-only account from this computer. Remove it first to make another one.');
       if (!safeStorage.isEncryptionAvailable()) throw new Error('This computer can not keep the key safely (no system key store), so no account is made.');
-      await this.roRecheck();
-      const there = this.roElsewhere(id);
-      if (there) throw new Error(`${there.name} already made a read-only account on this server. Close this and press "Use the account from ${there.name}", so no second one is made.`);
-      if (this.saved.ro?.[id]) throw new Error('This server just got a read-only account from another computer of yours.');
+      await this.roFree(id);
       if (isWinEntry(e)) {
         const user = cleanWinUser(userRaw ?? this.saved.roUser ?? RO_DEFAULT_USER);
         const p = parseWinProbe(await this.roRun(e, WIN_PROBE, 'Checked Windows for a read-only account'));
@@ -1872,8 +1882,38 @@ export class AccessManager extends EventEmitter {
     return plan;
   }
 
+  /** Servers an account is being made on now: none is taken over from another computer meanwhile. */
+  private roMaking = new Set<string>();
+  /** Throws when the server has an account by now, here or on another computer of the user. */
+  private async roFree(id: string) {
+    await this.roRecheck();
+    this.roTaken(id);
+  }
+  private roTaken(id: string) {
+    const there = this.roElsewhere(id);
+    if (there) throw new Error(`${there.name} already made a read-only account on this server. Close this and press "Use the account from ${there.name}", so no second one is made.`);
+    const has = this.saved.ro?.[id];
+    if (has) throw new Error(has.from ? `This server just got the read-only account from ${has.from.name}, so no second one is made. Close this.` : 'This server already has a read-only account from this computer.');
+  }
+
   /** Runs the plan shown last for this server, then checks the new account by signing in with its key. */
   async roApply(id: string, defaultName: boolean): Promise<AccessState> {
+    if (this.roDraft?.entryId !== id || this.roDraft.action !== 'create') return this.roRunPlan(id, defaultName);
+    // It may have got one while the plan was open.
+    await this.roFree(id);
+    if (this.roMaking.has(id)) throw new Error('This account is being made already.');
+    // From here on nothing is taken over for this server until the account is made.
+    this.roMaking.add(id);
+    try {
+      this.roTaken(id);
+      return await this.roRunPlan(id, defaultName);
+    } finally {
+      this.roMaking.delete(id);
+      this.emit('roMade');
+    }
+  }
+
+  private async roRunPlan(id: string, defaultName: boolean): Promise<AccessState> {
     const d = this.roDraft;
     if (!d || d.entryId !== id || Date.now() - d.at > RO_DRAFT_MS) throw new Error('Show the plan again; it is no longer current.');
     this.roDraft = null;
