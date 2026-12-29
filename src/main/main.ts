@@ -1257,11 +1257,12 @@ async function init() {
     list: () => [...manager.list().filter((s) => !s.phoneMain), ...(devices?.controlledChats(via) ?? []).map((x) => controlSession(x.peerId, x.peerName, x.chat))],
     answer: (id, text, allowed) => {
       const r = controlId(id);
-      return r ? devices.controlAnswer(r.peerId, r.id, text, via) : answerFrom(id, text, allowed);
+      if (r) return allowed() ? devices.controlAnswer(r.peerId, r.id, text, via) : Promise.resolve('refused');
+      return answerFrom(id, text, allowed);
     },
     say: (id, text, allowed) => {
       const r = controlId(id);
-      if (r) return devices.controlType(r.peerId, r.id, text, true, via);
+      if (r) return allowed() ? devices.controlType(r.peerId, r.id, text, true, via) : Promise.resolve(false);
       return sayFrom(id, text, allowed);
     },
     locked: async (id) => {

@@ -12,8 +12,9 @@ const footer = /^(?:enter to |esc (?:to |cancel)|press enter|↑↓ |use (?:↑|
 const flat = (s: string) => s.replace(/[\s│┃]+/g, '');
 /** A row without what changes by itself: a spinner in front, how long something runs. */
 const plainRow = (s: string) => flat(s.replace(/\(\d+(?:\.\d+)?\s?[hms]\b[^)]*\)/g, '').replace(/^[^\p{L}\p{N}]+/u, ''));
-/** The beginning of a row with an input or a chosen answer, and nothing else before the text. */
-const INPUT = /^[\s│┃]*[❯›▶▸➜>]\s*(?:[1-9][.)]\s*)?$/;
+/** The beginning of a row with an input, or with the answer of a list that takes a text; its number is told. */
+const INPUT = /^[\s│┃]*[❯›▶▸➜>]\s*(?:([1-9])[.)]\s*)?$/;
+const PASTED = /\[Pasted\s?(?:text|content)/i;
 const HAS_INPUT = /^[\s│┃]*[❯›▶▸➜>](?:\s|$)/;
 const EMPTY = /^[\s│┃─━╭╮╰╯└┘┌┐├┤▀▄█▌▏_-]*$/;
 /** Keys and numbers an agent shows under its input; they come and go while something is typed. */
@@ -59,7 +60,7 @@ export function withoutPrior(lines: string[], prior: string[]): string[] {
 }
 
 /** What stands above and below the input of a chat. */
-export type Asked = { above: string[]; below: string[]; menu: boolean };
+export type Asked = { above: string[]; below: string[]; menu: boolean; /** The number of the answer in a list that the text goes into. */ choice?: string };
 
 function around(lines: string[], first: number, last: number): { above: string[]; below: string[] } {
   const rows = (l: string[]) => l.map(plainRow).filter(Boolean);
@@ -70,16 +71,21 @@ function around(lines: string[], first: number, last: number): { above: string[]
  * The screen without the text that was just typed; undefined unless it is all that stands in the input, and the input
  * is the last one on the screen. A draft before or after it, or an input that shows only a part of it, does not count.
  */
-function typedInto(lines: string[], text: string): { lines: string[]; first: number; last: number } | undefined {
-  const r0 = lines.findLastIndex((l) => HAS_INPUT.test(l));
-  if (r0 < 0) return undefined;
-  const pasted = /^([\s│┃]*[❯›▶▸➜>]\s*(?:[1-9][.)]\s*)?)\[Pasted\s?(?:text|content)[^\]]*\][\s│┃█▌▏_]*$/i.exec(lines[r0]);
-  const p = pasted ? { r0, c0: pasted[1].length, r1: r0 } : places(lines, text).find((x) => x.r0 === r0);
-  if (!p || !INPUT.test(lines[r0].slice(0, p.c0))) return undefined;
+function typedInto(lines: string[], text: string, choice?: string): { lines: string[]; first: number; last: number } | undefined {
+  // Below the text no other input: a row of the text itself can begin like one (a quote).
+  const later = (r: number) => lines.slice(r + 1).some((l) => HAS_INPUT.test(l));
+  let p = places(lines, text).findLast((x) => INPUT.test(lines[x.r0].slice(0, x.c0)));
+  if (!p) {
+    const r0 = lines.findLastIndex((l) => HAS_INPUT.test(l));
+    const pasted = /^([\s│┃]*[❯›▶▸➜>]\s*(?:[1-9][.)]\s*)?)\[Pasted\s?(?:text|content)[^\]]*\][\s│┃█▌▏_]*$/i.exec(lines[r0] ?? '');
+    if (pasted) p = { r0, c0: pasted[1].length, r1: r0 };
+  }
+  // The number belongs to the list only when it stood there before; otherwise it is the draft of someone.
+  if (!p || later(p.r1) || INPUT.exec(lines[p.r0].slice(0, p.c0))?.[1] !== choice) return undefined;
   // A row right below it can be the rest of a draft.
   const next = lines[p.r1 + 1];
   if (next !== undefined && !EMPTY.test(next) && !/^[\s│┃]*[1-9][.)]\s/.test(next) && !HINT.test(next)) return undefined;
-  return { lines: without(lines, p), first: r0, last: p.r1 };
+  return { lines: without(lines, p), first: p.r0, last: p.r1 };
 }
 
 /** Whether this stands only in iAgentHub's own questions, or in a sign-in. */
@@ -188,10 +194,20 @@ export class AgentQuestionScreen {
     return this.readAt === this.version;
   }
 
-  /** What it asks now, for took(); undefined when it shows no input. */
+  /** Whether the text stands on the screen, or a paste. */
+  shows(text: string): boolean {
+    return places(this.lines, text).length > 0 || this.lines.some((l) => PASTED.test(l));
+  }
+
+  /** What it asks now, for took(); undefined when it shows no input that takes a text. */
   asked(): Asked | undefined {
     const at = this.lines.findLastIndex((l) => HAS_INPUT.test(l));
-    return at < 0 ? undefined : { ...around(this.lines, at, at), menu: !!this.current };
+    // A paste that stands there already is a draft: a new one could not be told from it.
+    if (at < 0 || this.lines.slice(at).some((l) => PASTED.test(l))) return undefined;
+    const round = around(this.lines, at, at);
+    const n = /^[\s│┃]*[❯›▶▸➜>]\s*([1-9])[.)]\s*[^\s│┃█▌▏_]/.exec(this.lines[at])?.[1];
+    const inList = n && (n === '1' ? round.below.some((r) => /^2[.)]/.test(r)) : round.above.some((r) => new RegExp(`^${Number(n) - 1}[.)]`).test(r)));
+    return { ...round, menu: !!this.current, choice: inList ? n : undefined };
   }
 
   /**
@@ -200,7 +216,7 @@ export class AgentQuestionScreen {
    */
   took(typed: string, was: Asked): boolean {
     if (!this.settled || (!was.menu && this.current)) return false;
-    const now = typedInto(this.lines, typed);
+    const now = typedInto(this.lines, typed, was.choice);
     if (!now || notFromAfar(withoutPrior(now.lines, this.prior))) return false;
     const { above, below } = around(now.lines, now.first, now.last);
     // The rows right above the input are the same ones; a long answer can push the first ones off the screen.

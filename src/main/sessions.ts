@@ -118,6 +118,8 @@ interface Entry {
   draft?: boolean;
   /** The unsent text in a Codex input is a message iAgentHub typed there: trying again only presses Enter. */
   hubDraft?: boolean;
+  /** The text of that draft: only the same message may be sent with it. */
+  hubText?: string;
   /** The first task this run was started with, until Claude reports it got it. */
   startPrompt?: string;
   /** Context window Claude Code reported. */
@@ -1758,6 +1760,9 @@ export class SessionManager extends EventEmitter {
     const proc = e?.proc;
     if (!e || !proc || !(this.running(id) || (starting && !this.atShell(id))) || !allowed()) return false;
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    // Another text of iAgentHub that was held back stands in its input: both would go together.
+    // Only Codex and Gemini tell for sure whether the same one went out, so only they may send it with another Enter.
+    if (e.draft && e.hubDraft && (agentOf(e.meta) === 'claude' || e.hubText !== text)) return false;
     e.typed = (e.typed ?? 0) + 1;
     if (esc) {
       proc.write('\x1b');
@@ -1793,7 +1798,11 @@ export class SessionManager extends EventEmitter {
     }
     for (let k = 0; k < 3; k++) {
       // Something asked in the meantime: Enter would answer it.
-      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id) || !allowed()) return false;
+      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id)) return false;
+      if (!allowed()) {
+        if (k === 0) this.leftIn(e, text);
+        return false;
+      }
       proc.write('\r');
       if (busy || !e.sawHook) {
         e.draft = false;
@@ -1811,6 +1820,13 @@ export class SessionManager extends EventEmitter {
     return false;
   }
 
+  /** The text stands in the input, typed by iAgentHub and not sent. */
+  private leftIn(e: Entry, text: string) {
+    e.draft = true;
+    e.hubDraft = true;
+    e.hubText = text;
+  }
+
   /**
    * Codex on Windows takes a paste in key by key, and an Enter that comes while it still does becomes a new line, so a
    * long message stayed in its input. Enter waits until its screen has been quiet for a moment, and is pressed again
@@ -1825,8 +1841,7 @@ export class SessionManager extends EventEmitter {
     // Typed by iAgentHub before and still in the input: it is not typed again.
     const again = !!(e.draft && e.hubDraft);
     if (!again) proc.write(asPaste(text));
-    e.draft = true;
-    e.hubDraft = true;
+    this.leftIn(e, text);
     let last = e.offset;
     let quietSince = Date.now();
     const t0 = Date.now();
@@ -1866,8 +1881,7 @@ export class SessionManager extends EventEmitter {
     const before = e.geminiPrompts ?? 0;
     const again = !!(e.draft && e.hubDraft);
     if (!again) proc.write(asPaste(text));
-    e.draft = true;
-    e.hubDraft = true;
+    this.leftIn(e, text);
     let last = e.offset;
     let quietSince = Date.now();
     const t0 = Date.now();
@@ -1993,6 +2007,8 @@ export class SessionManager extends EventEmitter {
       screen.readAgain();
       await new Promise((r) => setTimeout(r, 100));
     }
+    // It stays there after the question too: the next message must not go together with it.
+    if (e.proc === proc && e.typed === typed && screen.shows(text)) this.leftIn(e, text);
     return 'typed';
   }
 
