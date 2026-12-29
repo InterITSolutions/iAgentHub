@@ -569,21 +569,26 @@ function PeerRow({ p, busy, act, prefs, onPrefs }: { p: DevicePeer; busy: string
         <div className="set-desc">
           Servers that are ticked only on {p.name} run there, also when this computer has servers of its own; one that both have runs from here. iMonitoring that is not set up here is read there{p.online && !p.servesHere?.access && !p.servesHere?.imon ? `, once ${p.name} allows it (the switch above, on ${p.name})` : ''}.
         </div>
-        <div className="folder-row">
-          <Toggle
-            checked={!!p.allowControl}
-            label={`Let the Telegram and Discord of ${p.name} see the chats here and type into them`}
-            onChange={(v) => void act('allowControl', () => hub.devicesAllowControl(p.id, v))}
-          />
-          <span>Let the Telegram and Discord of {p.name} see the chats here and type into them</span>
-        </div>
+        {(['telegram', 'discord'] as const).map((via) => {
+          const app = via === 'telegram' ? 'Telegram' : 'Discord';
+          return (
+            <div className="folder-row" key={via}>
+              <Toggle
+                checked={via === 'telegram' ? !!p.allowControl : !!p.allowDiscord}
+                label={`Let the ${app} of ${p.name} see the chats here and type into them`}
+                onChange={(v) => void act('allowControl', () => hub.devicesAllowControl(p.id, v, via))}
+              />
+              <span>Let the {app} of {p.name} see the chats here and type into them</span>
+            </div>
+          );
+        })}
         <div className="set-desc">One bot for all your computers: the chats here show in its list, and their answers and questions come there.</div>
-        {p.online && ((p.useServices && (p.servesHere?.access || p.servesHere?.imon)) || p.controlHere) && (
+        {p.online && ((p.useServices && (p.servesHere?.access || p.servesHere?.imon)) || p.controlHere || p.discordHere) && (
           <div className="set-desc dev-main">
             {[
               p.useServices && p.servesHere?.access && `Agents here use the servers of ${p.name}`,
               p.useServices && p.servesHere?.imon && `read iMonitoring through ${p.name}`,
-              p.controlHere && `the chats of ${p.name} show in the Telegram here`,
+              (p.controlHere || p.discordHere) && `the chats of ${p.name} show in the ${[p.controlHere && 'Telegram', p.discordHere && 'Discord'].filter(Boolean).join(' and ')} here`,
             ].filter(Boolean).join('; ')}.
           </div>
         )}

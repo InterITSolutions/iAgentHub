@@ -90,7 +90,7 @@ import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, se
 import { CLAUDE_DIR, PROJECTS_DIR } from './paths';
 import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, PASTE_DIR, registerMediaScheme, saveForAgent } from './media';
 import { addFiles, attachFiles, dropFiles } from './attachments';
-import { DeviceManager, LeftClosed, type Collection, type ControlChat } from './devices/devices';
+import { DeviceManager, LeftClosed, type Collection, type ControlChat, type ControlVia } from './devices/devices';
 import { keepOnce } from './devices/syncdata';
 import type { MailSignature as Signature, SyncOptions } from '../shared/types';
 
@@ -133,7 +133,7 @@ let prompts: PromptStore;
 let roles: RoleStore;
 let telegram: TelegramManager;
 /** The main conversation of Telegram and Discord. */
-let phoneMain: PhoneMain | undefined;
+let phoneMains: PhoneMain[] = [];
 let discord: DiscordManager;
 let dictation: Dictation;
 let imon: IMonitoringManager | undefined;
@@ -218,6 +218,34 @@ function guardAskSeen(p: HookPayload, hubId: string) {
 function remoteApproval(id: string) {
   return approvalReason(id) || (guardAsks.has(id) ? 'iAgentHub asks you to confirm this' : undefined) || (!devices?.wrapped(id) && crossChecks?.list().some((c) => (c.author === id || c.reviewer === id) &&
     (c.status === 'checking' || c.status === 'failed')) ? 'Cross-check' : undefined);
+}
+
+/** What a chat shows now is answered only in iAgentHub: nothing is typed into it from a phone or another computer. */
+function typingLocked(id: string): boolean {
+  return typingHeld(id) || (manager.list().find((s) => s.id === id)?.status === 'waiting' && manager.onlyHere(id) !== false);
+}
+
+function typingHeld(id: string): boolean {
+  return guardAsks.has(id) || (manager.list().find((s) => s.id === id)?.status === 'waiting' && !!remoteApproval(id));
+}
+
+/** When text was typed from a phone or another computer: the Enter after it belongs to it, whatever its words are. */
+const typedFrom = new Map<string, number>();
+
+/** Types into a chat from a phone or another computer; false when what it shows is answered only here. */
+function typeFrom(id: string, data: string): boolean {
+  const ends = data === '\r' && Date.now() - (typedFrom.get(id) ?? 0) < 10_000;
+  typedFrom.delete(id);
+  if (ends ? typingHeld(id) : typingLocked(id)) return false;
+  if (data.length > 1) typedFrom.set(id, Date.now());
+  manager.write(id, data);
+  return true;
+}
+
+/** The main conversation of the phone needs iAgentHub's hooks: they refuse its tools and bring its answers. */
+function mainConversationHeld(agent: AgentKind): boolean {
+  if (prefs.data.hooksDisabled || hookServerError) return false;
+  return agent === 'claude' ? getHooksState().installed : agent === 'gemini' ? geminiHooksState(HOOK_PORT).installed : true;
 }
 
 async function withApproval<T>(id: string, reason: string, ask: () => Promise<T>) {
@@ -1198,19 +1226,27 @@ async function init() {
   llms.onChange((l) => send('hub:llms', l));
   dictation = new Dictation(path.join(hubDir, 'dictation.json'));
   dictation.onRun = () => send('hub:dictationStats', dictation.stats());
-  const phone: PhoneHandlers = {
+  // Each has its own permission for the chats of other computers, and a main conversation of its own.
+  const phoneFor = (via: ControlVia): PhoneHandlers => ({
     dictationReady: () => dictation.ready(),
-    transcribe: (audio, mime, name, seconds) => dictation.transcribe(audio, mime, name, { seconds, from: 'telegram' }),
+    transcribe: (audio, mime, name, seconds) => dictation.transcribe(audio, mime, name, { seconds, from: via }),
     // Chats of other computers that let this computer's Telegram see them come after the ones here.
-    list: () => [...manager.list().filter((s) => !s.phoneMain), ...(devices?.controlledChats() ?? []).map((x) => controlSession(x.peerId, x.peerName, x.chat))],
+    list: () => [...manager.list().filter((s) => !s.phoneMain), ...(devices?.controlledChats(via) ?? []).map((x) => controlSession(x.peerId, x.peerName, x.chat))],
     write: (id, data) => {
       const r = controlId(id);
-      if (r) void devices.controlType(r.peerId, r.id, data, false);
-      else manager.write(id, data);
+      if (r) return devices.controlType(r.peerId, r.id, data, false, via);
+      return typeFrom(id, data);
     },
     say: (id, text) => {
       const r = controlId(id);
-      return r ? devices.controlType(r.peerId, r.id, text, true) : manager.say(id, text);
+      if (r) return devices.controlType(r.peerId, r.id, text, true, via);
+      return typingLocked(id) ? Promise.resolve(false) : manager.say(id, text);
+    },
+    locked: async (id) => {
+      if (controlId(id)) return !!devices.controlledChats(via).find((x) => `rc:${x.peerId}:${x.chat.id}` === id)?.chat.locked;
+      // Its screen is read a moment after it starts to ask.
+      for (let i = 0; i < 8 && !typingHeld(id) && manager.onlyHere(id) === undefined; i++) await new Promise((r) => setTimeout(r, 250));
+      return typingLocked(id);
     },
     name: (s) => (controlId(s.id) ? s.name || 'Chat' : displayName(s)),
     where: (s) => (controlId(s.id) ? s.openOn : undefined),
@@ -1233,7 +1269,7 @@ async function init() {
         return (e as Error).message;
       }
     },
-    atShell: (id) => (controlId(id) ? !!devices.controlledChats().find((x) => `rc:${x.peerId}:${x.chat.id}` === id)?.chat.atShell : manager.atShell(id)),
+    atShell: (id) => (controlId(id) ? !!devices.controlledChats(via).find((x) => `rc:${x.peerId}:${x.chat.id}` === id)?.chat.atShell : manager.atShell(id)),
     today: async () => dailyText(await dailyOf(localDay(new Date()))),
     projects: async () => (await listProjects(fullPrefs().projectsRoot!)).sort((a, b) => b.mtime - a.mtime).map((p) => ({ name: p.name, path: p.path })),
     ownLlms: () => llms.all().map((l) => ({ id: l.id, name: l.name })),
@@ -1272,51 +1308,51 @@ async function init() {
       if (!name || (r ? name === 'No project' : inFolder(s.cwd, noProjectDir()))) return undefined;
       return r ? { name } : { name, path: path.resolve(s.cwd) };
     },
-  };
+  });
   const mainFile = path.join(hubDir, 'phone-main.json');
-  let mainChat: { id: string; count: number } | undefined;
+  const mainChats: Partial<Record<ControlVia, { id: string; count: number }>> = {};
   try {
-    const j = JSON.parse(fs.readFileSync(mainFile, 'utf8')) as { id?: unknown; count?: unknown };
-    if (typeof j.id === 'string') mainChat = { id: j.id, count: Number(j.count) || 0 };
+    const j = JSON.parse(fs.readFileSync(mainFile, 'utf8')) as Partial<Record<ControlVia, { id?: unknown; count?: unknown }>>;
+    for (const via of ['telegram', 'discord'] as const) if (typeof j[via]?.id === 'string') mainChats[via] = { id: j[via]!.id as string, count: Number(j[via]!.count) || 0 };
   } catch {
     /* none yet */
   }
-  const talk = new PhoneMain({
-    enabled: () => prefs.data.phoneMain !== false,
-    list: phone.list,
-    name: phone.name,
-    project: (s) => phone.projectOf(s)?.name,
-    projects: phone.projects!,
-    look: async (chat, p) => {
-      const u = new URL(p, 'http://iagenthub');
-      if (u.pathname === '/today') return phone.today();
-      const me = manager.list().find((x) => x.id === chat);
-      if (!me || !['/notes', '/notes/chats', '/notes/chat', '/notes/projects'].includes(u.pathname)) return 'That can not be looked up here.';
-      return (await readNotes(me, u.pathname, u.searchParams)).text;
-    },
-    create: (prompt) => {
-      const agent = asAgent(fullPrefs().defaultAgent);
-      return manager.create({ cwd: noProjectDir(), agent, model: agent === 'claude' ? 'sonnet' : undefined, name: 'Main conversation (phone)', prompt, phoneMain: true, cols: 140, rows: 38 });
-    },
-    find: (id) => manager.list().find((x) => x.id === id && x.phoneMain),
-    say: (id, text) => manager.say(id, text),
-    reopen: phone.reopen,
-    interrupt: (id) => void manager.interrupt(id),
-    close: (id) => manager.kill(id),
-    remove: (id) => manager.remove(id),
-    saved: () => mainChat,
-    save: (v) => {
-      mainChat = v;
-      fs.writeFile(mainFile, JSON.stringify(v), () => {});
-    },
-  });
-  phoneMain = talk;
-  telegram = new TelegramManager(path.join(hubDir, 'telegram.json'), { ...phone, main: (text) => talk.ask(text) });
-  discord = new DiscordManager(path.join(hubDir, 'discord.json'), {
-    ...phone,
-    main: (text) => talk.ask(text),
-    transcribe: (audio, mime, name, seconds) => dictation.transcribe(audio, mime, name, { seconds, from: 'discord' }),
-  });
+  const withMain = (via: ControlVia) => {
+    const phone = phoneFor(via);
+    const talk = new PhoneMain({
+      enabled: () => prefs.data.phoneMain !== false && mainConversationHeld(asAgent(fullPrefs().defaultAgent)),
+      list: phone.list,
+      name: phone.name,
+      project: (s) => phone.projectOf(s)?.name,
+      projects: phone.projects!,
+      look: async (chat, p) => {
+        const u = new URL(p, 'http://iagenthub');
+        if (u.pathname === '/today') return phone.today();
+        const me = manager.list().find((x) => x.id === chat);
+        if (!me || !['/notes', '/notes/chats', '/notes/chat', '/notes/projects'].includes(u.pathname)) return 'That can not be looked up here.';
+        return (await readNotes(me, u.pathname, u.searchParams)).text;
+      },
+      create: (prompt) => {
+        const agent = asAgent(fullPrefs().defaultAgent);
+        return manager.create({ cwd: noProjectDir(), agent, model: agent === 'claude' ? 'sonnet' : undefined, name: `Main conversation (${via === 'telegram' ? 'Telegram' : 'Discord'})`, prompt, phoneMain: true, cols: 140, rows: 38 });
+      },
+      find: (id) => manager.list().find((x) => x.id === id && x.phoneMain),
+      say: (id, text) => manager.say(id, text),
+      reopen: phone.reopen,
+      interrupt: (id) => void manager.interrupt(id),
+      close: (id) => manager.kill(id),
+      remove: (id) => manager.remove(id),
+      saved: () => mainChats[via],
+      save: (v) => {
+        mainChats[via] = v;
+        fs.writeFile(mainFile, JSON.stringify(mainChats), () => {});
+      },
+    });
+    phoneMains.push(talk);
+    return { ...phone, main: (text: string) => talk.ask(text) };
+  };
+  telegram = new TelegramManager(path.join(hubDir, 'telegram.json'), withMain('telegram'));
+  discord = new DiscordManager(path.join(hubDir, 'discord.json'), withMain('discord'));
   discord.on('changed', (d: DiscordState) => send('hub:discord', d));
   discord.on('linked', (who: string, server: string) => {
     showNotice('Discord linked', `${who} can now talk to your chats in the server ${server}. If this was not you, press Remove in Settings → Discord.`);
@@ -1784,8 +1820,8 @@ async function init() {
           reason: /create_draft$/i.test(tool) ? 'iAgentHub: this saves a Gmail draft with your signature.' : 'iAgentHub: this sends an email with your signature. Check the recipients, subject and text first.',
           updatedInput: mail,
         };
-      const g = guardToolUse(p, [...service.protectedWorkerFiles(), ...access.protectedFiles(), ...(imon?.protectedFiles() ?? []), triggerFile, triggerFile + '.tmp'], [
-        ...['prefs.json', 'telegram.json', 'discord.json', 'phone-main.json', 'teams.json', 'chats.json', 'conversations.json', 'workflows.json', 'schedules.json', 'roles.json'].map((f) => path.join(storage.hubDataDir, f)),
+      const g = guardToolUse(p, [...service.protectedWorkerFiles(), ...access.protectedFiles(), ...(imon?.protectedFiles() ?? []), ...['telegram.json', 'discord.json'].map((f) => path.join(storage.hubDataDir, f)), triggerFile, triggerFile + '.tmp'], [
+        ...['prefs.json', 'phone-main.json', 'teams.json', 'chats.json', 'conversations.json', 'workflows.json', 'schedules.json', 'roles.json'].map((f) => path.join(storage.hubDataDir, f)),
         localRuns, localTriggers,
       ]);
       // A refusal ends it here; a question still lets the checks below refuse, so the strictest answer wins.
@@ -1898,7 +1934,10 @@ async function init() {
     pokeTimer = setTimeout(() => devices.poke(), 1500);
   });
   let dataLogged = 0;
-  manager.on('question', (id: string) => devices.chatStatus(id, false));
+  manager.on('question', (id: string) => {
+    devices.chatStatus(id, false);
+    devices.pushControl();
+  });
   manager.on('data', (c: DataChunk) => {
     if (debug && dataLogged++ < 60) console.log('[pty]', c.id.slice(0, 8), c.start, JSON.stringify(c.data.slice(0, 120)));
     send('hub:data', c);
@@ -2204,7 +2243,7 @@ function controlId(id: string): { peerId: string; id: string } | undefined {
 }
 
 function controlChatOf(s: HubSession): ControlChat {
-  return { id: s.id, name: displayName(s), agent: asAgent(s.agent), status: s.status, cwd: s.worktreePath || s.cwd, atShell: manager.atShell(s.id) };
+  return { id: s.id, name: displayName(s), agent: asAgent(s.agent), status: s.status, cwd: s.worktreePath || s.cwd, atShell: manager.atShell(s.id), locked: typingLocked(s.id) };
 }
 
 /** Approvals end when their chat closes: chats here, and chats of other computers whose server requests run here. */
@@ -2270,8 +2309,10 @@ function wireMainComputer() {
   devices.control = {
     list: () => manager.list().filter((s) => s.managed && s.alive).map(controlChatOf),
     alive: () => manager.list().filter((s) => s.managed && s.alive).map((s) => s.id),
-    write: (id, data) => manager.write(id, data),
-    say: (id, text) => manager.say(id, text),
+    write: (id, data) => {
+      if (!typeFrom(id, data)) throw new Error('That chat asks something that is answered only on its own computer.');
+    },
+    say: (id, text) => (typingLocked(id) ? Promise.resolve(false) : manager.say(id, text)),
   };
   // Server requests from chats here that wait on the main computer: shown here too.
   devices.on('svc-pending', (peerId: string, list: AccessRequest[]) => {
@@ -2303,7 +2344,9 @@ function wireMainComputer() {
   devices.on('services-off', () => keepApprovals());
   devices.on('control-event', (peerId: string, c: ControlChat, kind: 'waiting' | 'done' | 'error', title: string, body: string) => {
     const name = devices.getState().peers.find((p) => p.id === peerId)?.name ?? 'other computer';
-    toPhones(controlSession(peerId, name, c), kind, `${title} (on ${name})`, body);
+    const s = controlSession(peerId, name, c);
+    if (devices.controls(peerId, 'telegram')) telegram.notify(s, kind, `${title} (on ${name})`, body, anyFocused());
+    if (devices.controls(peerId, 'discord')) discord.notify(s, kind, `${title} (on ${name})`, body, anyFocused());
   });
   imon?.on('changed', () => devices.sendServices());
   devices.sendServices();
@@ -3453,7 +3496,7 @@ async function telegramStart(o: NewChatAsk): Promise<{ id: string; label: string
 async function phoneStart(folder: string | undefined, agent: AgentKind | undefined, task: string, files: string[]): Promise<string> {
   const cwd = folder ?? noProjectDir();
   const root = manager.filesRoot();
-  const a = files.length ? await attachFiles(root, files, undefined, PASTE_DIR, task) : undefined;
+  const a = files.length ? await attachFiles(root, files, undefined, path.dirname(files[0]), task) : undefined;
   try {
     return manager.create({ id: a?.id, cwd, agent: agent ?? asAgent(fullPrefs().defaultAgent), prompt: (a?.prompt ?? task).trim() || undefined, cols: 140, rows: 38 });
   } catch (e) {
@@ -3488,7 +3531,7 @@ function onStatus(s: HubSession, prev: string) {
   chats?.onStatus(s, prev);
   crossChecks?.onStatus(s, prev);
   // The main conversation of the phone answers there; it is no chat of its own to be told about.
-  if (s.phoneMain) return phoneMain?.onStatus(s, prev);
+  if (s.phoneMain) return phoneMains.forEach((m) => m.onStatus(s, prev));
   telegram?.status(s);
   discord?.status(s);
   const waiting = manager.list().filter((x) => x.status === 'waiting').length;
@@ -4077,7 +4120,7 @@ function registerIpc() {
   ipcMain.handle('hub:devicesAllowChats', (_e, peerId: string, allow: boolean) => devices.allowChats(peerId, allow));
   ipcMain.handle('hub:devicesAllowAnswers', (_e, peerId: string, allow: boolean) => devices.allowAnswers(peerId, allow));
   ipcMain.handle('hub:devicesAllowServices', (_e, peerId: string, allow: boolean) => devices.allowServices(String(peerId), allow === true));
-  ipcMain.handle('hub:devicesAllowControl', (_e, peerId: string, allow: boolean) => devices.allowControl(String(peerId), allow === true));
+  ipcMain.handle('hub:devicesAllowControl', (_e, peerId: string, allow: boolean, via: unknown) => devices.allowControl(String(peerId), allow === true, via === 'discord' ? 'discord' : 'telegram'));
   ipcMain.handle('hub:devicesPleaseShareAccounts', (_e, peerId: string) => devices.pleaseShareAccounts(String(peerId)));
   ipcMain.handle('hub:devicesShareAccounts', (_e, peerId: string, share: boolean) => devices.shareAccounts(String(peerId), share === true));
   ipcMain.handle('hub:devicesUseServices', (_e, peerId: string, use: boolean) => devices.useServices(String(peerId), use === true));

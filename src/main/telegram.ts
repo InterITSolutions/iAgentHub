@@ -1,6 +1,5 @@
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { randomBytes, randomInt } from 'node:crypto';
 import { safeStorage } from 'electron';
@@ -10,9 +9,10 @@ import type { AccessChoice, AccessRequest, AgentKind, HubSession, TelegramState 
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 import {
   PHONE_CHOICES, Lines, choiceDone, cutAt, fullName, inOrder, likely, mainWord, one, parseMoveHere, parseNewChat, pickChat, plain, questionOf, safeName, statusMark,
-  type PhoneHandlers, type PhoneKind,
+  staged, LOCKED, type PhoneHandlers, type PhoneKind,
 } from './phones';
 import type { MainAnswer } from './phoneMain';
+import { secureStore } from './keystore';
 
 interface Saved {
   /** The bot token, encrypted by the operating system (base64), or plain when it can not encrypt. */
@@ -49,10 +49,11 @@ type TgMessage = {
   document?: TgFile;
   video?: TgFile;
   photo?: TgFile[];
+  reply_to_message?: { message_id: number };
   chat: { id: number; type: string; first_name?: string; username?: string };
 };
 /** A message as it is worked with: what it says, its files, and the topic it stands in (none: the main one). */
-type Said = { id: number; topic?: number; text: string; files: TgFile[] };
+type Said = { id: number; topic?: number; to?: number; text: string; files: TgFile[] };
 type TgButton = { text: string; callback_data?: string; url?: string; style?: 'primary' | 'success' | 'danger' };
 type Query = { id: string; data?: string; from?: { id: number }; message?: { message_id: number; message_thread_id?: number; chat?: { id: number } } };
 type Update = { update_id: number; message?: TgMessage; callback_query?: Query; stopped_message_generation?: { chat?: { id: number }; draft_id?: number } };
@@ -75,7 +76,7 @@ const MAX_FILE = 20 * 1024 * 1024;
 const DEFAULT_EVENTS: TelegramState['events'] = { waiting: true, done: true, error: true, scheduled: true };
 /** The colours Telegram has for topics; a project always gets the same one. */
 const COLOURS = [7322096, 16766590, 13338331, 9367192, 16749490, 16478047];
-const NO_TOPICS = 'Topics are off for this bot, so all chats would stand in one conversation. In Telegram open @BotFather, choose your bot, turn on topics in private chats, then press Try again.';
+const NO_TOPICS = 'Topics are off for this bot, so all chats would stand in one conversation. In Telegram open @BotFather, choose your bot, turn on topics in private chats, then press Try again. Until then, reply to a message of a chat to write to that chat.';
 const HELP =
   'This is where you talk to iAgentHub.\n\n' +
   'Each chat has a topic of its own. Write or speak in it and it goes to that chat; no numbers, no commands. Tap a notification and you are in the right one.\n\n' +
@@ -115,6 +116,11 @@ export class TelegramManager extends EventEmitter {
   private renames = new Map<string, NodeJS.Timeout>();
   /** Chats written to from here that owe an answer: it comes whatever the notification settings say. */
   private awaiting = new Map<string, { topic?: number; message?: number; at: number; draft: number; typing?: NodeJS.Timeout }>();
+  /** Chats that are being started from here, and what one said before this knew its id. */
+  private starting = 0;
+  private early = new Map<string, { kind: PhoneKind; title: string; body: string; sent: boolean }>();
+  /** Without topics: messages of a chat, so a reply to one goes to that chat. */
+  private said = new Map<number, string>();
   /** Buttons that wait: key → what they do. */
   private asks = new Map<string, { chat: string; question: string; choices: string[]; message: number; text: string; entities: Entity[] }>();
   private longs = new Map<string, { text: string; at: number; message: number; topic?: number }>();
@@ -161,7 +167,7 @@ export class TelegramManager extends EventEmitter {
       onlyAway: d.onlyAway !== false,
       allowReplies: d.allowReplies !== false,
       approvals: this.approvalsOn(),
-      secure: safeStorage.isEncryptionAvailable(),
+      secure: secureStore(),
       noTopics: !!this.noTopics,
       error: this.noTopics ?? this.lastError,
       lastSent: this.lastSent,
@@ -191,7 +197,7 @@ export class TelegramManager extends EventEmitter {
 
   /** Allowed by the user here, for the chat linked now: text written into the file by something else does not count. */
   private approvalsOn(): boolean {
-    if (!this.data.approvalsKey || !this.data.chatId || !safeStorage.isEncryptionAvailable()) return false;
+    if (!this.data.approvalsKey || !this.data.chatId || !secureStore()) return false;
     try {
       const k = JSON.parse(safeStorage.decryptString(Buffer.from(this.data.approvalsKey, 'base64'))) as { approvals?: boolean; chat?: number };
       return k.approvals === true && k.chat === this.data.chatId;
@@ -238,7 +244,7 @@ export class TelegramManager extends EventEmitter {
 
   set(patch: Partial<Pick<TelegramState, 'enabled' | 'events' | 'onlyAway' | 'allowReplies' | 'approvals'>>): TelegramState {
     if (typeof patch.approvals === 'boolean') {
-      if (patch.approvals && !safeStorage.isEncryptionAvailable()) throw new Error('This system can not seal the setting, so server access can not be approved from Telegram here.');
+      if (patch.approvals && !secureStore()) throw new Error('This system can not seal the setting, so server access can not be approved from Telegram here.');
       this.data.approvalsKey =
         patch.approvals && this.data.chatId ? safeStorage.encryptString(JSON.stringify({ approvals: true, chat: this.data.chatId })).toString('base64') : undefined;
       // Buttons sent before stop working.
@@ -464,9 +470,16 @@ export class TelegramManager extends EventEmitter {
       const topic = await this.topicOf(s).catch((e) => void this.fail(e));
       const head = topic ? '' : `${fullName(this.h, s)}\n`;
       const id = await this.post(head + text, { ...o, topic, entities: o.entities?.map((e) => ({ ...e, offset: e.offset + head.length })) });
-      if (id !== 'gone') return id ? { message: id, topic } : undefined;
+      if (id === 'gone') continue;
+      if (id && !topic) this.ofChat(id, s.id);
+      return id ? { message: id, topic } : undefined;
     }
     return undefined;
+  }
+
+  private ofChat(message: number, chat: string) {
+    this.said.set(message, chat);
+    if (this.said.size > 2000) this.said.delete(this.said.keys().next().value!);
   }
 
   private async toMain(text: string, o: { reply?: number; rows?: TgButton[][]; entities?: Entity[] } = {}): Promise<number | undefined> {
@@ -549,10 +562,14 @@ export class TelegramManager extends EventEmitter {
       this.quiet(s.id);
       if (kind !== 'waiting') this.awaiting.delete(s.id);
     } else {
-      if (!st.enabled || !st.events[kind] || (st.onlyAway && appFocused)) return;
+      if (!st.enabled || !st.events[kind] || (st.onlyAway && appFocused)) {
+        if (this.starting) this.early.set(s.id, { kind, title, body, sent: false });
+        return;
+      }
       const key = `${s.id}:${kind}`;
       if (Date.now() - (this.recent.get(key) ?? 0) < 15_000) return;
       this.recent.set(key, Date.now());
+      if (this.starting) this.early.set(s.id, { kind, title, body, sent: true });
     }
     void this.lines.run(s.id, async () => {
       const topic = await this.topicOf(s).catch(() => undefined);
@@ -575,7 +592,7 @@ export class TelegramManager extends EventEmitter {
     if (q === null) return;
     const replies = this.data.allowReplies !== false;
     if (!q || !replies) {
-      await this.toChat(s, `${head}${cutAt(visible(body), 3000)[0]}${replies ? '\n\nAnswer here; a single key such as 1 or y is pressed as it is.' : ''}`, { reply });
+      await this.toChat(s, `${head}${cutAt(visible(body), 3000)[0]}${!replies ? '' : (await this.h.locked(s.id)) ? '\n\nAnswer this one in iAgentHub.' : `\n\nAnswer ${this.topicsOn ? 'here' : 'with a reply to this message'}; a single key such as 1 or y is pressed as it is.`}`, { reply });
       return;
     }
     const above = visible(q.above).trim();
@@ -913,7 +930,7 @@ export class TelegramManager extends EventEmitter {
     const files = [raw.photo?.at(-1), raw.document, raw.video].filter((f): f is TgFile => !!f);
     const voice = raw.voice ?? (raw.caption ? undefined : raw.audio);
     if (raw.audio && !voice) files.push(raw.audio);
-    const m: Said = { id: raw.message_id, topic: raw.message_thread_id, text: (raw.text ?? raw.caption ?? '').trim(), files };
+    const m: Said = { id: raw.message_id, topic: raw.message_thread_id, to: raw.reply_to_message?.message_id, text: (raw.text ?? raw.caption ?? '').trim(), files };
     const go = (x: Said) => void this.lines.run(`in:${x.topic ?? 0}`, () => this.onSaid(x, voice)).catch((e: Error) => console.warn('[telegram]', e.message));
     if (!raw.media_group_id) return go(m);
     const had = this.albums.get(raw.media_group_id);
@@ -924,7 +941,7 @@ export class TelegramManager extends EventEmitter {
   }
 
   private async onSaid(m: Said, voice?: TgFile): Promise<void> {
-    const chat = m.topic ? Object.entries(this.data.topics ?? {}).find(([, t]) => t.id === m.topic)?.[0] : undefined;
+    const chat = (m.topic ? Object.entries(this.data.topics ?? {}).find(([, t]) => t.id === m.topic)?.[0] : undefined) ?? (m.to ? this.said.get(m.to) : undefined);
     const word = chat && !/^\//.test(m.text) ? undefined : mainWord(m.text);
     if (word === 'help') return void (await this.back(m, HELP, { reply: false }));
     if (word === 'list') return this.sendList(m);
@@ -961,8 +978,7 @@ export class TelegramManager extends EventEmitter {
     if (ask) {
       try {
         if (m.files.length) throw new Error('start it first, then send the files in its topic.');
-        const r = await this.h.startChat!(ask);
-        await this.started(r.id, m, !!ask.task);
+        await this.begin(m, !!ask.task, async () => (await this.h.startChat!(ask)).id);
       } catch (e) {
         await this.back(m, `The chat was not started: ${(e as Error).message}`);
       }
@@ -1039,19 +1055,42 @@ export class TelegramManager extends EventEmitter {
 
   private async start(m: Said, task: string, agent: AgentKind | undefined, folder: string | undefined) {
     try {
-      await this.started(await this.h.startIn(folder, agent, task, await this.fetchFiles(m)), m, true);
+      await this.begin(m, true, () => this.withFiles(m, (files) => this.h.startIn(folder, agent, task, files)));
     } catch (e) {
       await this.back(m, `The chat was not started: ${(e as Error).message}`);
     }
   }
 
+  /** Starts a chat and says so. What it answers before its place here is ready is kept, not lost. */
+  private async begin(m: Said, task: boolean, go: () => Promise<string>) {
+    this.starting++;
+    let shown: Promise<void> | undefined;
+    try {
+      shown = this.started(await go(), m, task);
+    } finally {
+      if (!--this.starting) this.early.clear();
+    }
+    await shown;
+  }
+
   private async started(id: string, m: Said, task: boolean) {
     const s = this.h.list().find((x) => x.id === id);
     if (!s) return;
+    const early = this.early.get(id);
+    this.early.delete(id);
+    // It owes an answer from now on, also while its topic is still being made.
+    const owes = { at: Date.now(), draft: 0 } as { topic?: number; message?: number; at: number; draft: number };
+    if (task && !(early?.sent && early.kind !== 'waiting')) this.awaiting.set(id, owes);
+    await this.lines.run(id, () => this.introduce(s, m, task));
+    if (early && !early.sent) return this.notify(s, early.kind, early.title, early.body, false);
+    const now = this.h.list().find((x) => x.id === id);
+    if (this.awaiting.get(id) === owes && now?.alive && now.status !== 'waiting' && now.status !== 'error') this.waitFor(id, this.data.topics?.[id]?.id);
+  }
+
+  private async introduce(s: HubSession, m: Said, task: boolean) {
     const said = await this.toChat(s, `${AGENT_LABEL[asAgent(s.agent)]} ${task ? 'is on it. The answer comes here.' : 'is ready. Write here what it should do.'}`);
     const to = this.link(said?.topic);
     await this.back(m, `Started: ${fullName(this.h, s)}`, { rows: to ? [[{ text: 'Open it', url: to }]] : undefined });
-    if (task && s.alive) this.waitFor(id, said?.topic);
   }
 
   private async offerOpen(chat: string, s: HubSession | undefined, m: Said) {
@@ -1128,17 +1167,18 @@ export class TelegramManager extends EventEmitter {
     return data;
   }
 
-  /** Files of a message, in a folder of their own until the chat has its copies. */
-  private async fetchFiles(m: Said): Promise<string[]> {
-    if (!m.files.length) return [];
-    const dir = path.join(os.tmpdir(), 'iAgentHub', 'pasted', `telegram-${randomBytes(8).toString('hex')}`);
-    await fs.promises.mkdir(dir, { recursive: true });
+  /** Files of a message, for as long as the chat takes its copies. */
+  private withFiles<T>(m: Said, use: (files: string[]) => Promise<T>): Promise<T> {
+    return m.files.length ? staged((dir) => this.fetchFiles(m, dir), use) : use([]);
+  }
+
+  private async fetchFiles(m: Said, dir: string): Promise<string[]> {
     const out: string[] = [];
     for (const [i, f] of m.files.slice(0, 10).entries()) {
       // Pictures come without a name.
       const name = safeName(f.file_name ?? `picture-${i + 1}.${f.mime_type?.startsWith('video') ? 'mp4' : 'jpg'}`, i);
       const to = path.join(dir, out.some((x) => path.basename(x).toLowerCase() === name.toLowerCase()) ? `${i + 1}-${name}` : name);
-      await fs.promises.writeFile(to, await this.fetchFile(f));
+      await fs.promises.writeFile(to, await this.fetchFile(f), { mode: 0o600 });
       out.push(to);
     }
     return out;
@@ -1156,11 +1196,11 @@ export class TelegramManager extends EventEmitter {
         await no(this.h.stop(x.id) ? 'Stopped. It waits for you.' : 'It could not be stopped from here.');
         return;
       }
+      if (await this.h.locked(x.id)) return void (await no(LOCKED));
       let body = text;
       try {
-        const files = await this.fetchFiles(m);
-        if (files.length) {
-          const paths = await this.h.giveFiles(x.id, files);
+        if (m.files.length) {
+          const paths = await this.withFiles(m, (files) => this.h.giveFiles(x.id, files));
           body = `${text || 'Look at the files I added.'}\n\nFiles I added for this:\n${paths.map((p) => `- ${p}`).join('\n')}`;
         }
       } catch (e) {
@@ -1168,10 +1208,11 @@ export class TelegramManager extends EventEmitter {
       }
       const reply = here ? m.id : undefined;
       // A single key (a menu choice) is pressed as it is. An answer to a question it shows is typed in and confirmed.
-      if (/^[0-9a-zA-Z]$/.test(body) && x.status === 'waiting') this.h.write(x.id, body);
-      else if (x.status === 'waiting') {
-        this.h.write(x.id, asPaste(body));
-        setTimeout(() => !this.h.atShell(x.id) && this.h.write(x.id, '\r'), 400 + Math.min(4000, body.length * 2));
+      if (await this.h.locked(x.id)) return void (await no(LOCKED));
+      if (x.status === 'waiting') {
+        const key = /^[0-9a-zA-Z]$/.test(body);
+        if (!(await this.h.write(x.id, key ? body : asPaste(body)))) return void (await no('It was not typed: the question is answered only on its own computer, or the chat does not ask any more. Look in iAgentHub.'));
+        if (!key) setTimeout(() => !this.h.atShell(x.id) && void this.h.write(x.id, '\r'), 400 + Math.min(4000, body.length * 2));
       } else {
         this.waitFor(x.id, topic, reply);
         if (await this.h.say(x.id, body)) return;

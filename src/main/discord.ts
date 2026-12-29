@@ -1,6 +1,5 @@
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { safeStorage } from 'electron';
@@ -10,13 +9,14 @@ import type { AccessChoice, AccessRequest, AgentKind, DiscordState, HubSession }
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 import {
   PHONE_CHOICES, Lines, choiceDone, cutAt, inOrder, likely, mainWord, one, parseNewChat, pickChat, plain, questionOf, safeName, statusMark,
-  type PhoneHandlers, type PhoneKind,
+  staged, LOCKED, type PhoneHandlers, type PhoneKind,
 } from './phones';
 import type { MainAnswer } from './phoneMain';
+import { secureStore } from './keystore';
 import { DiscordError, DiscordGateway, discordCall, discordFile, type DiscordFile } from './discordApi';
 
 interface Saved {
-  /** The bot token, encrypted by the operating system (base64), or plain when it can not encrypt. */
+  /** The bot token, encrypted by the operating system (base64). */
   token?: string;
   encrypted?: boolean;
   appId?: string;
@@ -45,7 +45,8 @@ type Attachment = { id: string; filename: string; size: number; url: string; con
 type Message = { id: string; channel_id: string; guild_id?: string; content?: string; author?: User; webhook_id?: string; type?: number; attachments?: Attachment[] };
 type Interaction = { id: string; token: string; type: number; guild_id?: string; channel_id?: string; member?: { user?: User }; message?: { id: string }; data?: { custom_id?: string } };
 type Channel = { id: string; type?: number; guild_id?: string; name?: string };
-type Guild = { id: string; name?: string; owner_id?: string; channels?: Channel[]; threads?: Channel[]; unavailable?: boolean };
+type Guild = { id: string; name?: string; owner_id?: string; channels?: Channel[]; threads?: Channel[]; roles?: Role[]; unavailable?: boolean };
+type Role = { id: string; name?: string; permissions?: string; tags?: { bot_id?: string } };
 type Button = { type: 2; style: number; label: string; custom_id?: string; url?: string };
 type Row = { type: 1; components: Button[] };
 
@@ -106,6 +107,17 @@ export class DiscordManager extends EventEmitter {
   private oks = new Map<string, { runId: string; step: number; channel: string; message: string; text: string }>();
   private setting?: Promise<void>;
 
+  /** Chats that are being started from here, and what one said before this knew its id. */
+  private starting = 0;
+  private early = new Map<string, { kind: PhoneKind; title: string; body: string; sent: boolean }>();
+  /** The servers the bot is in, as this connection told. */
+  private guilds = new Map<string, Guild>();
+  /** On this connection the server was seen to be the user's, with nobody else who sees everything in it. */
+  private sure = false;
+  /** Why nothing goes to the server now. */
+  private wrong?: string;
+  private waiters: ((ok: boolean) => void)[] = [];
+
   constructor(
     private file: string,
     private h: PhoneHandlers & { main?(text: string): Promise<MainAnswer | undefined> },
@@ -137,8 +149,8 @@ export class DiscordManager extends EventEmitter {
       onlyAway: d.onlyAway !== false,
       allowReplies: d.allowReplies !== false,
       approvals: this.approvalsOn(),
-      secure: safeStorage.isEncryptionAvailable(),
-      error: this.lastError,
+      secure: secureStore(),
+      error: this.wrong ?? this.lastError,
       lastSent: this.lastSent,
     };
   }
@@ -158,7 +170,7 @@ export class DiscordManager extends EventEmitter {
   }
 
   private approvalsOn(): boolean {
-    if (!this.data.approvalsKey || !this.data.ownerId || !this.data.guildId || !safeStorage.isEncryptionAvailable()) return false;
+    if (!this.data.approvalsKey || !this.data.ownerId || !this.data.guildId || !secureStore()) return false;
     try {
       const k = JSON.parse(safeStorage.decryptString(Buffer.from(this.data.approvalsKey, 'base64'))) as { approvals?: boolean; owner?: string; guild?: string };
       return k.approvals === true && k.owner === this.data.ownerId && k.guild === this.data.guildId;
@@ -169,7 +181,7 @@ export class DiscordManager extends EventEmitter {
 
   private token(): string | undefined {
     const t = this.data.token;
-    if (!t || !this.data.encrypted) return t;
+    if (!t || !this.data.encrypted || !secureStore()) return undefined;
     try {
       return safeStorage.decryptString(Buffer.from(t, 'base64'));
     } catch {
@@ -178,6 +190,7 @@ export class DiscordManager extends EventEmitter {
   }
 
   async setToken(raw: string): Promise<DiscordState> {
+    if (!secureStore()) throw new Error('This computer can not keep the token safely (no system key store), so Discord can not be set up here.');
     const token = String(raw ?? '').trim().replace(/^Bot\s+/i, '');
     if (!TOKEN_RE.test(token)) throw new Error('That does not look like a bot token. In the Developer Portal open your application → Bot → Reset Token, and copy what it shows.');
     const app = await discordCall<{ id: string; name?: string; flags?: number; owner?: User; team?: unknown }>(token, 'GET', '/applications/@me');
@@ -188,15 +201,13 @@ export class DiscordManager extends EventEmitter {
         throw new Error('Turn on Message Content Intent first: Developer Portal → your application → Bot → Privileged Gateway Intents, and save. Then connect again.');
       });
     const me = await discordCall<User>(token, 'GET', '/users/@me');
-    const secure = safeStorage.isEncryptionAvailable();
-    if (!secure && process.argv.includes('--headless-worker')) throw new Error('The worker needs an unlocked OS key store.');
     this.disconnect();
     const same = this.data.appId === app.id && this.data.ownerId === app.owner.id;
     this.data = {
       // A new token of the same bot keeps its channels; another bot starts anew and never gets the right to approve.
       ...(same ? this.data : { events: this.data.events, onlyAway: this.data.onlyAway, allowReplies: this.data.allowReplies }),
-      token: secure ? safeStorage.encryptString(token).toString('base64') : token,
-      encrypted: secure,
+      token: safeStorage.encryptString(token).toString('base64'),
+      encrypted: true,
       appId: app.id,
       botName: me.username,
       ownerId: app.owner.id,
@@ -211,7 +222,7 @@ export class DiscordManager extends EventEmitter {
 
   set(patch: Partial<Pick<DiscordState, 'enabled' | 'events' | 'onlyAway' | 'allowReplies' | 'approvals'>>): DiscordState {
     if (typeof patch.approvals === 'boolean') {
-      if (patch.approvals && !safeStorage.isEncryptionAvailable()) throw new Error('This system can not seal the setting, so server access can not be approved from Discord here.');
+      if (patch.approvals && !secureStore()) throw new Error('This system can not seal the setting, so server access can not be approved from Discord here.');
       this.data.approvalsKey =
         patch.approvals && this.data.ownerId && this.data.guildId
           ? safeStorage.encryptString(JSON.stringify({ approvals: true, owner: this.data.ownerId, guild: this.data.guildId })).toString('base64')
@@ -234,6 +245,7 @@ export class DiscordManager extends EventEmitter {
 
   async test(): Promise<DiscordState> {
     if (!this.data.mainId) throw new Error('Add the bot to your server first.');
+    if (!this.sure) throw new Error(this.wrong ?? 'Discord is not connected now. Try again in a moment.');
     this.lastError = undefined;
     const id = await this.post(this.data.mainId, `<@${this.data.ownerId}> This is a test from iAgentHub.`, { ping: true });
     if (!id) throw new Error(this.lastError ?? 'It was not sent.');
@@ -265,6 +277,10 @@ export class DiscordManager extends EventEmitter {
   // ---------- the connection ----------
 
   private disconnect() {
+    this.wrong = undefined;
+    this.guilds.clear();
+    this.seen(false);
+    this.early.clear();
     this.gw?.removeAllListeners();
     this.gw?.stop();
     this.gw = undefined;
@@ -288,6 +304,7 @@ export class DiscordManager extends EventEmitter {
       this.changed();
     });
     gw.on('down', () => {
+      this.sure = false;
       if (this.up) {
         this.up = false;
         this.changed();
@@ -306,10 +323,29 @@ export class DiscordManager extends EventEmitter {
   }
 
   private async onEvent(name: string, d: unknown): Promise<void> {
-    if (name === 'GUILD_CREATE') return this.onGuild(d as Guild);
+    // A new connection tells about each server again; one that went on has told what changed before this.
+    if (name === 'READY') return this.guilds.clear();
+    if (name === 'RESUMED') return void (this.data.guildId && this.guilds.has(this.data.guildId) && !this.wrong && this.seen(true));
+    if (name === 'GUILD_CREATE') {
+      this.guilds.set((d as Guild).id, d as Guild);
+      return this.onGuild(d as Guild, true);
+    }
+    // Who owns it, or who may see everything in it, can change while this runs.
+    if (name === 'GUILD_UPDATE' || name.startsWith('GUILD_ROLE_')) {
+      const x = d as Guild & { guild_id?: string; role?: Role; role_id?: string };
+      const g = this.guilds.get(x.guild_id ?? x.id);
+      if (!g) return;
+      if (name === 'GUILD_UPDATE') Object.assign(g, { name: x.name ?? g.name, owner_id: x.owner_id ?? g.owner_id, roles: x.roles ?? g.roles });
+      else g.roles = [...(g.roles ?? []).filter((r) => r.id !== (x.role?.id ?? x.role_id)), ...(x.role ? [x.role] : [])];
+      return this.onGuild(g, false);
+    }
     if (name === 'GUILD_DELETE') {
       const g = d as Guild;
-      if (g.id !== this.data.guildId || g.unavailable) return;
+      if (!g.unavailable) this.guilds.delete(g.id);
+      if (g.id !== this.data.guildId) return;
+      if (g.unavailable) return void (this.sure = false);
+      this.wrong = undefined;
+      this.seen(false);
       this.data = { ...this.data, guildId: undefined, guildName: undefined, categoryId: undefined, mainId: undefined, projects: undefined, threads: undefined, approvalsKey: undefined };
       return this.save();
     }
@@ -329,28 +365,74 @@ export class DiscordManager extends EventEmitter {
     if (hit) this.save();
   }
 
-  private async onGuild(g: Guild) {
+  /** Whether the server is still only the user's: what waits to be written goes on, or ends. */
+  private seen(ok: boolean) {
+    this.sure = ok;
+    for (const w of this.waiters.splice(0)) w(ok);
+  }
+
+  /** Nothing is written before the server was seen to be only the user's on this connection. */
+  private maySend(): Promise<boolean> {
+    if (this.sure || this.wrong || !this.gw) return Promise.resolve(this.sure && !this.wrong);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.waiters = this.waiters.filter((w) => w !== done);
+        resolve(false);
+      }, 120_000);
+      const done = (ok: boolean) => {
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      this.waiters.push(done);
+    });
+  }
+
+  private async onGuild(g: Guild, fresh: boolean) {
+    const linked = this.data.guildId === g.id;
     // Another person's server: the bot does and says nothing there.
     if (!this.data.ownerId || g.owner_id !== this.data.ownerId) {
+      if (linked) {
+        this.wrong = undefined;
+        this.seen(false);
+        this.data = { ...this.data, guildId: undefined, guildName: undefined, categoryId: undefined, mainId: undefined, projects: undefined, threads: undefined, approvalsKey: undefined };
+        this.lastError = `The server "${one(g.name ?? '', 60)}" belongs to someone else now, so iAgentHub stopped there. What was written there before stays in it: remove it in Discord if you still can.`;
+        this.asks.clear();
+        this.asked.clear();
+        this.oks.clear();
+        return this.save();
+      }
       if (!this.data.guildId) {
         this.lastError = `The bot is in "${one(g.name ?? '', 60)}", which is not a server of ${this.data.ownerName ?? 'the bot’s owner'}. Add it to a server you own.`;
         this.changed();
       }
       return;
     }
-    if (this.data.guildId && this.data.guildId !== g.id) return;
+    if (this.data.guildId && !linked) return;
+    // An administrator sees every channel, also a private one, and Discord does not tell a bot who has that role.
+    const admin = (g.roles ?? []).find((r) => BigInt(r.permissions || 0) & 8n && r.tags?.bot_id !== this.data.appId);
+    if (admin) {
+      this.wrong = `The role "${one(admin.name ?? '', 60)}" in "${one(g.name ?? '', 60)}" has the Administrator permission, so whoever has it could read your chats. iAgentHub sends nothing there until you take that permission from the role, or use a server of your own without such a role.`;
+      this.seen(false);
+      return this.changed();
+    }
+    this.wrong = undefined;
     // Removed while iAgentHub was closed.
-    const there = new Set([...(g.channels ?? []), ...(g.threads ?? [])].map((c) => c.id));
-    const chans = new Set((g.channels ?? []).map((c) => c.id));
-    for (const id of [this.data.categoryId, this.data.mainId, ...Object.keys(this.data.projects ?? {})]) if (id && !there.has(id)) this.gone(id);
-    for (const t of Object.values(this.data.threads ?? {})) if (!chans.has(t.channel)) this.gone(t.channel);
-    const fresh = !this.data.guildId;
+    if (fresh) this.missing(g);
+    const first = !this.data.guildId;
     this.data.guildId = g.id;
     this.data.guildName = one(g.name ?? '', 80);
     this.lastError = undefined;
     this.save();
+    this.seen(true);
     await this.setUp();
-    if (fresh && this.data.mainId) this.emit('linked', this.data.ownerName ?? 'Your account', this.data.guildName);
+    if (first && this.data.mainId) this.emit('linked', this.data.ownerName ?? 'Your account', this.data.guildName);
+  }
+
+  private missing(g: Guild) {
+    const there = new Set([...(g.channels ?? []), ...(g.threads ?? [])].map((c) => c.id));
+    const chans = new Set((g.channels ?? []).map((c) => c.id));
+    for (const id of [this.data.categoryId, this.data.mainId, ...Object.keys(this.data.projects ?? {})]) if (id && !there.has(id)) this.gone(id);
+    for (const t of Object.values(this.data.threads ?? {})) if (!chans.has(t.channel)) this.gone(t.channel);
   }
 
   /** Only the owner and the bot see it, also when other people are in the server. */
@@ -362,9 +444,10 @@ export class DiscordManager extends EventEmitter {
     ];
   }
 
-  private api<T = unknown>(method: string, route: string, body?: unknown, files?: DiscordFile[]): Promise<T> {
+  private async api<T = unknown>(method: string, route: string, body?: unknown, files?: DiscordFile[]): Promise<T> {
+    if (!(await this.maySend())) throw new Error(this.wrong ?? 'Discord is not connected now.');
     const token = this.token();
-    if (!token) return Promise.reject(new Error('No bot token.'));
+    if (!token) throw new Error('No bot token.');
     return discordCall<T>(token, method, route, body, files);
   }
 
@@ -563,7 +646,7 @@ export class DiscordManager extends EventEmitter {
   }
 
   notify(s: HubSession, kind: PhoneKind, title: string, body: string, appFocused: boolean) {
-    if (!this.data.guildId || !this.gw) return;
+    if (!this.data.guildId || !this.gw || this.wrong) return;
     const st = this.state();
     const owes = this.awaiting.get(s.id);
     const asked = owes && kind !== 'scheduled' && Date.now() - owes.at < KEEP_MS ? owes : undefined;
@@ -571,10 +654,14 @@ export class DiscordManager extends EventEmitter {
       this.quiet(s.id);
       if (kind !== 'waiting') this.awaiting.delete(s.id);
     } else {
-      if (!st.enabled || !st.events[kind] || (st.onlyAway && appFocused)) return;
+      if (!st.enabled || !st.events[kind] || (st.onlyAway && appFocused)) {
+        if (this.starting) this.early.set(s.id, { kind, title, body, sent: false });
+        return;
+      }
       const key = `${s.id}:${kind}`;
       if (Date.now() - (this.recent.get(key) ?? 0) < 15_000) return;
       this.recent.set(key, Date.now());
+      if (this.starting) this.early.set(s.id, { kind, title, body, sent: true });
     }
     void this.inLine(s.id, async () => {
       const thread = await this.threadOf(s);
@@ -599,7 +686,7 @@ export class DiscordManager extends EventEmitter {
     if (q === null) return;
     const replies = this.data.allowReplies !== false;
     if (!q || !replies) {
-      await this.post(thread, `🔴 ${cutAt(visible(body), 1500)[0]}${replies ? '\n\nAnswer here; a single key such as 1 or y is pressed as it is.' : ''}${call}`, o);
+      await this.post(thread, `🔴 ${cutAt(visible(body), 1500)[0]}${!replies ? '' : (await this.h.locked(s.id)) ? '\n\nAnswer this one in iAgentHub.' : '\n\nAnswer here; a single key such as 1 or y is pressed as it is.'}${call}`, o);
       return;
     }
     const list = q.choices.map((c, i) => `${i + 1}. ${flat(c, 300)}`).join('\n');
@@ -708,7 +795,7 @@ export class DiscordManager extends EventEmitter {
     /** Only the one who pressed sees it. */
     const say = (content: string) => answer(4, { content, flags: 64, allowed_mentions: { parse: [] } });
     if (i.type !== 3) return;
-    if (!this.data.guildId || i.guild_id !== this.data.guildId || i.member?.user?.id !== this.data.ownerId) return void (await say('Not allowed.'));
+    if (this.wrong || !this.data.guildId || i.guild_id !== this.data.guildId || i.member?.user?.id !== this.data.ownerId) return void (await say('Not allowed.'));
     const [what, k, v] = String(i.data?.custom_id ?? '').split(':');
     const at = i.message?.id;
     const gone = () => say('This no longer waits.');
@@ -848,7 +935,7 @@ export class DiscordManager extends EventEmitter {
 
   private async onMessage(m: Message) {
     const d = this.data;
-    if (!d.guildId || m.guild_id !== d.guildId || m.author?.id !== d.ownerId || m.author?.bot || m.webhook_id || (m.type !== undefined && m.type !== 0 && m.type !== 19)) return;
+    if (this.wrong || !d.guildId || m.guild_id !== d.guildId || m.author?.id !== d.ownerId || m.author?.bot || m.webhook_id || (m.type !== undefined && m.type !== 0 && m.type !== 19)) return;
     const main = m.channel_id === d.mainId;
     const project = d.projects?.[m.channel_id];
     const chat = Object.entries(d.threads ?? {}).find(([, t]) => t.id === m.channel_id)?.[0];
@@ -901,8 +988,7 @@ export class DiscordManager extends EventEmitter {
     if (ask) {
       try {
         if (m.attachments?.length) throw new Error('send files in the channel of the project, or in the thread of a chat.');
-        const r = await this.h.startChat!(ask);
-        await this.started(r.id, m, !!ask.task);
+        await this.begin(m, !!ask.task, async () => (await this.h.startChat!(ask)).id);
       } catch (e) {
         await this.post(m.channel_id, `The chat was not started: ${(e as Error).message}`, { reply: m.id });
       }
@@ -976,18 +1062,19 @@ export class DiscordManager extends EventEmitter {
     if (id) this.picks.set(k, { m, text: body, chats: chats.map((s) => s.id), message: id, at: Date.now() });
   }
 
-  /** Files of a message, in a folder of their own until the chat has its copies. */
-  private async fetchFiles(m: Message): Promise<string[]> {
+  /** Files of a message, for as long as the chat takes its copies. */
+  private withFiles<T>(m: Message, use: (files: string[]) => Promise<T>): Promise<T> {
+    return m.attachments?.length ? staged((dir) => this.fetchFiles(m, dir), use) : use([]);
+  }
+
+  private async fetchFiles(m: Message, dir: string): Promise<string[]> {
     const list = (m.attachments ?? []).slice(0, 10);
-    if (!list.length) return [];
-    const dir = path.join(os.tmpdir(), 'iAgentHub', 'pasted', `discord-${randomBytes(8).toString('hex')}`);
-    await fs.promises.mkdir(dir, { recursive: true });
     const out: string[] = [];
     for (const [i, a] of list.entries()) {
       if (a.size > MAX_FILE) throw new Error(`${one(a.filename, 80)} is larger than 25 MB.`);
       const name = safeName(a.filename, i);
       const to = path.join(dir, out.some((f) => path.basename(f).toLowerCase() === name.toLowerCase()) ? `${i + 1}-${name}` : name);
-      await fs.promises.writeFile(to, await discordFile(a.url, MAX_FILE));
+      await fs.promises.writeFile(to, await discordFile(a.url, MAX_FILE), { mode: 0o600 });
       out.push(to);
     }
     return out;
@@ -995,24 +1082,47 @@ export class DiscordManager extends EventEmitter {
 
   private async start(m: Message, task: string, agent: AgentKind | undefined, folder: string | undefined) {
     try {
-      const id = await this.h.startIn(folder, agent, task, await this.fetchFiles(m));
-      await this.started(id, m, true);
+      await this.begin(m, true, () => this.withFiles(m, (files) => this.h.startIn(folder, agent, task, files)));
     } catch (e) {
       await this.post(m.channel_id, `The chat was not started: ${(e as Error).message}`, { reply: m.id });
     }
   }
 
+  /** Starts a chat and says so. What it answers before its place here is ready is kept, not lost. */
+  private async begin(m: Message, task: boolean, go: () => Promise<string>) {
+    this.starting++;
+    let shown: Promise<void> | undefined;
+    try {
+      shown = this.started(await go(), m, task);
+    } finally {
+      if (!--this.starting) this.early.clear();
+    }
+    await shown;
+  }
+
   private async started(id: string, m: Message, task: boolean) {
     const s = this.h.list().find((x) => x.id === id);
     if (!s) return;
+    const early = this.early.get(id);
+    this.early.delete(id);
+    // It owes an answer from now on, also while its thread is still being made.
+    const owes = { channel: '', message: '', at: Date.now() };
+    if (task && !(early?.sent && early.kind !== 'waiting')) this.awaiting.set(id, owes);
+    const thread = await this.inLine(id, () => this.introduce(s, m, task));
+    if (early && !early.sent) return this.notify(s, early.kind, early.title, early.body, false);
+    const now = this.h.list().find((x) => x.id === id);
+    if (thread && this.awaiting.get(id) === owes && now?.alive && now.status !== 'waiting' && now.status !== 'error') this.waitFor(id, thread, '');
+  }
+
+  private async introduce(s: HubSession, m: Message, task: boolean): Promise<string | undefined> {
     // A thread under the user's own message, when it stands in the right channel.
     const p = this.h.projectOf(s);
     const here = p ? this.data.projects?.[m.channel_id]?.path === p.path : m.channel_id === this.data.mainId;
-    const thread = await this.inLine(id, () => this.threadOf(s, here ? { channel: m.channel_id, message: m.id } : undefined));
-    if (!thread) return;
+    const thread = await this.threadOf(s, here ? { channel: m.channel_id, message: m.id } : undefined);
+    if (!thread) return undefined;
     if (!here) await this.post(m.channel_id, `Started: <#${thread}>`, { reply: m.id });
     await this.post(thread, `${AGENT_LABEL[asAgent(s.agent)]} ${task ? 'is on it. The answer comes here.' : 'is ready. Write here what it should do.'}`);
-    if (task) this.waitFor(id, thread, '');
+    return thread;
   }
 
   private async offerOpen(chat: string, s: HubSession | undefined, m: Message, text: string) {
@@ -1033,21 +1143,22 @@ export class DiscordManager extends EventEmitter {
         await no(this.h.stop(x.id) ? 'Stopped. It waits for you.' : 'It could not be stopped from here.');
         return;
       }
+      if (await this.h.locked(x.id)) return void (await no(LOCKED));
       let body = text;
       try {
-        const files = await this.fetchFiles(m);
-        if (files.length) {
-          const paths = await this.h.giveFiles(x.id, files);
+        if (m.attachments?.length) {
+          const paths = await this.withFiles(m, (files) => this.h.giveFiles(x.id, files));
           body = `${text || 'Look at the files I added.'}\n\nFiles I added for this:\n${paths.map((p) => `- ${p}`).join('\n')}`;
         }
       } catch (e) {
         return void (await no(`Nothing was sent: ${(e as Error).message}`));
       }
       const reply = channel === m.channel_id ? m.id : '';
-      if (/^[0-9a-zA-Z]$/.test(body) && x.status === 'waiting') this.h.write(x.id, body);
-      else if (x.status === 'waiting') {
-        this.h.write(x.id, asPaste(body));
-        setTimeout(() => !this.h.atShell(x.id) && this.h.write(x.id, '\r'), 400 + Math.min(4000, body.length * 2));
+      if (await this.h.locked(x.id)) return void (await no(LOCKED));
+      if (x.status === 'waiting') {
+        const key = /^[0-9a-zA-Z]$/.test(body);
+        if (!(await this.h.write(x.id, key ? body : asPaste(body)))) return void (await no('It was not typed: the question is answered only on its own computer, or the chat does not ask any more. Look in iAgentHub.'));
+        if (!key) setTimeout(() => !this.h.atShell(x.id) && void this.h.write(x.id, '\r'), 400 + Math.min(4000, body.length * 2));
       } else {
         this.waitFor(x.id, channel, reply);
         if (await this.h.say(x.id, body)) return;

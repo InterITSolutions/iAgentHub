@@ -4,11 +4,12 @@
 
 - Discord: talk to your agents with a bot of your own, in a server of your own (Settings → Discord). Each project is a channel and each chat a thread: write or speak in a thread and it goes to that chat, without numbers or commands, and the answer comes back there. Write in the channel of a project and a new chat starts with that task
 - Discord: questions and permissions come with a button for each answer, a long answer is short first with Show all, files and pictures go to the chat, and in the main channel status shows what runs. When it is not clear which chat you mean, it asks you and never guesses
-- Discord: only the account the bot belongs to is listened to, only in a server that account owns, and the channels are private to you also when others are in the server. Approving server access from there is off until you turn it on
+- Discord: only the account the bot belongs to is listened to, only in a server that account owns and that has no role with the Administrator permission. Chats of your other computers show there only after you allow it on them for Discord. Approving server access from there is off until you turn it on
 - Telegram works in a new way: each chat has a topic of its own in the conversation with your bot. Tap a notification and you are in the right chat, then write or speak; no numbers and no commands any more. The list shows the chats that need you first, and one tap opens a chat
 - Telegram: questions come with a button for each answer, you see what a chat is doing with a Stop button, files and pictures go to the chat, and a closed chat can be opened again from its topic
 - Main conversation, on Telegram and Discord: ask anything about your chats and projects, for example what Codex did yesterday, or say what to tell one of them. It only reads, and nothing goes to a chat before you press the button. You can turn it off in Settings
 - Notify and Approval steps of workflows also go to Discord
+- Telegram on Linux: approving server access needs a real key store on that computer
 
 ## 1.6.120 (28 Dec 2026)
 

@@ -1115,6 +1115,9 @@ export class SessionManager extends EventEmitter {
     // A chat the user opened from another one (New chat from here) may open chats like any other.
     // A Cross-check and a role that only reads may not start other chats or tasks, which would not be held to reading.
     const readOnly = checks || !!e.meta.role?.readOnly;
+    // The main conversation of the phone gets no tools at all, also if iAgentHub's hook did not answer.
+    const bare = !!e.meta.phoneMain && agent === 'claude';
+    if (bare) claudeArgs = [...claudeArgs, '--strict-mcp-config', '--tools='];
     const opener = (!e.meta.openedBy || !!e.meta.openedBy.byUser) && !e.meta.team && !readOnly;
     const opens = (opener ? this.openChatsPrompt() + this.noProjectPrompt(e.meta.cwd) : '') + (readOnly ? '' : this.crossCheckPrompt(agent, e.meta) + this.schedulesPrompt()) + (this.projectNotes() && !checks ? notesPrompt(process.platform === 'win32') + talkPrompt(process.platform === 'win32') : '') + rolePrompt(e.meta.role) + this.originPrompt(e.meta);
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
@@ -1126,7 +1129,8 @@ export class SessionManager extends EventEmitter {
     const geminiFresh = gemini && !claudeArgs.includes('--conversation');
     const rulesDir = gemini ? this.geminiRules(e, geminiBody) : undefined;
     // Approvals as the user set them: the read-only rules come in a settings file of this chat only.
-    const approvalMode = gemini ? this.geminiApprovals() : 'ask';
+    // The main conversation of the phone never skips Gemini's own questions.
+    const approvalMode = gemini && !e.meta.phoneMain ? this.geminiApprovals() : 'ask';
     const settingsFile = rulesDir ? path.join(rulesDir, 'iagenthub-settings.json') : undefined;
     const approvals = gemini ? { settings: settingsFile && writeGeminiSessionSettings(settingsFile, approvalMode) ? settingsFile : undefined, skip: approvalMode === 'all' } : undefined;
     const geminiFirst = !geminiFresh ? undefined : rulesDir ? prompt || undefined : geminiFirstMessage(geminiBody, instructionsMark(geminiBody), prompt);
@@ -1151,7 +1155,7 @@ export class SessionManager extends EventEmitter {
       ? buildGeminiLaunch(claudeArgs, geminiFirst, gitDirOf(e.meta), rulesDir, approvals, !!filesDir)
       : codex
       ? buildCodexLaunch(claudeArgs, prompt, servers, lead, trustDirs, codex ? gitDirOf(e.meta) : undefined, (monitoring ? IMON_PROMPT : '') + mail + opens, codexHasPlaywright())
-      : buildLaunch(this.claudeChrome() && !own ? [...claudeArgs, '--chrome'] : own ? ownLlmArgs(claudeArgs) : claudeArgs, prompt, lead, (monitoring ? IMON_PROMPT : '') + opens, !!own?.mcp, !!filesDir);
+      : buildLaunch(this.claudeChrome() && !own && !bare ? [...claudeArgs, '--chrome'] : own ? ownLlmArgs(claudeArgs) : claudeArgs, prompt, lead, (monitoring ? IMON_PROMPT : '') + opens, !!own?.mcp, !!filesDir);
     // The key for server access and iMonitoring goes only to agents the user allowed one of them; each checks its own allowance.
     e.token = servers || monitoring ? randomBytes(32).toString('hex') : undefined;
     e.teamToken = manager ? randomBytes(32).toString('hex') : undefined;
@@ -1913,6 +1917,15 @@ export class SessionManager extends EventEmitter {
       e.remoteScreen.write(e.buffer);
     }
     return e.remoteScreen.question();
+  }
+
+  /** Whether what a waiting chat shows may be answered only in iAgentHub (its own questions, a sign-in); undefined while its screen is still being read. */
+  onlyHere(id: string): boolean | undefined {
+    if (/sign in|authentication|password|api key/i.test(this.entries.get(id)?.meta.waitingReason ?? '')) return true;
+    if (!this.agentWaiting(id)) return false;
+    this.remoteQuestion(id);
+    const screen = this.agentWaiting(id)?.remoteScreen;
+    return screen ? screen.onlyHere : false;
   }
 
   async answerQuestion(id: string, question: string, choice: number, allowed: () => boolean, byManager = false) {

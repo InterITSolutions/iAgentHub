@@ -56,6 +56,8 @@ export class AgentQuestionScreen {
   private locked = false;
   private input = 0;
   private consumed?: string;
+  /** What stands on the screen is answered only in iAgentHub. Undefined until it was read once. */
+  onlyHere?: boolean;
 
   constructor(cols: number, rows: number, private trust: RegExp | undefined, private changed: () => void) {
     this.terminal = new Terminal({ cols, rows, scrollback: 0, allowProposedApi: false });
@@ -79,6 +81,8 @@ export class AgentQuestionScreen {
           else lines.push(text);
         }
         this.current = menu(lines, this.trust);
+        const shown = lines.map((s) => s.trim()).filter(Boolean);
+        this.onlyHere = shown.some((s) => unsafe.test(s)) || shown.slice(-12).some((s) => signIn.test(s));
         this.changed();
       }, 180);
     });

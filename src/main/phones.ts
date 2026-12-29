@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { AccessChoice, AgentKind, HubSession, MovePreview, MoveResult } from '../shared/types';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
@@ -9,7 +11,10 @@ export type PhoneKind = 'waiting' | 'done' | 'error' | 'scheduled';
 
 export interface PhoneHandlers {
   list(): HubSession[];
-  write(id: string, data: string): void;
+  /** Types a key or text as it is; false when it was not typed. */
+  write(id: string, data: string): boolean | Promise<boolean>;
+  /** It shows something that is answered only in iAgentHub (its own questions): nothing is typed into it from here. */
+  locked(id: string): boolean | Promise<boolean>;
   /** Types the text in and sends it, the way messages lined up in iAgentHub are sent; false when it was not taken. */
   say(id: string, text: string): Promise<boolean>;
   name(s: HubSession): string;
@@ -62,6 +67,18 @@ export const PHONE_CHOICES: { id: AccessChoice; label: string; done: string }[] 
 export function choiceDone(how: AccessChoice | string): string {
   const more: Record<string, string> = { '2h': 'Allowed for 2 hours', '8h': 'Allowed for 8 hours' };
   return PHONE_CHOICES.find((c) => c.id === how)?.done ?? more[how] ?? how;
+}
+
+export const LOCKED = 'This can only be answered in iAgentHub, so nothing was sent.';
+
+/** Files that came from the phone: in a folder only this user can open, gone as soon as the chat has its copies. */
+export async function staged<T>(load: (dir: string) => Promise<string[]>, use: (files: string[]) => Promise<T>): Promise<T> {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'iagenthub-phone-'));
+  try {
+    return await use(await load(dir));
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 export const one = (s: string, max: number) => [...visible(String(s ?? '')).replace(/\s+/g, ' ').trim()].slice(0, max).join('');

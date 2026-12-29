@@ -43,7 +43,7 @@ export async function attachFiles(root: string, files: string[], project: string
         continue;
       }
       if (st.size > MAX_COPY) throw new Error(`${path.basename(f)} is larger than 200 MB, so it can not be added. Remove it here and write in the task where it is.`);
-      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
       // An agent takes a file with one of these names, in a folder it may read, for its own instructions.
       const base = path.basename(f).replace(/[\x00-\x1f]/g, '');
       const { name, ext } = path.parse(/^(agents|claude|gemini)(\.local|\.override)?\.md$/i.test(base) ? `file-${base}` : base);
@@ -69,7 +69,7 @@ export async function attachFiles(root: string, files: string[], project: string
 export async function addFiles(root: string, id: string, files: string[]): Promise<string[]> {
   if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('This chat can not take files.');
   const dir = path.join(root, id);
-  await fs.promises.mkdir(dir, { recursive: true });
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
   const out: string[] = [];
   for (const f of files) {
     const base = path.basename(f).replace(/[\x00-\x1f]/g, '');

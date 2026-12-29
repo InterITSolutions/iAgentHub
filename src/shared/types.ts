@@ -452,6 +452,8 @@ export interface DevicePeer {
   allowServices: boolean;
   /** Its Telegram may see the chats here and type into them (set here). */
   allowControl: boolean;
+  /** Its Discord may (set here); a permission of its own. */
+  allowDiscord: boolean;
   /** Agents here use its server access / iMonitoring when it offers them (set here). */
   useServices: boolean;
   /** It gets the read-only server accounts made here (set here). */
@@ -466,6 +468,8 @@ export interface DevicePeer {
   servesHere: { access: boolean; imon: boolean };
   /** It lets this computer's Telegram see its chats (set there). */
   controlHere: boolean;
+  /** It lets this computer's Discord see its chats (set there). */
+  discordHere: boolean;
   id: string;
   name: string;
   platform: string;
@@ -1934,7 +1938,7 @@ export interface HubApi extends TriggerApi {
   devicesAllowChats(peerId: string, allow: boolean): Promise<DevicesState>;
   devicesAllowAnswers(peerId: string, allow: boolean): Promise<DevicesState>;
   devicesAllowServices(peerId: string, allow: boolean): Promise<DevicesState>;
-  devicesAllowControl(peerId: string, allow: boolean): Promise<DevicesState>;
+  devicesAllowControl(peerId: string, allow: boolean, via: 'telegram' | 'discord'): Promise<DevicesState>;
   /** Gives that computer the read-only server accounts made here, or takes them back. */
   devicesShareAccounts(peerId: string, share: boolean): Promise<DevicesState>;
   /** Has the other computer ask there whether its read-only accounts may be used here. */

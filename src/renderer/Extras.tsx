@@ -28,7 +28,7 @@ function PhoneMainRow() {
   return (
     <Row
       title="Main conversation"
-      desc="In the main topic or channel you can ask anything about your chats and projects, or say what to tell one of them. Your default agent answers; it only reads, and nothing goes to a chat before you press the button. It uses a little of that agent's limit. Off: you are asked which chat a message is for. Counts for Telegram and Discord."
+      desc="In the main topic or channel you can ask anything about your chats and projects, or say what to tell one of them. Your default agent answers; it only reads, and nothing goes to a chat before you press the button. It uses a little of that agent's limit and needs Live status to be on. Off: you are asked which chat a message is for. Counts for Telegram and Discord."
     >
       <Toggle
         checked={on}
@@ -244,7 +244,7 @@ export function DiscordPanel() {
         <>
           <h3 className="setup-h">Set it up once, with a bot of your own</h3>
           <ol className="steps">
-            <li>In Discord, make a server just for yourself (the + on the left), if you have none.</li>
+            <li>In Discord, make a server just for yourself (the + on the left), if you have none. It must have no role with the Administrator permission: whoever has one sees every channel.</li>
             <li>
               Open the{' '}
               <button className="link" onClick={() => void hub.openExternal('https://discord.com/developers/applications')}>
@@ -270,7 +270,7 @@ export function DiscordPanel() {
           </form>
           <p className="set-desc">
             iAgentHub also turns on Message Content Intent for this bot, so it can read what you write to it.{' '}
-            {st.secure ? 'The token is stored encrypted by your operating system and goes only to Discord.' : 'This system can not encrypt the token, so it is stored as it is in the data folder.'}
+            {st.secure ? 'The token is stored encrypted by your operating system and goes only to Discord.' : 'This computer has no system key store to keep the token safely, so Discord can not be set up here.'}
           </p>
         </>
       )}

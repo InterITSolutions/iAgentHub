@@ -142,12 +142,14 @@ export interface AskThere {
   buttons: string[];
   checkboxLabel?: string;
 }
-export type ControlChat = { id: string; name: string; agent: AgentKind; status: HubSession['status']; cwd: string; atShell: boolean };
+export type ControlChat = { id: string; name: string; agent: AgentKind; status: HubSession['status']; cwd: string; atShell: boolean; /** It asks something that is answered only there. */ locked?: boolean };
+/** Where the chats of another computer show: each is allowed there on its own. */
+export type ControlVia = 'telegram' | 'discord';
 const controlChat = (v: unknown): ControlChat | null => {
   const o = (v ?? {}) as Record<string, unknown>;
   if (typeof o.id !== 'string' || !UUID_RE.test(o.id)) return null;
   const st = ['starting', 'working', 'waiting', 'idle', 'error', 'exited'].includes(String(o.status)) ? (o.status as HubSession['status']) : 'idle';
-  return { id: o.id, name: String(o.name ?? '').slice(0, 120), agent: AGENT_RE.test(String(o.agent)) ? (o.agent as AgentKind) : 'claude', status: st, cwd: String(o.cwd ?? '').slice(0, 500), atShell: o.atShell === true };
+  return { id: o.id, name: String(o.name ?? '').slice(0, 120), agent: AGENT_RE.test(String(o.agent)) ? (o.agent as AgentKind) : 'claude', status: st, cwd: String(o.cwd ?? '').slice(0, 500), atShell: o.atShell === true, locked: o.locked === true };
 };
 /** How long a server command through another computer may take: waiting for approval plus the command itself. */
 const SERVICE_TIMEOUT = 15 * 60_000;
@@ -164,6 +166,8 @@ interface PeerRec {
   allowServices?: boolean;
   /** That computer's Telegram may see the chats here and type into them. */
   allowControl?: boolean;
+  /** The same for its Discord. */
+  allowDiscord?: boolean;
   /** Agents here use that computer's server access and iMonitoring when it offers them (chosen here). */
   useServices?: boolean;
   /** That computer gets the read-only server accounts made here (keys and all), to use them itself. Undefined: not answered yet. */
@@ -235,6 +239,8 @@ interface Live {
   roRev: string;
   /** That computer lets this one's Telegram see and type into its chats; and those chats. */
   control: boolean;
+  /** The same for this one's Discord. */
+  controlDiscord: boolean;
   controlChats: ControlChat[];
   /** Teams there that are wrapped up from here. */
   wraps?: TeamWrapView[];
@@ -641,6 +647,7 @@ export class DeviceManager extends EventEmitter {
           allowAnswers: p.allowChats === true && p.allowAnswers === true,
           allowServices: p.allowServices === true,
           allowControl: p.allowControl === true,
+          allowDiscord: p.allowDiscord === true,
           useServices: p.useServices === true,
           shareRo: p.shareRo === true,
           givesRo: !!l && !l.ch.isClosed && !!l.ro,
@@ -648,6 +655,7 @@ export class DeviceManager extends EventEmitter {
           hasRo: l && !l.ch.isClosed ? l.roHas : 0,
           servesHere: { access: !!l && !l.ch.isClosed && l.serves.access.length > 0, imon: !!l && !l.ch.isClosed && l.serves.imon.length > 0 },
           controlHere: !!l && !l.ch.isClosed && l.control,
+          discordHere: !!l && !l.ch.isClosed && l.controlDiscord,
           online: !!l && !l.ch.isClosed,
           address: l?.ch.address ?? p.lastAddr,
           addresses: p.addresses,
@@ -781,11 +789,12 @@ export class DeviceManager extends EventEmitter {
     return Array.isArray(r?.accounts) ? (r.accounts as RoGift[]).slice(0, 5000) : [];
   }
 
-  /** Lets that computer's Telegram see the chats here and type into them. */
-  allowControl(peerId: string, allow: boolean) {
+  /** Lets that computer's Telegram, or its Discord, see the chats here and type into them. */
+  allowControl(peerId: string, allow: boolean, via: ControlVia = 'telegram') {
     const p = this.peer(peerId);
     if (!p) throw new Error('This computer is not paired any more.');
-    p.allowControl = allow === true;
+    if (via === 'discord') p.allowDiscord = allow === true;
+    else p.allowControl = allow === true;
     this.save(true);
     this.sendServices();
     this.pushControl(true);
@@ -1325,7 +1334,7 @@ export class DeviceManager extends EventEmitter {
       old.ch.removeAllListeners('close');
       old.ch.close();
     }
-    const l: Live = { ch, chats: new Map(), open: new Set(), pending: new Map(), lastSeen: Date.now(), serves: NO_SERVES, roHas: 0, roRev: '', control: false, controlChats: [], served: new Set() };
+    const l: Live = { ch, chats: new Map(), open: new Set(), pending: new Map(), lastSeen: Date.now(), serves: NO_SERVES, roHas: 0, roRev: '', control: false, controlDiscord: false, controlChats: [], served: new Set() };
     this.live.set(p.id, l);
     p.name = ch.peer.name || p.name;
     p.platform = ch.peer.platform || p.platform;
@@ -1345,7 +1354,7 @@ export class DeviceManager extends EventEmitter {
       if (l.chats.size) this.emit('remote-chats');
       if (l.wraps?.length) this.emit('remote-wraps');
       if (l.serves.access.length || l.served.size) this.emit('services', p.id);
-      if (l.control) this.emit('control');
+      if (l.control || l.controlDiscord) this.emit('control');
       this.changed();
       this.emit('presence');
     });
@@ -1455,7 +1464,8 @@ export class DeviceManager extends EventEmitter {
         l.roHas = Math.min(5000, Math.max(0, Math.floor(Number(m.roHas) || 0)));
         l.roRev = typeof m.roRev === 'string' ? m.roRev.slice(0, 64) : '';
         l.control = m.control === true;
-        if (!l.control) l.controlChats = [];
+        l.controlDiscord = m.discord === true;
+        if (!l.control && !l.controlDiscord) l.controlChats = [];
         this.emit('services', peerId);
         this.emit('control');
         this.changed();
@@ -1477,13 +1487,13 @@ export class DeviceManager extends EventEmitter {
         return;
       }
       case 'control-chats': {
-        if (!l.control) return;
+        if (!l.control && !l.controlDiscord) return;
         l.controlChats = (Array.isArray(m.list) ? (m.list as unknown[]) : []).map(controlChat).filter((x): x is ControlChat => !!x).slice(0, 100);
         this.emit('control');
         return;
       }
       case 'control-event': {
-        if (!l.control) return;
+        if (!l.control && !l.controlDiscord) return;
         const c = controlChat(m.chat);
         const kind = String(m.kind);
         if (c && ['waiting', 'done', 'error'].includes(kind)) this.emit('control-event', peerId, c, kind, String(m.title ?? '').slice(0, 300), String(m.body ?? '').slice(0, 8000));
@@ -1566,12 +1576,15 @@ export class DeviceManager extends EventEmitter {
       case 'control-write':
       case 'control-say': {
         const p = this.peer(peerId);
-        if (!p || p.allowControl !== true || !this.control) throw new Error(`${this.name} does not let ${p?.name ?? 'this computer'} type into its chats.`);
+        // An earlier version does not say which: it only had Telegram.
+        if (!p || (a.via === 'discord' ? p.allowDiscord : p.allowControl) !== true || !this.control) throw new Error(`${this.name} does not let ${p?.name ?? 'this computer'} type into its chats.`);
         const id = String(a.id ?? '');
         const chat = this.control.list().find((c) => c.id === id);
         if (!chat) throw new Error('That chat is not running any more.');
         if (chat.atShell) throw new Error('The agent is not in its terminal any more, so nothing was sent.');
         const text = String(a.text ?? '').slice(0, 100_000);
+        // The Enter after a text that was taken: control.write knows whether it is that.
+        if (chat.locked && !(op === 'control-write' && text === '\r')) throw new Error('That chat asks something that is answered only on its own computer.');
         if (op === 'control-write') {
           this.control.write(id, text);
           return { ok: true };
@@ -2186,10 +2199,10 @@ export class DeviceManager extends EventEmitter {
       const ro = p.shareRo === true ? (this.serve?.roStamp?.() ?? '') : '';
       const roHas = p.shareRo === true ? 0 : (this.serve?.roCount?.() ?? 0);
       const roRev = roHas ? (this.serve?.roStamp?.() ?? '') : '';
-      const key = JSON.stringify([serves, p.allowControl === true, ro, roHas, roRev]);
+      const key = JSON.stringify([serves, p.allowControl === true, p.allowDiscord === true, ro, roHas, roRev]);
       if (key === l.sentServices) continue;
       l.sentServices = key;
-      l.ch.send({ t: 'services', serves, control: p.allowControl === true, ro, roHas, roRev });
+      l.ch.send({ t: 'services', serves, control: p.allowControl === true, discord: p.allowDiscord === true, ro, roHas, roRev });
       this.changed();
     }
   }
@@ -2265,8 +2278,9 @@ export class DeviceManager extends EventEmitter {
     }
     for (const [peerId, l] of this.live) {
       if (l.ch.isClosed) continue;
-      const list = this.peer(peerId)?.allowControl === true && this.control ? this.control.list() : [];
-      const key = JSON.stringify(list);
+      const p = this.peer(peerId);
+      const list = (p?.allowControl === true || p?.allowDiscord === true) && this.control ? this.control.list() : [];
+      const key = JSON.stringify([p?.allowControl === true, p?.allowDiscord === true, list]);
       if (key === l.sentControl) continue;
       l.sentControl = key;
       l.ch.send({ t: 'control-chats', list });
@@ -2275,14 +2289,21 @@ export class DeviceManager extends EventEmitter {
 
   /** A chat here needs the user, finished or stopped: told to the computers whose Telegram may see it. */
   pushControlEvent(chat: ControlChat, kind: 'waiting' | 'done' | 'error', title: string, body: string) {
-    for (const [peerId, l] of this.live) if (!l.ch.isClosed && this.peer(peerId)?.allowControl === true) l.ch.send({ t: 'control-event', chat, kind, title, body: body.slice(0, 8000) });
+    this.pushControl(true);
+    for (const [peerId, l] of this.live) if (!l.ch.isClosed && (this.peer(peerId)?.allowControl === true || this.peer(peerId)?.allowDiscord === true)) l.ch.send({ t: 'control-event', chat, kind, title, body: body.slice(0, 8000) });
   }
 
-  /** Chats of other computers that this computer's Telegram may see. */
-  controlledChats(): { peerId: string; peerName: string; chat: ControlChat }[] {
+  /** Whether that computer lets this one's Telegram, or its Discord, see its chats now. */
+  controls(peerId: string, via: ControlVia): boolean {
+    const l = this.live.get(peerId);
+    return !!l && !l.ch.isClosed && (via === 'discord' ? l.controlDiscord : l.control);
+  }
+
+  /** Chats of other computers that this computer's Telegram, or its Discord, may see. */
+  controlledChats(via: ControlVia = 'telegram'): { peerId: string; peerName: string; chat: ControlChat }[] {
     const out: { peerId: string; peerName: string; chat: ControlChat }[] = [];
     for (const [peerId, l] of this.live) {
-      if (l.ch.isClosed || !l.control) continue;
+      if (!this.controls(peerId, via)) continue;
       const name = this.peer(peerId)?.name ?? 'other computer';
       for (const chat of l.controlChats) out.push({ peerId, peerName: name, chat });
     }
@@ -2290,11 +2311,11 @@ export class DeviceManager extends EventEmitter {
   }
 
   /** Types into a chat on another computer (its Telegram permission is checked there). */
-  async controlType(peerId: string, id: string, text: string, say: boolean): Promise<boolean> {
+  async controlType(peerId: string, id: string, text: string, say: boolean, via: ControlVia = 'telegram'): Promise<boolean> {
     const l = this.live.get(peerId);
-    if (!l || l.ch.isClosed || !l.control) return false;
+    if (!l || !this.controls(peerId, via)) return false;
     try {
-      const r = await this.request<{ ok?: boolean }>(l, say ? 'control-say' : 'control-write', { id, text });
+      const r = await this.request<{ ok?: boolean }>(l, say ? 'control-say' : 'control-write', { id, text, via });
       return r?.ok === true;
     } catch {
       return false;
