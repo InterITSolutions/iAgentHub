@@ -1,5 +1,5 @@
 import * as pty from './ptyclient';
-import { AgentQuestionScreen } from './agentQuestion';
+import { AgentQuestionScreen, notFromAfar } from './agentQuestion';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -68,6 +68,8 @@ interface Entry {
   /** Its question began to show and the choice below it is not there yet. */
   trustPart?: NodeJS.Timeout;
   remoteScreen?: AgentQuestionScreen;
+  /** Answers and messages from a phone with words that stand in iAgentHub's own questions: seen again on the screen they are not one. */
+  said?: string[];
   /** Counts what was typed into it, by anyone. */
   typed?: number;
   /** The trust question of this run was answered, by iAgentHub or by the user. */
@@ -1751,18 +1753,18 @@ export class SessionManager extends EventEmitter {
    * Types a message and presses Enter, but only when the text shows up in the input: with a menu or a question
    * open, Enter would choose something there. `esc` closes such a message first.
    */
-  async say(id: string, text: string, esc = false, starting = false): Promise<boolean> {
+  async say(id: string, text: string, esc = false, starting = false, allowed: () => boolean = () => true): Promise<boolean> {
     const e = this.entries.get(id);
     const proc = e?.proc;
-    if (!e || !proc || !(this.running(id) || (starting && !this.atShell(id)))) return false;
+    if (!e || !proc || !(this.running(id) || (starting && !this.atShell(id))) || !allowed()) return false;
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     e.typed = (e.typed ?? 0) + 1;
     if (esc) {
       proc.write('\x1b');
       await wait(700);
     }
-    if (agentOf(e.meta) === 'codex') return this.sayCodex(e, proc, text);
-    if (agentOf(e.meta) === 'gemini') return this.sayGemini(e, proc, text);
+    if (agentOf(e.meta) === 'codex') return this.sayCodex(e, proc, text, allowed);
+    if (agentOf(e.meta) === 'gemini') return this.sayGemini(e, proc, text, allowed);
     const from = e.offset;
     const want = text.replace(/\s+/g, '').slice(0, 14);
     // While Claude works, Enter lines the message up and no hook says so at once; when it waits, its hook says it took it.
@@ -1791,7 +1793,7 @@ export class SessionManager extends EventEmitter {
     }
     for (let k = 0; k < 3; k++) {
       // Something asked in the meantime: Enter would answer it.
-      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id)) return false;
+      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id) || !allowed()) return false;
       proc.write('\r');
       if (busy || !e.sawHook) {
         e.draft = false;
@@ -1815,7 +1817,7 @@ export class SessionManager extends EventEmitter {
    * when Codex did not start on it. If it still does not start, the text counts as typed and not sent: it is not typed
    * a second time.
    */
-  private async sayCodex(e: Entry, proc: pty.IPty, text: string): Promise<boolean> {
+  private async sayCodex(e: Entry, proc: pty.IPty, text: string, allowed: () => boolean): Promise<boolean> {
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const id = e.meta.id;
     const from = e.offset;
@@ -1838,7 +1840,7 @@ export class SessionManager extends EventEmitter {
     }
     for (let k = 0; k < 3; k++) {
       // Something asked in the meantime: Enter would answer it.
-      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id)) return false;
+      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id) || !allowed()) return false;
       proc.write('\r');
       for (let i = 0; i < 30; i++) {
         await wait(100);
@@ -1857,7 +1859,7 @@ export class SessionManager extends EventEmitter {
    * Gemini: the text is pasted, and Enter is pressed once agy's screen has been quiet for a moment. Its hook tells
    * that the message went out; without hooks the first Enter counts. Not typed a second time when it is still there.
    */
-  private async sayGemini(e: Entry, proc: pty.IPty, text: string): Promise<boolean> {
+  private async sayGemini(e: Entry, proc: pty.IPty, text: string, allowed: () => boolean): Promise<boolean> {
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const id = e.meta.id;
     const from = e.offset;
@@ -1878,7 +1880,7 @@ export class SessionManager extends EventEmitter {
       } else if (e.offset > from && Date.now() - quietSince >= 600) break;
     }
     for (let k = 0; k < 3; k++) {
-      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id)) return false;
+      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id) || !allowed()) return false;
       proc.write('\r');
       for (let i = 0; i < 30; i++) {
         await wait(100);
@@ -1923,7 +1925,7 @@ export class SessionManager extends EventEmitter {
     const e = this.agentWaiting(id);
     if (!e?.size || e.size.cols > 500 || e.size.rows > 200) return;
     if (!e.remoteScreen) {
-      e.remoteScreen = new AgentQuestionScreen(e.size.cols, e.size.rows, e.trustWaiting ? TRUST_HEAD : undefined, () => this.emit('question', id));
+      e.remoteScreen = new AgentQuestionScreen(e.size.cols, e.size.rows, e.trustWaiting ? TRUST_HEAD : undefined, () => this.emit('question', id), (e.said ??= []));
       e.remoteScreen.write(e.buffer);
     }
     return e.remoteScreen.question();
@@ -1937,7 +1939,7 @@ export class SessionManager extends EventEmitter {
     const e = this.entries.get(id);
     if (!e?.proc || !e.size || e.size.cols > 500 || e.size.rows > 200) return undefined;
     if (!e.remoteScreen) {
-      e.remoteScreen = new AgentQuestionScreen(e.size.cols, e.size.rows, e.trustWaiting ? TRUST_HEAD : undefined, () => this.emit('question', id));
+      e.remoteScreen = new AgentQuestionScreen(e.size.cols, e.size.rows, e.trustWaiting ? TRUST_HEAD : undefined, () => this.emit('question', id), (e.said ??= []));
       e.remoteScreen.write(e.buffer);
     }
     return e.remoteScreen;
@@ -1955,17 +1957,28 @@ export class SessionManager extends EventEmitter {
     return undefined;
   }
 
+  /** Kept to know it again on the screen, only when it has such words. */
+  saidFromAfar(id: string, text: string) {
+    const e = this.entries.get(id);
+    if (!e || !notFromAfar([text])) return;
+    const said = (e.said ??= []);
+    said.push(text);
+    if (said.length > 10) said.shift();
+  }
+
   /**
    * Types an answer to what a waiting chat asks and presses Enter, only when the same question then shows exactly this
    * text in its input. A key of the user, another question or another answer in between: no Enter.
    */
-  async answerText(id: string, text: string, allowed: () => boolean): Promise<Typed> {
+  async answerText(id: string, raw: string, allowed: () => boolean): Promise<Typed> {
+    const text = raw.trim();
     const e = this.entries.get(id);
     const proc = e?.proc;
     const screen = e?.remoteScreen;
-    if (!e || !proc || !screen?.settled || e.meta.status !== 'waiting' || !allowed()) return 'refused';
+    if (!text || !e || !proc || !screen?.settled || e.meta.status !== 'waiting' || !allowed()) return 'refused';
     const { statusSince, waitingReason } = e.meta;
     const was = screen.asked();
+    if (!was) return 'refused';
     this.write(id, asPaste(text));
     const typed = e.typed;
     const same = () => e.proc === proc && e.typed === typed && e.remoteScreen === screen && e.meta.status === 'waiting' &&
@@ -1973,6 +1986,7 @@ export class SessionManager extends EventEmitter {
     await new Promise((r) => setTimeout(r, 400 + Math.min(4000, text.length * 2)));
     for (let i = 0; i < 40 && same(); i++) {
       if (screen.took(text, was)) {
+        this.saidFromAfar(id, text);
         this.write(id, '\r');
         return 'sent';
       }

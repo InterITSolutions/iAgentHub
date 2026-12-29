@@ -233,17 +233,17 @@ function typingHeld(id: string): boolean {
 const answering = new Map<string, Promise<unknown>>();
 
 /** Presses a key, or types a text and sends it, for a phone or another computer; not when what it shows is answered only here. */
-function answerFrom(id: string, text: string): Promise<Typed> {
+function answerFrom(id: string, text: string, allowed: () => boolean): Promise<Typed> {
   const run = async (): Promise<Typed> => {
     for (let i = 0; i < 20 && !typingHeld(id) && manager.onlyHere(id) === undefined; i++) await new Promise((r) => setTimeout(r, 100));
-    if (typingLocked(id) || manager.atShell(id)) return 'refused';
+    if (typingLocked(id) || manager.atShell(id) || !allowed()) return 'refused';
     if (/^[0-9a-zA-Z]$/.test(text)) {
       manager.write(id, text);
       return 'sent';
     }
     // An answer before this one was taken, and it went on.
-    if (manager.list().find((s) => s.id === id)?.status !== 'waiting') return (await manager.say(id, text)) ? 'sent' : 'typed';
-    return manager.answerText(id, text, () => !typingHeld(id));
+    if (manager.list().find((s) => s.id === id)?.status !== 'waiting') return (await say(id, text, allowed)) ? 'sent' : 'typed';
+    return manager.answerText(id, text, () => !typingHeld(id) && allowed());
   };
   const turn = (answering.get(id) ?? Promise.resolve()).then(run);
   const done = turn.catch(() => {}).finally(() => answering.get(id) === done && answering.delete(id));
@@ -252,9 +252,14 @@ function answerFrom(id: string, text: string): Promise<Typed> {
 }
 
 /** A message for a chat that asks nothing, after the answers that are still being typed. */
-async function sayFrom(id: string, text: string): Promise<boolean> {
+async function sayFrom(id: string, text: string, allowed: () => boolean): Promise<boolean> {
   await answering.get(id);
-  return typingLocked(id) ? false : manager.say(id, text);
+  return typingLocked(id) || !allowed() ? false : say(id, text, allowed);
+}
+
+function say(id: string, text: string, allowed: () => boolean): Promise<boolean> {
+  manager.saidFromAfar(id, text);
+  return manager.say(id, text, false, false, allowed);
 }
 
 /** When a text of another computer was sent with its Enter: earlier versions send one more after it. */
@@ -1250,14 +1255,14 @@ async function init() {
     transcribe: (audio, mime, name, seconds) => dictation.transcribe(audio, mime, name, { seconds, from: via }),
     // Chats of other computers that let this computer's Telegram see them come after the ones here.
     list: () => [...manager.list().filter((s) => !s.phoneMain), ...(devices?.controlledChats(via) ?? []).map((x) => controlSession(x.peerId, x.peerName, x.chat))],
-    answer: (id, text) => {
+    answer: (id, text, allowed) => {
       const r = controlId(id);
-      return r ? devices.controlAnswer(r.peerId, r.id, text, via) : answerFrom(id, text);
+      return r ? devices.controlAnswer(r.peerId, r.id, text, via) : answerFrom(id, text, allowed);
     },
-    say: (id, text) => {
+    say: (id, text, allowed) => {
       const r = controlId(id);
       if (r) return devices.controlType(r.peerId, r.id, text, true, via);
-      return sayFrom(id, text);
+      return sayFrom(id, text, allowed);
     },
     locked: async (id) => {
       if (controlId(id)) return !!devices.controlledChats(via).find((x) => `rc:${x.peerId}:${x.chat.id}` === id)?.chat.locked;
@@ -2327,7 +2332,7 @@ function wireMainComputer() {
   devices.control = {
     list: () => manager.list().filter((s) => s.managed && s.alive).map(controlChatOf),
     alive: () => manager.list().filter((s) => s.managed && s.alive).map((s) => s.id),
-    write: async (id, data) => {
+    write: async (id, data, allowed) => {
       const no = new Error('That chat asks something that is answered only on its own computer.');
       if (data === '\r') {
         const at = enterSent.get(id);
@@ -2337,7 +2342,7 @@ function wireMainComputer() {
         throw no;
       }
       // eslint-disable-next-line no-control-regex
-      const how = await answerFrom(id, data.replace(/^\x1b\[200~|\x1b\[201~$/g, ''));
+      const how = await answerFrom(id, data.replace(/^\x1b\[200~|\x1b\[201~$/g, ''), allowed);
       if (how === 'refused') throw no;
       if (how === 'sent' && data.length > 1) enterSent.set(id, Date.now());
       return how;

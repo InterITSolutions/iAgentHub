@@ -494,13 +494,18 @@ export class DiscordManager extends EventEmitter {
     ];
   }
 
-  private async api<T = unknown>(method: string, route: string, body?: unknown, files?: DiscordFile[]): Promise<T> {
-    // Only for the bot and the server it was meant for: another one can be linked while it waits.
+  /** Whether it is still the bot and the server of now: what was made for them never goes to others. */
+  private link(): () => boolean {
     const data = this.data;
     const at = data.guildId;
-    const other = () => this.data !== data || data.guildId !== at;
+    return () => this.data === data && data.guildId === at;
+  }
+
+  private async api<T = unknown>(method: string, route: string, body?: unknown, files?: DiscordFile[], still: () => boolean = this.link()): Promise<T> {
+    // Only for the bot and the server it was meant for: another one can be linked while it waits.
+    const same = this.link();
     const before = async () => {
-      if (other() || !(await this.maySend()) || other()) throw new Error(this.wrong ?? 'Discord is not connected now.');
+      if (!same() || !still() || !(await this.maySend()) || !same() || !still()) throw new Error(this.wrong ?? 'Discord is not connected now.');
     };
     const token = this.token();
     if (!token) throw new Error('No bot token.');
@@ -621,7 +626,10 @@ export class DiscordManager extends EventEmitter {
 
   // ---------- sending ----------
 
-  private async post(channel: string, text: string, o: { reply?: string; ping?: boolean; rows?: Row[]; files?: DiscordFile[] } = {}): Promise<string | undefined> {
+  private async post(channel: string, text: string, o: { reply?: string; ping?: boolean; rows?: Row[]; files?: DiscordFile[]; still?: () => boolean } = {}): Promise<string | undefined> {
+    const same = this.link();
+    const still = () => same() && (o.still?.() ?? true);
+    if (!still()) return undefined;
     // A place of the bot before this one: who sees it now is not known.
     if (!this.mine(channel) && !Object.values(this.data.threads ?? {}).some((t) => t.id === channel)) return undefined;
     try {
@@ -638,6 +646,7 @@ export class DiscordManager extends EventEmitter {
           ...(o.rows?.length ? { components: o.rows } : {}),
         },
         o.files,
+        still,
       );
       this.lastSent = Date.now();
       if (this.lastError) {
@@ -646,6 +655,7 @@ export class DiscordManager extends EventEmitter {
       }
       return r.id;
     } catch (e) {
+      if (!still()) return undefined;
       if (e instanceof DiscordError && e.code === 10003) this.gone(channel);
       this.fail(e);
       return undefined;
@@ -673,8 +683,9 @@ export class DiscordManager extends EventEmitter {
   /** A Notify step of a workflow, whole. */
   async workflowMessage(text: string) {
     if (this.data.enabled === false || !this.data.mainId) return;
+    const still = this.link();
     let rest = visible(text);
-    for (let i = 0; rest && i < 10; i++) {
+    for (let i = 0; rest && i < 10 && still(); i++) {
       const [head, more] = cutAt(rest, MAX_TEXT);
       await this.post(this.data.mainId, head, { ping: i === 0 });
       rest = more;
@@ -724,10 +735,11 @@ export class DiscordManager extends EventEmitter {
       this.recent.set(key, Date.now());
       if (this.starting) this.early.set(s.id, { kind, title, body, sent: true });
     }
+    const still = this.link();
     void this.inLine(s.id, async () => {
-      const thread = await this.threadOf(s);
-      if (!thread) return;
-      const o = asked && asked.channel === thread ? { reply: asked.message, ping: true } : { ping: true };
+      const thread = still() ? await this.threadOf(s) : undefined;
+      if (!thread || !still()) return;
+      const o = asked && asked.channel === thread ? { reply: asked.message, ping: true, still } : { ping: true, still };
       const call = o.reply ? '' : `\n<@${this.data.ownerId}>`;
       if (kind === 'waiting') return this.askHere(s, thread, body, o, call);
       const lead = kind === 'error' ? '⚠️ It stopped: ' : kind === 'scheduled' ? `**${flat(title)}**\n` : '';
@@ -741,7 +753,7 @@ export class DiscordManager extends EventEmitter {
   }
 
   /** What a chat asks, with a button for each answer when all of the question can be shown. */
-  private async askHere(s: HubSession, thread: string, body: string, o: { reply?: string; ping: boolean }, call: string) {
+  private async askHere(s: HubSession, thread: string, body: string, o: { reply?: string; ping: boolean; still: () => boolean }, call: string) {
     const now = () => this.h.list().find((x) => x.id === s.id);
     const q = await questionOf(this.h, s.id);
     if (q === null) return;
@@ -776,20 +788,28 @@ export class DiscordManager extends EventEmitter {
     return st.linked && st.enabled && st.approvals && !(st.onlyAway && appFocused);
   }
 
+  /** The bot of now, while the user lets it ask: looked at again right before each sending. */
+  private consent(): () => boolean {
+    const same = this.link();
+    return () => same() && this.data.enabled !== false && this.approvalsOn();
+  }
+
   private async request(id: string, hubId: string | undefined, head: string, body: string, choices: AccessChoice[]) {
+    const still = this.consent();
     const channel = await this.placeFor(hubId);
-    if (!channel) return;
+    if (!channel || !still()) return;
     const text = `${head}\n${box(body)}`;
     if (text.length > MAX_APPROVAL) {
-      await this.post(channel, `${head}\n\nIt is too long to show here whole (${body.length} characters). Answer it in iAgentHub.\n<@${this.data.ownerId}>`, { ping: true });
+      await this.post(channel, `${head}\n\nIt is too long to show here whole (${body.length} characters). Answer it in iAgentHub.\n<@${this.data.ownerId}>`, { ping: true, still });
       return;
     }
     if (!this.h.waits(id)) return;
     const message = await this.post(channel, `${text}\n<@${this.data.ownerId}>`, {
       ping: true,
+      still,
       rows: this.rows(PHONE_CHOICES.filter((c) => choices.includes(c.id)).map((c) => ({ label: c.label, id: `a:${id}:${c.id}`, style: c.id === 'once' ? 3 : c.id === 'deny' ? 4 : 2 }))),
     });
-    if (!message) return;
+    if (!message || !still()) return;
     this.asked.set(id, { channel, message, text });
     // Answered while the message was on its way.
     if (!this.h.waits(id)) void this.closeApproval(id, 'It no longer waits.');
@@ -827,16 +847,17 @@ export class DiscordManager extends EventEmitter {
 
   async askOk(r: { runId: string; step: number; workflow: string; message: string; until: number }, appFocused: boolean) {
     if (!this.mayAsk(appFocused) || !this.data.mainId) return;
+    const still = this.consent();
     const t = new Date(r.until);
     const head = `**Workflow ${flat(r.workflow, 80)}**, step ${r.step}, waits for your OK until ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}.`;
     const text = `${head}\n${box(r.message)}`;
     const channel = this.data.mainId;
-    if (text.length > MAX_APPROVAL) return void (await this.post(channel, `${head}\n\nThe question is too long to show here whole. Answer it in iAgentHub.\n<@${this.data.ownerId}>`, { ping: true }));
+    if (text.length > MAX_APPROVAL) return void (await this.post(channel, `${head}\n\nThe question is too long to show here whole. Answer it in iAgentHub.\n<@${this.data.ownerId}>`, { ping: true, still }));
     const k = this.key();
     const entry = { runId: r.runId, step: r.step, channel, message: '', text };
     this.oks.set(k, entry);
-    const id = await this.post(channel, `${text}\n<@${this.data.ownerId}>`, { ping: true, rows: this.rows([{ label: 'Approve', id: `w:${k}:yes`, style: 3 }, { label: 'Not approved', id: `w:${k}:no`, style: 4 }]) });
-    if (!id) return void this.oks.delete(k);
+    const id = await this.post(channel, `${text}\n<@${this.data.ownerId}>`, { ping: true, still, rows: this.rows([{ label: 'Approve', id: `w:${k}:yes`, style: 3 }, { label: 'Not approved', id: `w:${k}:no`, style: 4 }]) });
+    if (!id || !still()) return void this.oks.delete(k);
     entry.message = id;
     if (!this.oks.has(k)) void this.edit(channel, id, `${text}\nIt no longer waits.`);
   }
@@ -1195,6 +1216,8 @@ export class DiscordManager extends EventEmitter {
 
   /** What the user wrote goes to exactly this chat. */
   private give(s: HubSession, m: Message, text: string, channel: string): Promise<void> {
+    const same = this.link();
+    const may = () => same() && this.data.allowReplies !== false;
     return this.inLine(`to:${s.id}`, async () => {
       const no = (why: string) => this.post(channel, why, channel === m.channel_id ? { reply: m.id } : {});
       const x = this.h.list().find((y) => y.id === s.id);
@@ -1218,7 +1241,7 @@ export class DiscordManager extends EventEmitter {
       if (await this.h.locked(x.id)) return void (await no(LOCKED));
       if (x.status === 'waiting') {
         this.waitFor(x.id, channel, reply);
-        const how = await this.h.answer(x.id, body);
+        const how = await this.h.answer(x.id, body, may);
         if (how !== 'sent') {
           this.quiet(x.id);
           this.awaiting.delete(x.id);
@@ -1228,7 +1251,7 @@ export class DiscordManager extends EventEmitter {
         return;
       } else {
         this.waitFor(x.id, channel, reply);
-        if (await this.h.say(x.id, body)) return;
+        if (await this.h.say(x.id, body, may)) return;
         this.quiet(x.id);
         this.awaiting.delete(x.id);
         return void (await no('It did not take the message: the text may be in its input, not sent. Look in iAgentHub and press Enter there.'));

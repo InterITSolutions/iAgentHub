@@ -324,12 +324,18 @@ export class TelegramManager extends EventEmitter {
     }
   }
 
-  private api<T = unknown>(method: string, body: Record<string, unknown> = {}): Promise<T> {
-    const token = this.token();
-    if (!token || !this.data.chatId) return Promise.reject(new Error('No bot is linked.'));
+  /** Whether it is still the bot and the chat of now: what was made for them never goes to others. */
+  private linked(): () => boolean {
     const data = this.data;
     const chat = data.chatId;
-    return this.call<T>(token, method, { chat_id: chat, ...body }, undefined, () => this.data === data && data.chatId === chat);
+    return () => this.data === data && data.chatId === chat;
+  }
+
+  private api<T = unknown>(method: string, body: Record<string, unknown> = {}, still: () => boolean = () => true): Promise<T> {
+    const token = this.token();
+    if (!token || !this.data.chatId) return Promise.reject(new Error('No bot is linked.'));
+    const same = this.linked();
+    return this.call<T>(token, method, { chat_id: this.data.chatId, ...body }, undefined, () => same() && still());
   }
 
   private fail(e: unknown) {
@@ -443,7 +449,10 @@ export class TelegramManager extends EventEmitter {
 
   // ---------- sending ----------
 
-  private async post(text: string, o: { topic?: number; reply?: number; rows?: TgButton[][]; entities?: Entity[] } = {}): Promise<number | undefined | 'gone'> {
+  private async post(text: string, o: { topic?: number; reply?: number; rows?: TgButton[][]; entities?: Entity[]; still?: () => boolean } = {}): Promise<number | undefined | 'gone'> {
+    const same = this.linked();
+    const still = () => same() && (o.still?.() ?? true);
+    if (!still()) return undefined;
     try {
       const r = await this.api<{ message_id: number }>('sendMessage', {
         text: text.slice(0, 4096),
@@ -452,7 +461,7 @@ export class TelegramManager extends EventEmitter {
         ...(o.reply ? { reply_parameters: { message_id: o.reply, allow_sending_without_reply: true } } : {}),
         ...(o.entities?.length ? { entities: o.entities } : {}),
         ...(o.rows?.length ? { reply_markup: { inline_keyboard: o.rows } } : {}),
-      });
+      }, still);
       this.lastSent = Date.now();
       if (this.lastError) {
         this.lastError = undefined;
@@ -460,6 +469,7 @@ export class TelegramManager extends EventEmitter {
       }
       return r.message_id;
     } catch (e) {
+      if (!still()) return undefined;
       if (o.topic && topicGone(e)) {
         this.dropTopic(o.topic);
         return 'gone';
@@ -470,12 +480,13 @@ export class TelegramManager extends EventEmitter {
   }
 
   /** To the topic of a chat; a topic deleted by hand is made again. Without topics the message says which chat it is. */
-  private async toChat(s: HubSession, text: string, o: { reply?: number; rows?: TgButton[][]; entities?: Entity[] } = {}): Promise<{ message: number; topic?: number } | undefined> {
+  private async toChat(s: HubSession, text: string, o: { reply?: number; rows?: TgButton[][]; entities?: Entity[]; still?: () => boolean } = {}): Promise<{ message: number; topic?: number } | undefined> {
     const data = this.data;
-    for (let i = 0; i < 2; i++) {
+    const still = o.still ?? this.linked();
+    for (let i = 0; i < 2 && still(); i++) {
       const topic = await this.topicOf(s).catch((e) => void this.fail(e));
       const head = topic ? '' : `${fullName(this.h, s)}\n`;
-      const id = await this.post(head + text, { ...o, topic, entities: o.entities?.map((e) => ({ ...e, offset: e.offset + head.length })) });
+      const id = await this.post(head + text, { ...o, still, topic, entities: o.entities?.map((e) => ({ ...e, offset: e.offset + head.length })) });
       if (id === 'gone') continue;
       // Not when the bot was set up anew meanwhile: its messages have numbers of their own.
       if (id && !topic && data === this.data) this.ofChat(id, s.id);
@@ -489,10 +500,11 @@ export class TelegramManager extends EventEmitter {
     this.save();
   }
 
-  private async toMain(text: string, o: { reply?: number; rows?: TgButton[][]; entities?: Entity[] } = {}): Promise<number | undefined> {
-    for (let i = 0; i < 2; i++) {
+  private async toMain(text: string, o: { reply?: number; rows?: TgButton[][]; entities?: Entity[]; still?: () => boolean } = {}): Promise<number | undefined> {
+    const still = o.still ?? this.linked();
+    for (let i = 0; i < 2 && still(); i++) {
       await this.setUp();
-      const id = await this.post(text, { ...o, topic: this.data.mainTopic });
+      const id = await this.post(text, { ...o, still, topic: this.data.mainTopic });
       if (id !== 'gone') return id;
       this.ready = undefined;
     }
@@ -531,9 +543,10 @@ export class TelegramManager extends EventEmitter {
   /** A Notify step of a workflow, whole. */
   async workflowMessage(text: string) {
     if (this.data.enabled === false || !this.data.chatId) return;
-    for (let rest = visible(text), i = 0; rest && i < 10; i++) {
+    const still = this.linked();
+    for (let rest = visible(text), i = 0; rest && i < 10 && still(); i++) {
       const [head, more] = cutAt(rest, MAX_TEXT);
-      await this.toMain(head);
+      await this.toMain(head, { still });
       rest = more;
     }
   }
@@ -578,28 +591,30 @@ export class TelegramManager extends EventEmitter {
       this.recent.set(key, Date.now());
       if (this.starting) this.early.set(s.id, { kind, title, body, sent: true });
     }
+    const still = this.linked();
     void this.lines.run(s.id, async () => {
+      if (!still()) return;
       const topic = await this.topicOf(s).catch(() => undefined);
       const reply = asked && asked.topic === topic ? asked.message : undefined;
       // The first line is what the notification on the phone shows.
       const head = `${kind === 'waiting' ? '🔴' : kind === 'error' ? '⚠️' : kind === 'scheduled' ? '⏰' : '✅'} ${one(title, 150)}\n\n`;
-      if (kind === 'waiting') return this.askHere(s, head, body, reply);
+      if (kind === 'waiting') return this.askHere(s, head, body, still, reply);
       const text = head + visible(body);
       const [first, more] = cutAt(text, text.length > MAX_TEXT ? 1800 : MAX_TEXT);
-      if (!more) return void (await this.toChat(s, first, { reply }));
+      if (!more) return void (await this.toChat(s, first, { reply, still }));
       const k = this.key();
-      const sent = await this.toChat(s, `${first}\n…`, { reply, rows: [[{ text: 'Show all', callback_data: `l:${k}` }]] });
+      const sent = await this.toChat(s, `${first}\n…`, { reply, still, rows: [[{ text: 'Show all', callback_data: `l:${k}` }]] });
       if (sent) this.longs.set(k, { text: more, at: Date.now(), message: sent.message, topic: sent.topic });
     }).catch((e) => this.fail(e));
   }
 
   /** What a chat asks, with a button for each answer when all of the question can be shown. */
-  private async askHere(s: HubSession, head: string, body: string, reply?: number) {
+  private async askHere(s: HubSession, head: string, body: string, still: () => boolean, reply?: number) {
     const q = await questionOf(this.h, s.id);
     if (q === null) return;
     const replies = this.data.allowReplies !== false;
     if (!q || !replies) {
-      await this.toChat(s, `${head}${cutAt(visible(body), 3000)[0]}${!replies ? '' : (await this.h.locked(s.id)) ? '\n\nAnswer this one in iAgentHub.' : `\n\nAnswer ${this.topicsOn ? 'here' : 'with a reply to this message'}; a single key such as 1 or y is pressed as it is.`}`, { reply });
+      await this.toChat(s, `${head}${cutAt(visible(body), 3000)[0]}${!replies ? '' : (await this.h.locked(s.id)) ? '\n\nAnswer this one in iAgentHub.' : `\n\nAnswer ${this.topicsOn ? 'here' : 'with a reply to this message'}; a single key such as 1 or y is pressed as it is.`}`, { reply, still });
       return;
     }
     const above = visible(q.above).trim();
@@ -607,12 +622,12 @@ export class TelegramManager extends EventEmitter {
     const text = `${start}${above ? `${above}\n\n` : ''}${q.choices.map((c, i) => `${i + 1}. ${one(c, 300)}`).join('\n')}`;
     // Never a button under a question that is not there whole.
     if (text.length > MAX_TEXT || q.above.length >= 3000) {
-      await this.toChat(s, `${start}What it asks about is too long to show here whole. Look at it in iAgentHub.`, { reply });
+      await this.toChat(s, `${start}What it asks about is too long to show here whole. Look at it in iAgentHub.`, { reply, still });
       return;
     }
     const entities = above ? [{ type: 'pre', offset: start.length, length: above.length }] : [];
     const k = this.key();
-    const sent = await this.toChat(s, text, { reply, entities, rows: q.choices.map((c, i) => [{ text: `${i + 1}. ${one(c, 60)}`, callback_data: `q:${k}:${i + 1}`, ...(i === 0 ? { style: 'primary' as const } : {}) }]) });
+    const sent = await this.toChat(s, text, { reply, still, entities, rows: q.choices.map((c, i) => [{ text: `${i + 1}. ${one(c, 60)}`, callback_data: `q:${k}:${i + 1}`, ...(i === 0 ? { style: 'primary' as const } : {}) }]) });
     if (!sent) return;
     this.asks.set(k, { chat: s.id, question: q.id, choices: q.choices, message: sent.message, text, entities });
     if (this.h.list().find((x) => x.id === s.id)?.status !== 'waiting') this.closeAsks(s.id);
@@ -625,9 +640,16 @@ export class TelegramManager extends EventEmitter {
     return st.enabled && st.approvals && !(st.onlyAway && appFocused);
   }
 
+  /** The bot of now, while the user lets it ask: looked at again right before each sending. */
+  private consent(): () => boolean {
+    const same = this.linked();
+    return () => same() && this.data.enabled !== false && this.approvalsOn();
+  }
+
   private async request(id: string, hubId: string | undefined, head: string, raw: string, tail: string, choices: AccessChoice[]) {
     const s = hubId ? this.h.list().find((x) => x.id === hubId) : undefined;
-    const put = async (text: string, o: { rows?: TgButton[][]; entities?: Entity[] } = {}) => (s ? (await this.toChat(s, text, o))?.message : await this.toMain(text, o));
+    const still = this.consent();
+    const put = async (text: string, o: { rows?: TgButton[][]; entities?: Entity[] } = {}) => (s ? (await this.toChat(s, text, { ...o, still }))?.message : await this.toMain(text, { ...o, still }));
     const body = visible(raw);
     if (head.length + body.length > MAX_APPROVAL) return void (await put(`${head}\n\nIt is too long to show here whole (${body.length} characters). Answer it in iAgentHub.`));
     if (!this.h.waits(id)) return;
@@ -636,7 +658,7 @@ export class TelegramManager extends EventEmitter {
     const entities = [{ type: 'pre', offset: start.length, length: body.length }];
     const row = PHONE_CHOICES.filter((c) => choices.includes(c.id)).map((c): TgButton => ({ text: c.label, callback_data: `a:${id}:${c.id}`, ...(c.id === 'once' ? { style: 'success' } : c.id === 'deny' ? { style: 'danger' } : {}) }));
     const message = await put(text, { entities, rows: [row] });
-    if (!message) return;
+    if (!message || !still()) return;
     this.asked.set(id, { message, text, entities });
     // Answered while the message was on its way.
     if (!this.h.waits(id)) void this.closeApproval(id, 'It no longer waits.');
@@ -683,16 +705,17 @@ export class TelegramManager extends EventEmitter {
   /** A workflow Approval step, with Approve and Not approved, under the same setting as server requests. */
   async askOk(r: { runId: string; step: number; workflow: string; message: string; until: number }, appFocused: boolean) {
     if (!this.mayAsk(appFocused)) return;
+    const still = this.consent();
     const t = new Date(r.until);
     const head = `Workflow ${one(r.workflow, 80)}, step ${r.step}, waits for your OK until ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}.`;
     const body = visible(r.message);
-    if (head.length + body.length > MAX_APPROVAL) return void (await this.toMain(`${head}\n\nThe question is too long to show here whole (${body.length} characters). Answer it in iAgentHub.`));
+    if (head.length + body.length > MAX_APPROVAL) return void (await this.toMain(`${head}\n\nThe question is too long to show here whole (${body.length} characters). Answer it in iAgentHub.`, { still }));
     const text = `${head}\n\n${body}`;
     const k = this.key();
     const entry = { runId: r.runId, step: r.step, message: 0, text };
     this.oks.set(k, entry);
-    const id = await this.toMain(text, { rows: [[{ text: 'Approve', callback_data: `w:${k}:yes`, style: 'success' }, { text: 'Not approved', callback_data: `w:${k}:no`, style: 'danger' }]] });
-    if (!id) return void this.oks.delete(k);
+    const id = await this.toMain(text, { still, rows: [[{ text: 'Approve', callback_data: `w:${k}:yes`, style: 'success' }, { text: 'Not approved', callback_data: `w:${k}:no`, style: 'danger' }]] });
+    if (!id || !still()) return void this.oks.delete(k);
     entry.message = id;
     // Answered or ended while the message was on its way.
     if (!this.oks.has(k)) void this.edit(id, `${text}\n\nIt no longer waits.`);
@@ -847,7 +870,7 @@ export class TelegramManager extends EventEmitter {
     if (topic) f.append('message_thread_id', String(topic));
     f.append('caption', caption);
     f.append('document', new Blob([new Uint8Array(data)]), name);
-    await this.call(token, 'sendDocument', f).catch((e) => this.fail(e));
+    await this.call(token, 'sendDocument', f, undefined, this.linked()).catch((e) => this.fail(e));
   }
 
   // ---------- receiving ----------
@@ -1194,6 +1217,8 @@ export class TelegramManager extends EventEmitter {
 
   /** What the user wrote goes to exactly this chat. */
   private give(s: HubSession, m: Said, text: string, topic: number | undefined): Promise<void> {
+    const same = this.linked();
+    const may = () => same() && this.data.allowReplies !== false;
     return this.lines.run(`to:${s.id}`, async () => {
       const here = topic === m.topic;
       const no = (why: string) => this.post(why, { topic, reply: here ? m.id : undefined });
@@ -1219,7 +1244,7 @@ export class TelegramManager extends EventEmitter {
       if (await this.h.locked(x.id)) return void (await no(LOCKED));
       if (x.status === 'waiting') {
         this.waitFor(x.id, topic, reply);
-        const how = await this.h.answer(x.id, body);
+        const how = await this.h.answer(x.id, body, may);
         if (how !== 'sent') {
           this.quiet(x.id);
           this.awaiting.delete(x.id);
@@ -1229,7 +1254,7 @@ export class TelegramManager extends EventEmitter {
         return;
       } else {
         this.waitFor(x.id, topic, reply);
-        if (await this.h.say(x.id, body)) return;
+        if (await this.h.say(x.id, body, may)) return;
         this.quiet(x.id);
         this.awaiting.delete(x.id);
         return void (await no('It did not take the message: the text may be in its input, not sent. Look in iAgentHub and press Enter there.'));

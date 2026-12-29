@@ -1576,9 +1576,12 @@ export class DeviceManager extends EventEmitter {
       }
       case 'control-write':
       case 'control-say': {
-        const p = this.peer(peerId);
-        // An earlier version does not say which: it only had Telegram.
-        if (!p || (a.via === 'discord' ? p.allowDiscord : p.allowControl) !== true || !this.control) throw new Error(`${this.name} does not let ${p?.name ?? 'this computer'} type into its chats.`);
+        // An earlier version does not say which: it only had Telegram. Asked again before the Enter: it can be turned off meanwhile.
+        const may = () => {
+          const p = this.peer(peerId);
+          return !!p && (a.via === 'discord' ? p.allowDiscord : p.allowControl) === true;
+        };
+        if (!may() || !this.control) throw new Error(`${this.name} does not let ${this.peer(peerId)?.name ?? 'this computer'} type into its chats.`);
         const id = String(a.id ?? '');
         const chat = this.control.list().find((c) => c.id === id);
         if (!chat) throw new Error('That chat is not running any more.');
@@ -1587,9 +1590,9 @@ export class DeviceManager extends EventEmitter {
         if (chat.locked && text !== '\r') throw new Error('That chat asks something that is answered only on its own computer.');
         if (op === 'control-write') {
           // Which way it went: with its Enter, or only typed. Earlier versions do not tell, and get their Enter apart.
-          return { ok: true, how: (await this.control.write(id, text)) ?? 'sent' };
+          return { ok: true, how: (await this.control.write(id, text, may)) ?? 'sent' };
         }
-        return { ok: await this.control.say(id, text) };
+        return { ok: await this.control.say(id, text, may) };
       }
       case 'team-missing':
         return { missing: UUID_RE.test(String(a.team)) ? ((await this.wraps?.missing(String(a.team))) ?? '') : '' };
@@ -2188,7 +2191,7 @@ export class DeviceManager extends EventEmitter {
     accounts?(peerName: string, wanted: RoWanted[]): Promise<RoGift[]>;
   } | null = null;
   /** The chats here, for a computer whose Telegram may see and type into them. Set by the app. */
-  control: { list(): ControlChat[]; write(id: string, data: string): void | 'sent' | 'typed' | Promise<void | 'sent' | 'typed'>; say(id: string, text: string): Promise<boolean>; alive(): string[] } | null = null;
+  control: { list(): ControlChat[]; write(id: string, data: string, allowed: () => boolean): void | 'sent' | 'typed' | Promise<void | 'sent' | 'typed'>; say(id: string, text: string, allowed: () => boolean): Promise<boolean>; alive(): string[] } | null = null;
 
   /** Tells each computer what it may use here, and whether its Telegram may see the chats here. */
   sendServices() {
@@ -2336,10 +2339,8 @@ export class DeviceManager extends EventEmitter {
       return e instanceof NoAnswer && !key ? 'typed' : 'refused';
     }
     if (key || how === 'sent') return 'sent';
-    if (how === 'typed') return 'typed';
-    // iAgentHub there is older: its Enter is sent apart.
-    await new Promise((r) => setTimeout(r, 400 + Math.min(4000, text.length * 2)));
-    return (await this.controlType(peerId, id, '\r', false, via)) ? 'sent' : 'typed';
+    // An older iAgentHub there only types it in and can not check the Enter: that is pressed there by hand.
+    return 'typed';
   }
 
   /** Which conversations are open here changed. */

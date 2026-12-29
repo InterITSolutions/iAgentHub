@@ -10,28 +10,19 @@ const signIn = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]|(?:enter
 const footer = /^(?:enter to |esc (?:to |cancel)|press enter|↑↓ |use (?:↑|the arrow))/i;
 
 const flat = (s: string) => s.replace(/[\s│┃]+/g, '');
-/** A row without what changes by itself: a spinner or pointer in front, how long something runs. */
-const plainRow = (s: string) => flat(s.replace(/\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|%)(?![\p{L}\p{N}])/gu, '').replace(/^[^\p{L}\p{N}]+/u, ''));
-const PASTED = /\[Pasted\s?(?:text|content)/i;
+/** A row without what changes by itself: a spinner in front, how long something runs. */
+const plainRow = (s: string) => flat(s.replace(/\(\d+(?:\.\d+)?\s?[hms]\b[^)]*\)/g, '').replace(/^[^\p{L}\p{N}]+/u, ''));
+/** The beginning of a row with an input or a chosen answer, and nothing else before the text. */
+const INPUT = /^[\s│┃]*[❯›▶▸➜>]\s*(?:[1-9][.)]\s*)?$/;
+const HAS_INPUT = /^[\s│┃]*[❯›▶▸➜>](?:\s|$)/;
+const EMPTY = /^[\s│┃─━╭╮╰╯└┘┌┐├┤▀▄█▌▏_-]*$/;
+/** Keys and numbers an agent shows under its input; they come and go while something is typed. */
+const HINT = /\b(?:enter|esc|ctrl|tab|shift|shortcuts|tokens|context)\b|[↑↓⏎]|\d%/i;
 
-/** What a chat asked before an answer from a phone was typed into it. */
-export type Asked = {
-  /** All its rows, to know the beginning of the row the text is typed in. */
-  rows: string[];
-  /** Rows that must still be there. */
-  must: string[];
-  /** Rows of which some may change, as a hint that goes away when text comes. */
-  most: string[];
-  menu: boolean;
-};
-
-/**
- * The rows of a screen without the text that was just typed, and whether it stands there: only where text is typed,
- * from the beginning of an input to the end of its last row. The same words in a sentence of the agent stay.
- */
-export function withoutTyped(lines: string[], typed: string, before: string[] = []): { lines: string[]; there: boolean } {
-  const want = flat(typed);
-  if (!want) return { lines, there: false };
+/** Where a text stands on the screen from one place to the end of a row, over several rows when it is long. */
+function places(lines: string[], text: string): { r0: number; c0: number; r1: number }[] {
+  const want = flat(text);
+  if (!want) return [];
   const at: [number, number][] = [];
   let all = '';
   lines.forEach((l, r) => {
@@ -41,22 +32,58 @@ export function withoutTyped(lines: string[], typed: string, before: string[] = 
       at.push([r, c]);
     }
   });
-  const known = new Set(before.map(flat).filter(Boolean));
-  for (let i = all.lastIndexOf(want); i >= 0; i = i > 0 ? all.lastIndexOf(want, i - 1) : -1) {
+  const out: { r0: number; c0: number; r1: number }[] = [];
+  for (let i = all.indexOf(want); i >= 0; i = all.indexOf(want, i + 1)) {
     const [r0, c0] = at[i];
     const [r1, c1] = at[i + want.length - 1];
-    const head = lines[r0].slice(0, c0);
-    if (!/^[\s│┃❯›▶▸➜>]*(?:[1-9][.)]\s*)?$/.test(head) && !known.has(flat(head))) continue;
-    if (!/^[\s│┃█▌▏_]*$/.test(lines[r1].slice(c1 + 1))) continue;
-    const out = lines.map((l, r) => (r < r0 || r > r1 ? l : (r === r0 ? head : '') + (r === r1 ? lines[r1].slice(c1 + 1) : '')));
-    return { lines: out, there: true };
+    if (/^[\s│┃█▌▏_]*$/.test(lines[r1].slice(c1 + 1))) out.push({ r0, c0, r1 });
   }
-  // Shown as a paste, or longer than its input: its end stands there. Nothing is taken out then.
-  return { lines, there: PASTED.test(lines.join('\n')) || (want.length > 80 && all.includes(want.slice(-40))) };
+  return out;
+}
+
+const without = (lines: string[], p: { r0: number; c0: number; r1: number }) => lines.map((l, r) => (r < p.r0 || r > p.r1 ? l : r === p.r0 ? l.slice(0, p.c0) : ''));
+
+/**
+ * The screen without earlier answers of the user from a phone, where the agent shows them again: behind its pointer or
+ * an arrow, with something below them. The input at the bottom, and any sentence of the agent, stay as they are.
+ */
+export function withoutPrior(lines: string[], prior: string[]): string[] {
+  let out = lines;
+  for (const text of prior)
+    for (const p of places(out, text)) {
+      const head = out[p.r0].slice(0, p.c0);
+      if (!/(?:^[\s│┃]*[❯›▶▸➜>]|→|⎿)\s*$/.test(head)) continue;
+      if (out.slice(p.r1 + 1).some((l) => !EMPTY.test(l) && !HINT.test(l))) out = without(out, p);
+    }
+  return out;
+}
+
+/** What stands above and below the input of a chat. */
+export type Asked = { above: string[]; below: string[]; menu: boolean };
+
+function around(lines: string[], first: number, last: number): { above: string[]; below: string[] } {
+  const rows = (l: string[]) => l.map(plainRow).filter(Boolean);
+  return { above: rows(lines.slice(0, first)), below: rows(lines.slice(last + 1)) };
+}
+
+/**
+ * The screen without the text that was just typed; undefined unless it is all that stands in the input, and the input
+ * is the last one on the screen. A draft before or after it, or an input that shows only a part of it, does not count.
+ */
+function typedInto(lines: string[], text: string): { lines: string[]; first: number; last: number } | undefined {
+  const r0 = lines.findLastIndex((l) => HAS_INPUT.test(l));
+  if (r0 < 0) return undefined;
+  const pasted = /^([\s│┃]*[❯›▶▸➜>]\s*(?:[1-9][.)]\s*)?)\[Pasted\s?(?:text|content)[^\]]*\][\s│┃█▌▏_]*$/i.exec(lines[r0]);
+  const p = pasted ? { r0, c0: pasted[1].length, r1: r0 } : places(lines, text).find((x) => x.r0 === r0);
+  if (!p || !INPUT.test(lines[r0].slice(0, p.c0))) return undefined;
+  // A row right below it can be the rest of a draft.
+  const next = lines[p.r1 + 1];
+  if (next !== undefined && !EMPTY.test(next) && !/^[\s│┃]*[1-9][.)]\s/.test(next) && !HINT.test(next)) return undefined;
+  return { lines: without(lines, p), first: r0, last: p.r1 };
 }
 
 /** Whether this stands only in iAgentHub's own questions, or in a sign-in. */
-function notFromAfar(lines: string[]): boolean {
+export function notFromAfar(lines: string[]): boolean {
   const shown = lines.map((s) => s.trim()).filter(Boolean);
   return shown.some((s) => unsafe.test(s)) || shown.slice(-12).some((s) => signIn.test(s));
 }
@@ -114,7 +141,7 @@ export class AgentQuestionScreen {
   private reading = false;
   private lines: string[] = [];
 
-  constructor(cols: number, rows: number, private trust: RegExp | undefined, private changed: () => void) {
+  constructor(cols: number, rows: number, private trust: RegExp | undefined, private changed: () => void, /** Earlier answers from a phone that have words of iAgentHub's own questions. */ private prior: string[] = []) {
     this.terminal = new Terminal({ cols, rows, scrollback: 0, allowProposedApi: false });
   }
 
@@ -137,10 +164,15 @@ export class AgentQuestionScreen {
           else lines.push(text);
         }
         this.current = menu(lines, this.trust);
+        const own = withoutPrior(lines, this.prior);
+        if (this.current && !this.current.shareable) {
+          const same = menu(own, this.trust);
+          this.current.shareable = !!same?.shareable && same.question.text === this.current.question.text;
+        }
         this.readAt = version;
         this.reading = false;
         this.lines = lines;
-        this.onlyHere = notFromAfar(lines);
+        this.onlyHere = notFromAfar(own);
         this.changed();
       }, 180);
     });
@@ -156,26 +188,26 @@ export class AgentQuestionScreen {
     return this.readAt === this.version;
   }
 
-  /** What it asks now, for took(). */
-  asked(): Asked {
-    const rows = this.lines.map((s) => s.trim()).filter((s) => plainRow(s).length > 2 && !footer.test(s));
-    if (this.current) {
-      const text = this.current.question.text.split('\n');
-      return { rows: this.lines, must: [...this.current.above.split('\n').slice(-6), ...text].map(plainRow).filter((s) => s.length > 2), most: [], menu: true };
-    }
-    const last = rows.slice(-12);
-    return { rows: this.lines, must: last.filter((s) => /\?\s*$/.test(s)).slice(-1).map(plainRow), most: last.map(plainRow), menu: false };
+  /** What it asks now, for took(); undefined when it shows no input. */
+  asked(): Asked | undefined {
+    const at = this.lines.findLastIndex((l) => HAS_INPUT.test(l));
+    return at < 0 ? undefined : { ...around(this.lines, at, at), menu: !!this.current };
   }
 
-  /** The text stands in the input of the same question, and nothing that is answered only in iAgentHub came with it. */
+  /**
+   * The text is all that stands in the input, right below the same question, and nothing that is answered only in
+   * iAgentHub came with it. Whatever is not sure counts as no.
+   */
   took(typed: string, was: Asked): boolean {
-    if (!this.settled) return false;
-    const { lines, there } = withoutTyped(this.lines, typed, was.rows);
-    if (!there || notFromAfar(lines) || (!was.menu && this.current)) return false;
-    const now = new Set(lines.map(plainRow));
-    const joined = lines.map(plainRow).join('\n');
-    const has = (row: string) => now.has(row) || (row.length > 12 && joined.includes(row));
-    return was.must.every(has) && was.most.filter((r) => !has(r)).length <= Math.max(1, Math.floor(was.most.length / 3));
+    if (!this.settled || (!was.menu && this.current)) return false;
+    const now = typedInto(this.lines, typed);
+    if (!now || notFromAfar(withoutPrior(now.lines, this.prior))) return false;
+    const { above, below } = around(now.lines, now.first, now.last);
+    // The rows right above the input are the same ones; a long answer can push the first ones off the screen.
+    const n = Math.min(above.length, was.above.length);
+    if (!n || n < Math.min(4, was.above.length)) return false;
+    if (above.slice(-n).join('\n') !== was.above.slice(-n).join('\n')) return false;
+    return below.every((r) => was.below.includes(r) || (HINT.test(r) && !/[?:]$/.test(r)));
   }
 
   question() {
