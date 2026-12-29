@@ -991,7 +991,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
           setModal('automation');
           return;
         }
-        if (['access', 'google', 'agents', 'telegram', 'prompts', 'updates', 'devices'].includes(cmd)) {
+        if (['access', 'google', 'agents', 'telegram', 'discord', 'prompts', 'updates', 'devices'].includes(cmd)) {
           setSettingsSection(cmd);
           setModal('settings');
           return;

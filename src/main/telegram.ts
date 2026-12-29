@@ -1,14 +1,18 @@
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { safeStorage } from 'electron';
 import { asPaste } from '../shared/paste';
 import { visible } from '../shared/visible';
-import type { AccessChoice, AccessRequest, AgentKind, HubSession, MovePreview, MoveResult, TelegramState } from '../shared/types';
+import type { AccessChoice, AccessRequest, AgentKind, HubSession, TelegramState } from '../shared/types';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
-
-type Kind = 'waiting' | 'done' | 'error' | 'scheduled';
+import {
+  PHONE_CHOICES, Lines, choiceDone, cutAt, fullName, inOrder, likely, mainWord, one, parseMoveHere, parseNewChat, pickChat, plain, questionOf, safeName, statusMark,
+  type PhoneHandlers, type PhoneKind,
+} from './phones';
+import type { MainAnswer } from './phoneMain';
 
 interface Saved {
   /** The bot token, encrypted by the operating system (base64), or plain when it can not encrypt. */
@@ -24,375 +28,36 @@ interface Saved {
   events?: TelegramState['events'];
   onlyAway?: boolean;
   allowReplies?: boolean;
-  /** Server requests come to the chat and can be answered there. Off unless the user turned it on. */
-  approvals?: boolean;
-  /** The same, sealed by the operating system together with the chat it counts for. Only this one counts. */
+  /** Server requests may be answered there: sealed by the operating system together with the chat it counts for. */
   approvalsKey?: string;
-  /** Which instance each sent message was about (message id, instance id), newest last. */
-  sent?: [number, string][];
-  /** The instance last written to from Telegram; plain messages go there. */
-  lastTarget?: string;
+  /** The topic for everything that is not one chat. */
+  mainTopic?: number;
+  /** Topics: chat id → its topic. */
+  topics?: Record<string, { id: number; name: string; at: number }>;
 }
 
-export interface TelegramHandlers {
-  list(): HubSession[];
-  write(id: string, data: string): void;
-  /** Types the text in and sends it, the way messages lined up in iAgentHub are sent; false when it was not taken. */
-  say(id: string, text: string): Promise<boolean>;
-  name(s: HubSession): string;
-  /** The other computer a chat runs on, when it is not this one (a computer that lets this Telegram see its chats). */
-  where?(s: HubSession): string | undefined;
-  /** Answers a server request that still waits; false when it does not any more. */
-  decide(requestId: string, choice: AccessChoice): boolean;
-  /** Whether a server request still waits. */
-  waits(requestId: string): boolean;
-  /** Answers a workflow Approval step; the reason when it does not wait any more. */
-  answerOk?(runId: string, step: number, yes: boolean): string | undefined;
-  /** The agent is not in its terminal any more, so text would run as a command. */
-  atShell(id: string): boolean;
-  /** What was done today, as text. */
-  today(): Promise<string>;
-  /** Voice dictation is on and set up (Settings → Voice dictation). */
-  dictationReady(): boolean;
-  /** type: a voice message is shown as text with a Send button; send: it is sent right away. */
-  dictationMode(): 'type' | 'send';
-  transcribe(audio: Buffer, mime: string, name: string, seconds?: number): Promise<{ text: string; via: 'server' | 'openai'; fellBack?: string }>;
-  /** The folders in the projects folder, newest first. */
-  projects?(): Promise<{ name: string; path: string }[]>;
-  /** Own LLMs (Settings → Own LLM), by name. */
-  ownLlms?(): { id: string; name: string }[];
-  /** Starts a chat; throws with what to tell the user when it can not. */
-  startChat?(o: NewChatAsk): Promise<{ id: string; label: string; folder: string; asks: boolean }>;
-  movePreview?(id: string, to: { project?: string; newProject?: string }): Promise<MovePreview>;
-  /** only: the files the confirmation showed; nothing else is copied. */
-  moveChat?(id: string, to: { project?: string; newProject?: string }, only: string[]): Promise<MoveResult>;
-}
-
-type TgFile = { file_id: string; mime_type?: string; duration?: number; file_size?: number };
+type TgFile = { file_id: string; mime_type?: string; duration?: number; file_size?: number; file_name?: string };
 type TgMessage = {
   message_id: number;
+  message_thread_id?: number;
+  is_topic_message?: boolean;
+  media_group_id?: string;
   text?: string;
+  caption?: string;
   voice?: TgFile;
   audio?: TgFile;
+  document?: TgFile;
+  video?: TgFile;
+  photo?: TgFile[];
   chat: { id: number; type: string; first_name?: string; username?: string };
-  reply_to_message?: { message_id: number };
 };
-/** A voice message turned into text keeps waiting for its Send button this long. */
-const HEARD_TTL = 30 * 60_000;
-
-/** Lower case, without accents (č → c) and punctuation, single spaces: how a spoken or typed name is compared. */
-export function plain(s: string): string {
-  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'dj').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-}
-
-/** "send" said at the start of what goes to a chat: send it now, without the Heard step. Speech often writes "sent". */
-const SEND_WORD = /^(?:send|sent|po[sš]alji|[sš]alji|senden|schick\w*)\b[\s,:.;!-]*/i;
-
-/**
- * A voice message that says "send" right after the chat (or at its start): the same text without that word, so it is
- * sent at once. Null when it does not say so.
- */
-export function sendNow(text: string, chats: { id: string; name: string }[], numbered: string[]): string | null {
-  const t = text.trim();
-  if (SEND_WORD.test(t)) return t.replace(SEND_WORD, '').trim() || null;
-  const p = pickChat(t, chats, numbered);
-  if (!p || p.missing || !SEND_WORD.test(p.body)) return null;
-  const head = t.slice(0, t.length - p.body.length).replace(/[\s,:.;-]+$/, '');
-  const rest = p.body.replace(SEND_WORD, '').trim();
-  return rest ? `${head} ${rest}` : null;
-}
-
-/** Numbers as speech turns them into words: English, Serbian, German. */
-const NUMBER_WORDS: Record<string, number> = {
-  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
-  jedan: 1, jedna: 1, jedno: 1, prvi: 1, dva: 2, dve: 2, drugi: 2, tri: 3, treci: 3, cetiri: 4, cetvrti: 4, pet: 5, peti: 5, sest: 6, sesti: 6, sedam: 7, osam: 8, devet: 9, deset: 10,
-  eins: 1, zwei: 2, drei: 3, vier: 4, funf: 5, sechs: 6, sieben: 7, acht: 8, neun: 9, zehn: 10,
-};
-
-/**
- * What speech wrote for "chat 1" in another language ("Čet jedan, …", "čat dva …"): written as "Chat 1, …", so it
- * reads the way it was meant. Other text stays as it is.
- */
-export function tidyHeard(text: string): string {
-  const flat = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  // "čet dva" that speech wrote as "4 2" or "Četiri dva": it was "Chat 2".
-  const four = CHAT_AS_FOUR.exec(flat);
-  if (four) {
-    const n = toNumber(four[2]);
-    if (n) return text.slice(0, four[1].length) + 'Chat ' + n + text.slice(four[0].length);
-  }
-  const m = /^(\s*)(?:chat|chatu|chet|cet|cetu|cat|catu|chatt)\b[\s,:.-]*(\d{1,2}|[a-z]+)\b/i.exec(flat);
-  if (!m) return text;
-  const word = m[2].toLowerCase();
-  const n = /^\d+$/.test(word) ? Number(word) : NUMBER_WORDS[word];
-  if (!n) return text.slice(0, m[1].length) + 'Chat ' + text.slice(m[1].length).replace(/^\S+\s*/, '');
-  return text.slice(0, m[1].length) + 'Chat ' + n + text.slice(m[0].length);
-}
-
-/**
- * "chat 2 text", "chat two, text", "čet dva text" or "chat <its name> text": the chat a message is for, said the way
- * one speaks it in a voice message. The number is the one from the list; a name is matched from its start, the
- * longest name wins. Null when the message does not start that way; missing when it does but nothing matches.
- */
-export function pickChat(text: string, chats: { id: string; name: string }[], numbered: string[]): { id: string; body: string; missing?: false } | { missing: true } | null {
-  const m = /^\s*(?:chat|chatu|chet|cet|cetu|cat|catu|chatt|instance|instanca|instanci|instanz)\b[\s,:.-]*/i.exec(text.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
-  if (!m) return null;
-  // The same position in the original text (removing accents does not change the length of plain letters).
-  const rest = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').slice(m[0].length);
-  const original = text.slice(text.length - rest.length);
-  const tail = (n: number) => original.slice(n).replace(/^[\s,:.;!?-]+/, '').trim();
-  const num = /^(?:(?:number|broj|nummer)\s+)?(\d{1,2}|[a-z]+)\b/i.exec(rest);
-  if (num) {
-    const n = /^\d+$/.test(num[1]) ? Number(num[1]) : NUMBER_WORDS[plain(num[1])];
-    if (n) {
-      const id = numbered[n - 1];
-      return id ? { id, body: tail(num[0].length) } : { missing: true };
-    }
-  }
-  // A name: the words of the message from here, against each chat's name.
-  let best: { id: string; len: number; words: number } | undefined;
-  const said = plain(rest).split(' ');
-  for (const c of chats) {
-    const words = plain(c.name).split(' ').filter(Boolean);
-    if (!words.length || words.length > said.length) continue;
-    if (words.every((w, i) => said[i] === w) && (!best || words.length > best.words)) best = { id: c.id, len: 0, words: words.length };
-  }
-  // Words after "chat" that name no chat: an ordinary message that happens to start with the word.
-  if (!best) return null;
-  // Skip as many words of the original as the name had.
-  const re = new RegExp(`^(?:[^\\p{L}\\p{N}]*[\\p{L}\\p{N}]+){${best.words}}`, 'u');
-  const cut = re.exec(rest);
-  return { id: best.id, body: tail(cut ? cut[0].length : rest.length) };
-}
-
-/** "čet" (chat) as Serbian speech often writes it: "4" or "četiri", followed by the real number. */
-const CHAT_AS_FOUR = /^(\s*)(?:4|cetiri)[\s,:.;-]+(\d{1,2}|[a-z]+)\b/i;
-
-const toNumber = (w: string): number | undefined => (/^\d+$/.test(w) ? Number(w) : NUMBER_WORDS[plain(w)]);
-
-/**
- * A voice message that starts with the chat's number, without the word chat: "2 your text", "2. your text",
- * "Dva, your text", and "4 2 your text" (speech wrote "čet" as 4). A number in words only with a comma, full stop,
- * colon or dash after it, so "Jedno pitanje …" stays a message; a number alone stays a key press (a menu choice);
- * a number with no such chat in the list stays a plain message.
- */
-export function leadingNumber(text: string, numbered: string[]): { id: string; body: string; n: number } | null {
-  const flat = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  let used = 0;
-  let n: number | undefined;
-  const four = CHAT_AS_FOUR.exec(flat);
-  if (four && toNumber(four[2])) {
-    n = toNumber(four[2]);
-    used = four[0].length;
-  } else {
-    const m = /^\s*(\d{1,2}|[a-z]+)\b(\s*[.,:;)\-–]+)?/i.exec(flat);
-    if (!m) return null;
-    n = toNumber(m[1]);
-    if (!n) return null;
-    const digits = /^\d+$/.test(m[1]);
-    // A digit may be followed by a space; a number word needs a comma, full stop, colon or dash after it.
-    if (!m[2] && !(digits && /^\s+\S/.test(flat.slice(m[0].length)))) return null;
-    used = m[0].length;
-  }
-  const body = text.slice(used).replace(/^[\s,:.;!?)\-–]+/, '').trim();
-  const id = n ? numbered[n - 1] : undefined;
-  if (!id || !body || !n) return null;
-  return { id, body, n };
-}
-
-/**
- * What was heard in a voice message, with a number at its start written as "Chat 2 …", so the Heard message shows
- * where it goes and it is sent like a typed "chat 2 …". Typed messages never come here: "3 tests fail" stays a message.
- */
-export function numberAsChat(text: string, numbered: string[]): string {
-  const p = leadingNumber(text, numbered);
-  return p ? `Chat ${p.n} ${p.body}` : text;
-}
-
-/** A new chat asked for from Telegram. */
-export type NewChatAsk = { agent?: AgentKind; llm?: string; project?: string; newProject?: string; task: string };
-/** A chat to move into a project. */
-export type MoveAsk = { n: number; project?: string; newProject?: string };
-type Named = { name: string; path?: string; id?: string };
-
-const NEW_CHAT = /^\s*(?:\/new\b|(?:new|novi|nov|nova|novu|neuer|neues|neu)\s+(?:chat|chatu|cet|cat|chet|chatt|4|instance|instanca|instancu))[\s,:.;!-]*/i;
-const AGENT_WORDS: [RegExp, AgentKind][] = [
-  [/^(?:claude|cloud|klod|klaud|clod|clode)(?:\s+(?:code|kod|kode))?\b/i, 'claude'],
-  [/^(?:codex|codexu|kodeks|kodeksu|kodex|codecs|kodeks)\b/i, 'codex'],
-  [/^(?:gemini|geminiju|dzemini|djemini|jemini|antigravity)\b/i, 'gemini'],
-];
-const ANY_LLM = /^(?:(?:own|my|moj|mojim|lokalni|lokalnim|local|sopstveni|sopstvenim|svoj|svojim|eigenes|eigenem|lokales|lokalem)\s+(?:model|modelom|modellen|llm|lm)|ollama)\b/i;
-const IN_WORD = /^(?:(?:u|in|im|ins|na|to|into|nach|zu)\s+)?/i;
-const NEW_PROJECT = /^(?:novi|nov|novom|new|neues|neuem|neue)\s+(?:projekat|projektu|projekt|project|projekta)\b/i;
-const PROJECT_WORD = /^(?:projekat|projektu|projekt|project|projekta|projektom)\b/i;
-const NO_PROJECT = /^(?:no\s+project|bez\s+projekta|without\s+(?:a\s+)?project|kein(?:em)?\s+projekt)\b/i;
-const MOVE = /^\s*(?:\/move\b\s*|(?:prebaci|premesti|pomeri|move|verschiebe|verschieb)\s+(?:the\s+)?(?:chat|chatu|cet|cat|chet|4|instance|instancu)\s+)/i;
-const SEP = /^[\s,:.;!?)\-–]+/;
-
-const flatOf = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-const key = (s: string) => plain(s).replace(/ /g, '');
-
-/**
- * The longest name that the text starts with, word by word, spaces not counting ("web shop" is WebShop). The index
- * in names and how many characters of the text it took; null when none.
- */
-export function nameAt(text: string, names: Named[]): { i: number; used: number } | null {
-  const words: { w: string; end: number }[] = [];
-  const re = /[\p{L}\p{N}]+/gu;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) && words.length < 6) {
-    // The first word at the start, the next ones only with spaces or dashes between.
-    const gap = text.slice(words.length ? words[words.length - 1].end : 0, m.index);
-    if (words.length ? !/^[\s\-_.]*$/.test(gap) || /[,:;]/.test(gap) : gap.trim()) break;
-    words.push({ w: plain(m[0]), end: m.index + m[0].length });
-  }
-  let best: { i: number; used: number; k: number } | null = null;
-  for (let k = 1; k <= words.length; k++) {
-    const joined = words.slice(0, k).map((x) => x.w).join('').replace(/ /g, '');
-    names.forEach((n, i) => {
-      if (key(n.name) && key(n.name) === joined && (!best || k > best.k)) best = { i, used: words[k - 1].end, k };
-    });
-  }
-  return best ? { i: (best as { i: number }).i, used: (best as { used: number }).used } : null;
-}
-
-/** A new project's name, as said: up to a comma, colon or the end of the line; only the first word when it runs on. */
-function newName(rest: string): { name: string; used: number } {
-  const seg = /^[^,:;\n]*/.exec(rest)![0];
-  const trimmed = seg.replace(/[.!?\s]+$/, '');
-  if (trimmed.split(/\s+/).length <= 4 && trimmed.length <= 60) return { name: trimmed.trim(), used: seg.length };
-  const w = /^\S+/.exec(rest)?.[0] ?? '';
-  return { name: w.replace(/[.!?]+$/, ''), used: w.length };
-}
-
-const close = (said: string, names: Named[]) => {
-  const k = key(said.split(/[,:;]/)[0] ?? '').slice(0, 30);
-  const first = key(said.split(/\s+/)[0] ?? '');
-  return names.filter((n) => {
-    const nk = key(n.name);
-    return !!nk && ((!!first && first.length >= 3 && (nk.includes(first) || first.includes(nk))) || (!!k && (nk.startsWith(k.slice(0, 4)) || k.startsWith(nk))));
-  }).slice(0, 6).map((n) => n.name);
-};
-
-function projectPart(rest: string, projects: Named[]): { project?: string; newProject?: string; used: number } | { error: string } | null {
-  const lead = IN_WORD.exec(rest)![0];
-  const after = rest.slice(lead.length);
-  const fresh = NEW_PROJECT.exec(after);
-  if (fresh) {
-    const tail = after.slice(fresh[0].length).replace(SEP, '');
-    const n = newName(tail);
-    if (!n.name) return { error: 'Say the new project\'s name after "new project".' };
-    const there = nameAt(n.name, projects);
-    const used = rest.length - tail.length + n.used;
-    return there && there.used >= n.name.length ? { project: projects[there.i].path, used } : { newProject: n.name, used };
-  }
-  const word = PROJECT_WORD.exec(after);
-  if (!word) return null;
-  const tail = after.slice(word[0].length).replace(SEP, '');
-  const hit = nameAt(tail, projects);
-  if (!hit) {
-    const near = close(tail, projects);
-    const said = newName(tail).name || tail.slice(0, 40);
-    return { error: `No project "${said}" in your projects folder.${near.length ? ` Did you mean: ${near.join(', ')}?` : ''} Send "projects" to see them, or say "new project ${said}" to create it.` };
-  }
-  return { project: projects[hit.i].path, used: rest.length - tail.length + hit.used };
-}
-
-/**
- * "new chat, Codex, project Shop: check the build" (or "novi chat, Claude, …", "/new codex …"): which agent or own
- * LLM, which project (a folder in the projects folder, a new one, or No project) and the first message. Each part may
- * be left out. Null when the message does not start with new chat.
- */
-export function parseNewChat(text: string, llms: Named[], projects: Named[]): NewChatAsk | { error: string } | null {
-  const flat = flatOf(text);
-  const head = NEW_CHAT.exec(flat);
-  if (!head) return null;
-  let rest = flat.slice(head[0].length);
-  // "New chat button is broken" is a message: after the words new chat comes a pause (a comma), the end, or a part.
-  const paused = /[,:.;!-]/.test(head[0]) || !rest.trim() || head[0].trimStart().startsWith('/');
-  const out: NewChatAsk = { task: '' };
-  let who = false;
-  let where = false;
-  for (let round = 0; round < 4; round++) {
-    rest = rest.replace(SEP, '');
-    if (!where && NO_PROJECT.test(rest)) {
-      rest = rest.slice(NO_PROJECT.exec(rest)![0].length);
-      where = true;
-      continue;
-    }
-    if (!where) {
-      const p = projectPart(rest, projects);
-      if (p && 'error' in p) return p;
-      if (p) {
-        out.project = p.project;
-        out.newProject = p.newProject;
-        rest = rest.slice(p.used);
-        where = true;
-        continue;
-      }
-    }
-    if (!who) {
-      const own = nameAt(rest, llms);
-      if (own) {
-        out.llm = llms[own.i].id;
-        rest = rest.slice(own.used);
-        who = true;
-        continue;
-      }
-      const any = ANY_LLM.exec(rest);
-      if (any) {
-        if (!llms.length) return { error: 'No own LLM is set up. Add one in iAgentHub → Settings → Own LLM.' };
-        if (llms.length > 1) return { error: `Which own LLM? Say its name: ${llms.map((l) => l.name).join(', ')}.` };
-        out.llm = llms[0].id;
-        rest = rest.slice(any[0].length);
-        who = true;
-        continue;
-      }
-      const agent = AGENT_WORDS.find(([re]) => re.test(rest));
-      if (agent) {
-        out.agent = agent[1];
-        rest = rest.slice(agent[0].exec(rest)![0].length);
-        who = true;
-        continue;
-      }
-    }
-    break;
-  }
-  if (!paused && !who && !where) return null;
-  // The same place in what was written, with its accents and capitals.
-  out.task = text.slice(text.length - rest.length).replace(SEP, '').trim();
-  if (out.newProject) {
-    const orig = text.slice(text.length - flat.length + flat.toLowerCase().indexOf(out.newProject.toLowerCase()));
-    if (orig) out.newProject = orig.slice(0, out.newProject.length);
-  }
-  return out;
-}
-
-/**
- * "move chat 3 to project Backup", "prebaci chat 3 u novi projekat Backup", "/move 3 Backup": which chat (its number
- * from the list) goes into which project. A name that is not a project yet becomes a new one. Null when the message
- * does not start that way.
- */
-export function parseMove(text: string, projects: Named[]): MoveAsk | { error: string } | null {
-  const flat = flatOf(text);
-  const head = MOVE.exec(flat);
-  if (!head) return null;
-  let rest = flat.slice(head[0].length);
-  const num = /^(\d{1,2}|[a-z]+)\b/i.exec(rest);
-  const n = num ? (/^\d+$/.test(num[1]) ? Number(num[1]) : NUMBER_WORDS[plain(num[1])]) : undefined;
-  if (!num || !n) return head[0].trimStart().startsWith('/') ? { error: 'Write /move <number> <project>, for example /move 3 Backup.' } : null;
-  rest = rest.slice(num[0].length).replace(SEP, '');
-  const p = projectPart(rest, projects);
-  if (p && !('error' in p)) return { n, project: p.project, newProject: p.newProject };
-  // Without the word project: an existing project by its name, or the name of a new one.
-  const bare = rest.slice(IN_WORD.exec(rest)![0].length).replace(PROJECT_WORD, '').replace(SEP, '');
-  if (!bare.trim()) return { error: 'Into which project? For example: move chat 3 to project Backup.' };
-  const hit = nameAt(bare, projects);
-  if (hit) return { n, project: projects[hit.i].path };
-  const name = newName(bare).name;
-  const at = flat.indexOf(name);
-  return { n, newProject: at >= 0 ? text.slice(text.length - flat.length + at, text.length - flat.length + at + name.length) : name };
-}
+/** A message as it is worked with: what it says, its files, and the topic it stands in (none: the main one). */
+type Said = { id: number; topic?: number; text: string; files: TgFile[] };
+type TgButton = { text: string; callback_data?: string; url?: string; style?: 'primary' | 'success' | 'danger' };
+type Query = { id: string; data?: string; from?: { id: number }; message?: { message_id: number; message_thread_id?: number; chat?: { id: number } } };
+type Update = { update_id: number; message?: TgMessage; callback_query?: Query; stopped_message_generation?: { chat?: { id: number }; draft_id?: number } };
+type Me = { username?: string; has_topics_enabled?: boolean; allows_users_to_create_topics?: boolean; has_topic_sidebar?: boolean };
+type Entity = { type: string; offset: number; length: number };
 
 /** Tests point it at a stand-in on this computer; nothing else is taken. */
 const TEST_API = process.env.IAGENTHUB_TEST_TELEGRAM_API ?? '';
@@ -401,42 +66,38 @@ const TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
 /** A linked chat can type into the terminals, so the link code is long, random and short-lived. */
 const LINK_TTL = 30 * 60_000;
 const newLinkCode = () => randomBytes(16).toString('base64url');
+const MAX_TEXT = 3900;
 /** A request that is longer can not be shown whole in one message, so it is answered in iAgentHub. */
 const MAX_APPROVAL = 3200;
-/** What may be answered from the phone; longer approvals only in iAgentHub. */
-const PHONE_CHOICES: { id: AccessChoice; label: string; done: string }[] = [
-  { id: 'once', label: 'This command only', done: 'Allowed: this command only' },
-  { id: '30m', label: '30 min', done: 'Allowed for 30 min' },
-  { id: 'deny', label: "Don't allow", done: 'Not allowed' },
-];
-/** The same answers for an iMonitoring change. */
-const CHANGE_CHOICES: { id: AccessChoice; label: string; done: string }[] = [
-  { id: 'once', label: 'This change only', done: 'Allowed: this change only' },
-  { id: '30m', label: '30 min', done: 'Allowed for 30 min' },
-  { id: 'deny', label: "Don't allow", done: 'Not allowed' },
-];
+const KEEP_MS = 6 * 3600_000;
+/** What a bot may fetch. */
+const MAX_FILE = 20 * 1024 * 1024;
 const DEFAULT_EVENTS: TelegramState['events'] = { waiting: true, done: true, error: true, scheduled: true };
+/** The colours Telegram has for topics; a project always gets the same one. */
+const COLOURS = [7322096, 16766590, 13338331, 9367192, 16749490, 16478047];
+const NO_TOPICS = 'Topics are off for this bot, so all chats would stand in one conversation. In Telegram open @BotFather, choose your bot, turn on topics in private chats, then press Try again.';
+const HELP =
+  'This is where you talk to iAgentHub.\n\n' +
+  'Each chat has a topic of its own. Write or speak in it and it goes to that chat; no numbers, no commands. Tap a notification and you are in the right one.\n\n' +
+  'Here, in this topic:\n' +
+  '- "list" shows the chats that run, the ones that need you first. Tap one to open it.\n' +
+  '- A part of a name finds a chat.\n' +
+  '- "new chat, Codex, project Shop: check the build" starts one. "today" shows what was done, "projects" your projects.\n' +
+  '- Ask anything about your chats and projects, or say what to tell one of them. Nothing goes to a chat before you press the button.\n\n' +
+  'In the topic of a chat: "stop" ends what it is doing, "move to project Backup" moves it there.\n' +
+  'Files and pictures you send go to the chat too. Do not write passwords here.';
 
-function statusWord(s: HubSession): string {
-  switch (s.status) {
-    case 'working':
-      return 'working';
-    case 'waiting':
-      return 'needs you';
-    case 'idle':
-      return 'ready';
-    case 'error':
-      return 'error';
-    case 'starting':
-      return 'starting';
-    default:
-      return 'closed';
+class TgError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
   }
 }
+/** The topic is not there any more (deleted by hand). */
+const topicGone = (e: unknown) => e instanceof TgError && e.status === 400 && /thread not found|topic[ _](not found|deleted|closed|id[ _]invalid)|TOPIC_/i.test(e.message);
 
 /**
- * Notifications on the phone through a Telegram bot the user makes with @BotFather.
- * Replies to a notification are typed into that instance; only the linked chat is listened to.
+ * iAgentHub on Telegram, through a bot the user makes with @BotFather: a private conversation with a topic for each
+ * chat. Only the linked account is listened to.
  */
 export class TelegramManager extends EventEmitter {
   private data: Saved = {};
@@ -444,23 +105,32 @@ export class TelegramManager extends EventEmitter {
   private polling = false;
   private stopPoll?: AbortController;
   private lastError?: string;
+  private noTopics?: string;
+  private topicsOn = false;
+  private ready?: Promise<void>;
   private lastSent?: number;
-  /** Which instance a sent message was about, so a reply to it reaches that instance. */
-  private sentFor = new Map<number, string>();
   private recent = new Map<string, number>();
-  /** Numbers from the last /list, for /send. */
-  private listed: string[] = [];
-  /**
-   * Instances written to from Telegram that still owe an answer: their next answer, question or
-   * error goes back to the chat as a reply to that message, whatever the notification settings say.
-   */
-  private awaiting = new Map<string, { messageId: number; at: number }>();
+  private lines = new Lines();
+  private making = new Map<string, Promise<number | undefined>>();
+  private renames = new Map<string, NodeJS.Timeout>();
+  /** Chats written to from here that owe an answer: it comes whatever the notification settings say. */
+  private awaiting = new Map<string, { topic?: number; message?: number; at: number; draft: number; typing?: NodeJS.Timeout }>();
+  /** Buttons that wait: key → what they do. */
+  private asks = new Map<string, { chat: string; question: string; choices: string[]; message: number; text: string; entities: Entity[] }>();
+  private longs = new Map<string, { text: string; at: number; message: number; topic?: number }>();
+  private picks = new Map<string, { m: Said; text: string; chats: string[]; message: number; at: number }>();
+  private starts = new Map<string, { m: Said; task: string; folders: (string | undefined)[]; agent?: AgentKind; message: number; at: number }>();
+  private closed = new Map<string, { chat: string; m: Said; message: number; at: number }>();
   /** Moves of a chat into a project that wait for their Move button. */
-  private moves = new Map<string, { id: string; to: { project?: string; newProject?: string }; files: string[]; at: number; messageId?: number; text: string }>();
+  private moves = new Map<string, { id: string; to: { project?: string; newProject?: string }; files: string[]; at: number; message: number; text: string; topic?: number }>();
+  private asked = new Map<string, { message: number; text: string; entities: Entity[] }>();
+  private oks = new Map<string, { runId: string; step: number; message: number; text: string }>();
+  /** Pictures sent together come as single messages. */
+  private albums = new Map<string, { m: Said; timer: NodeJS.Timeout }>();
 
   constructor(
     private file: string,
-    private h: TelegramHandlers,
+    private h: PhoneHandlers & { main?(text: string): Promise<MainAnswer | undefined> },
   ) {
     super();
     try {
@@ -468,8 +138,8 @@ export class TelegramManager extends EventEmitter {
     } catch {
       this.data = {};
     }
-    // Replies to messages sent before a restart still find their instance.
-    for (const [m, id] of this.data.sent ?? []) this.sentFor.set(m, id);
+    // From before the topics; not used any more.
+    for (const k of ['sent', 'lastTarget', 'approvals']) delete (this.data as Record<string, unknown>)[k];
     // Codes from older versions were short; make a new one.
     if (!this.data.chatId && this.data.linkCode && this.data.linkCode.length < 20) this.rotateCode(false);
     if (this.token()) void this.startPolling();
@@ -478,20 +148,22 @@ export class TelegramManager extends EventEmitter {
   // ---------- settings ----------
 
   state(): TelegramState {
-    if (this.data.token && !this.data.chatId && (!this.data.linkCode || Date.now() - (this.data.linkCodeAt ?? 0) > LINK_TTL)) this.rotateCode(false);
+    const d = this.data;
+    if (d.token && !d.chatId && (!d.linkCode || Date.now() - (d.linkCodeAt ?? 0) > LINK_TTL)) this.rotateCode(false);
     return {
-      configured: !!this.data.token,
-      enabled: this.data.enabled !== false && !!this.data.chatId,
-      botName: this.data.botName,
-      chatName: this.data.chatName,
-      linked: !!this.data.chatId,
-      linkCode: this.data.chatId ? undefined : this.data.linkCode,
-      events: { ...DEFAULT_EVENTS, ...(this.data.events ?? {}) },
-      onlyAway: this.data.onlyAway !== false,
-      allowReplies: this.data.allowReplies !== false,
+      configured: !!d.token,
+      enabled: d.enabled !== false && !!d.chatId,
+      botName: d.botName,
+      chatName: d.chatName,
+      linked: !!d.chatId,
+      linkCode: d.chatId ? undefined : d.linkCode,
+      events: { ...DEFAULT_EVENTS, ...(d.events ?? {}) },
+      onlyAway: d.onlyAway !== false,
+      allowReplies: d.allowReplies !== false,
       approvals: this.approvalsOn(),
       secure: safeStorage.isEncryptionAvailable(),
-      error: this.lastError,
+      noTopics: !!this.noTopics,
+      error: this.noTopics ?? this.lastError,
       lastSent: this.lastSent,
     };
   }
@@ -503,14 +175,18 @@ export class TelegramManager extends EventEmitter {
     if (save) this.save();
   }
 
+  private changed() {
+    this.emit('changed', this.state());
+  }
+
   private save() {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.writeFileSync(this.file, JSON.stringify(this.data, null, 2), 'utf8');
+      fs.writeFileSync(this.file, JSON.stringify(this.data, null, 2), { encoding: 'utf8', mode: 0o600 });
     } catch (e) {
-      console.error('[telegram] save failed', e);
+      console.error('[telegram] save failed', (e as Error).message);
     }
-    this.emit('changed', this.state());
+    this.changed();
   }
 
   /** Allowed by the user here, for the chat linked now: text written into the file by something else does not count. */
@@ -526,8 +202,7 @@ export class TelegramManager extends EventEmitter {
 
   private token(): string | undefined {
     const t = this.data.token;
-    if (!t) return undefined;
-    if (!this.data.encrypted) return t;
+    if (!t || !this.data.encrypted) return t;
     try {
       return safeStorage.decryptString(Buffer.from(t, 'base64'));
     } catch {
@@ -538,26 +213,24 @@ export class TelegramManager extends EventEmitter {
   async setToken(raw: string): Promise<TelegramState> {
     const token = String(raw ?? '').trim();
     if (!TOKEN_RE.test(token)) throw new Error('That does not look like a bot token. It looks like 123456789:AAH… and comes from @BotFather.');
-    const me = (await this.call(token, 'getMe', {})) as { username?: string };
-    this.stopPolling();
+    const me = await this.call<Me>(token, 'getMe', {});
     const secure = safeStorage.isEncryptionAvailable();
     if (!secure && process.argv.includes('--headless-worker')) throw new Error('The worker needs an unlocked OS key store.');
+    this.stopPolling();
+    this.forgetButtons();
     this.data = {
-      ...this.data,
+      events: this.data.events,
+      onlyAway: this.data.onlyAway,
+      allowReplies: this.data.allowReplies,
       token: secure ? safeStorage.encryptString(token).toString('base64') : token,
       encrypted: secure,
       botName: me.username,
-      chatId: undefined,
-      chatName: undefined,
-      // A new bot or chat never inherits the right to approve.
-      approvals: undefined,
-      approvalsKey: undefined,
+      // A new bot or chat never inherits the right to approve, nor the topics of another.
       linkCode: newLinkCode(),
       linkCodeAt: Date.now(),
       enabled: true,
     };
     this.lastError = undefined;
-    this.moves.clear();
     this.save();
     void this.startPolling();
     return this.state();
@@ -566,7 +239,6 @@ export class TelegramManager extends EventEmitter {
   set(patch: Partial<Pick<TelegramState, 'enabled' | 'events' | 'onlyAway' | 'allowReplies' | 'approvals'>>): TelegramState {
     if (typeof patch.approvals === 'boolean') {
       if (patch.approvals && !safeStorage.isEncryptionAvailable()) throw new Error('This system can not seal the setting, so server access can not be approved from Telegram here.');
-      this.data.approvals = undefined;
       this.data.approvalsKey =
         patch.approvals && this.data.chatId ? safeStorage.encryptString(JSON.stringify({ approvals: true, chat: this.data.chatId })).toString('base64') : undefined;
       // Buttons sent before stop working.
@@ -575,8 +247,8 @@ export class TelegramManager extends EventEmitter {
     if (typeof patch.enabled === 'boolean') this.data.enabled = patch.enabled;
     if (typeof patch.onlyAway === 'boolean') this.data.onlyAway = patch.onlyAway;
     if (typeof patch.allowReplies === 'boolean') this.data.allowReplies = patch.allowReplies;
-    // A Move button sent before does nothing once answering from Telegram is off.
-    if (patch.allowReplies === false) this.moves.clear();
+    // Buttons sent before do nothing once answering from Telegram is off.
+    if (patch.allowReplies === false) for (const m of [this.moves, this.picks, this.starts, this.closed, this.asks]) m.clear();
     if (patch.events) this.data.events = { ...DEFAULT_EVENTS, ...(this.data.events ?? {}), ...patch.events };
     this.save();
     return this.state();
@@ -584,298 +256,574 @@ export class TelegramManager extends EventEmitter {
 
   async test(): Promise<TelegramState> {
     if (!this.data.chatId) throw new Error('Link your chat first: send the code to the bot.');
-    await this.send('iAgentHub: this is a test. Notifications arrive here. Reply to one of them to type into that instance.');
+    this.lastError = undefined;
+    if (!(await this.toMain('This is a test from iAgentHub.'))) throw new Error(this.lastError ?? 'It was not sent.');
+    return this.state();
+  }
+
+  /** After the user changed something at Telegram. */
+  async retry(): Promise<TelegramState> {
+    this.lastError = undefined;
+    this.ready = undefined;
+    if (!this.polling) void this.startPolling();
+    await this.setUp();
+    this.changed();
     return this.state();
   }
 
   forget(): TelegramState {
     this.stopPolling();
+    this.forgetButtons();
     this.data = {};
-    this.lastError = undefined;
-    this.sentFor.clear();
-    this.moves.clear();
+    this.lastError = this.noTopics = undefined;
     try {
       fs.rmSync(this.file, { force: true });
     } catch {
       /* nothing saved */
     }
-    this.emit('changed', this.state());
+    this.changed();
     return this.state();
+  }
+
+  private forgetButtons() {
+    for (const a of this.awaiting.values()) clearInterval(a.typing);
+    for (const t of this.renames.values()) clearTimeout(t);
+    for (const a of this.albums.values()) clearTimeout(a.timer);
+    for (const m of [this.awaiting, this.renames, this.albums, this.asks, this.longs, this.picks, this.starts, this.closed, this.moves, this.asked, this.oks]) m.clear();
+    this.ready = undefined;
+    this.topicsOn = false;
+  }
+
+  // ---------- Telegram itself ----------
+
+  /** One request. Waits when Telegram says it is too fast; never for long. */
+  private async call<T = unknown>(token: string, method: string, body: Record<string, unknown> | FormData, signal?: AbortSignal): Promise<T> {
+    for (let tries = 0; ; tries++) {
+      const form = body instanceof FormData;
+      const res = await fetch(`${API}/bot${token}/${method}`, {
+        method: 'POST',
+        headers: form ? undefined : { 'content-type': 'application/json' },
+        body: form ? body : JSON.stringify(body),
+        signal: signal ?? AbortSignal.timeout(form ? 60_000 : 20_000),
+      });
+      const j = (await res.json().catch(() => ({}))) as { ok?: boolean; result?: T; description?: string; parameters?: { retry_after?: number } };
+      if (j.ok) return j.result as T;
+      const wait = j.parameters?.retry_after ?? 1;
+      if (res.status === 429 && tries < 3 && wait <= 30) {
+        await new Promise((r) => setTimeout(r, wait * 1000 + 100));
+        continue;
+      }
+      throw new TgError(j.description ? `Telegram: ${j.description}` : `Telegram answered ${res.status}.`, res.status);
+    }
+  }
+
+  private api<T = unknown>(method: string, body: Record<string, unknown> = {}): Promise<T> {
+    const token = this.token();
+    if (!token || !this.data.chatId) return Promise.reject(new Error('No bot is linked.'));
+    return this.call<T>(token, method, { chat_id: this.data.chatId, ...body });
+  }
+
+  private fail(e: unknown) {
+    this.lastError = (e as Error).message;
+    this.changed();
+  }
+
+  /** Topics turned on for the bot, once for each start; tried again when Telegram could not be reached. */
+  private setUp(): Promise<void> {
+    return (this.ready ??= (async () => {
+      const token = this.token();
+      if (!token || !this.data.chatId) {
+        this.ready = undefined;
+        return;
+      }
+      try {
+        let me = await this.call<Me>(token, 'getMe', {});
+        // Only the bot makes topics: one the user made would belong to no chat.
+        if (!me.has_topics_enabled || me.allows_users_to_create_topics || !me.has_topic_sidebar) {
+          await this.call(token, 'setMySettings', { has_topics_enabled: true, allows_users_to_create_topics: false, has_topic_sidebar: true }).catch(() => {});
+          me = await this.call<Me>(token, 'getMe', {});
+        }
+        this.topicsOn = !!me.has_topics_enabled;
+        this.noTopics = this.topicsOn ? undefined : NO_TOPICS;
+        if (me.username) this.data.botName = me.username;
+        void this.call(token, 'setMyCommands', {
+          commands: [
+            { command: 'list', description: 'The chats that run; tap one to open it' },
+            { command: 'today', description: 'What was done today' },
+            { command: 'projects', description: 'Your projects' },
+            { command: 'help', description: 'How it works' },
+          ],
+        }).catch(() => {});
+        if (this.topicsOn && !this.data.mainTopic) {
+          this.data.mainTopic = (await this.api<{ message_thread_id: number }>('createForumTopic', { name: 'iAgentHub', icon_color: COLOURS[0] })).message_thread_id;
+          this.save();
+          await this.post(HELP, { topic: this.data.mainTopic });
+        }
+        this.changed();
+      } catch (e) {
+        this.ready = undefined;
+        this.fail(e);
+      }
+    })());
+  }
+
+  // ---------- topics ----------
+
+  private topicName(s: HubSession): string {
+    const mark = !s.alive ? '⚪ ' : s.status === 'waiting' ? '🔴 ' : s.status === 'error' ? '⚠️ ' : '';
+    return [...(mark + fullName(this.h, s))].slice(0, 120).join('');
+  }
+
+  private dropTopic(id: number) {
+    if (this.data.mainTopic === id) this.data.mainTopic = undefined;
+    for (const [chat, t] of Object.entries(this.data.topics ?? {})) if (t.id === id) delete this.data.topics![chat];
+    this.save();
+  }
+
+  /** The topic of a chat; made when it has none. None at all when topics can not be used. */
+  private async topicOf(s: HubSession): Promise<number | undefined> {
+    await this.setUp();
+    if (!this.topicsOn) return undefined;
+    const had = this.data.topics?.[s.id];
+    if (had) return had.id;
+    const running = this.making.get(s.id);
+    if (running) return running;
+    const p = (async () => {
+      const name = this.topicName(s);
+      const project = this.h.projectOf(s)?.name ?? '';
+      const colour = COLOURS[[...plain(project)].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % COLOURS.length];
+      const t = await this.api<{ message_thread_id: number }>('createForumTopic', { name, icon_color: colour });
+      const all = (this.data.topics ??= {});
+      all[s.id] = { id: t.message_thread_id, name, at: Date.now() };
+      const live = new Set(this.h.list().filter((x) => x.alive).map((x) => x.id));
+      const old = Object.entries(all).sort((a, b) => a[1].at - b[1].at);
+      for (const [id] of old.filter(([id]) => !live.has(id) && id !== s.id).slice(0, Math.max(0, old.length - 1000))) delete all[id];
+      this.save();
+      return t.message_thread_id;
+    })().finally(() => this.making.delete(s.id));
+    this.making.set(s.id, p);
+    return p;
+  }
+
+  /** The name of a topic says when its chat needs the user, and when it is closed. A state that lasts a moment is not shown. */
+  private rename(chat: string) {
+    if (!this.data.topics?.[chat]) return;
+    clearTimeout(this.renames.get(chat));
+    const timer = setTimeout(() => {
+      this.renames.delete(chat);
+      void this.lines.run(`name:${chat}`, async () => {
+        const s = this.h.list().find((x) => x.id === chat);
+        const t = this.data.topics?.[chat];
+        if (!s || !t) return;
+        const name = this.topicName(s);
+        if (name === t.name) return;
+        await this.api('editForumTopic', { message_thread_id: t.id, name });
+        t.name = name;
+        this.save();
+      }).catch((e) => topicGone(e) && this.data.topics?.[chat] && this.dropTopic(this.data.topics[chat].id));
+    }, 2500);
+    timer.unref?.();
+    this.renames.set(chat, timer);
+  }
+
+  private link(topic: number | undefined): string | undefined {
+    return topic && this.data.botName ? `https://t.me/${this.data.botName}/${topic}` : undefined;
   }
 
   // ---------- sending ----------
 
-  private async call(token: string, method: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-    const res = await fetch(`${API}/bot${token}/${method}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: signal ?? AbortSignal.timeout(20_000),
-    });
-    const j = (await res.json().catch(() => ({}))) as { ok?: boolean; result?: unknown; description?: string };
-    if (!j.ok) throw new Error(j.description ? `Telegram: ${j.description}` : `Telegram answered ${res.status}.`);
-    return j.result;
-  }
-
-  private async send(text: string, aboutId?: string, replyTo?: number): Promise<void> {
-    const token = this.token();
-    if (!token || !this.data.chatId) return;
+  private async post(text: string, o: { topic?: number; reply?: number; rows?: TgButton[][]; entities?: Entity[] } = {}): Promise<number | undefined | 'gone'> {
     try {
-      const body: Record<string, unknown> = { chat_id: this.data.chatId, text: text.slice(0, 4000), disable_web_page_preview: true };
-      if (replyTo) body.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true };
-      const r = (await this.call(token, 'sendMessage', body)) as { message_id?: number };
-      if (aboutId && r.message_id) {
-        this.sentFor.set(r.message_id, aboutId);
-        if (this.sentFor.size > 500) this.sentFor.delete(this.sentFor.keys().next().value as number);
-        this.data.sent = [...this.sentFor.entries()].slice(-300);
-        this.save();
-      }
+      const r = await this.api<{ message_id: number }>('sendMessage', {
+        text: text.slice(0, 4096),
+        link_preview_options: { is_disabled: true },
+        ...(o.topic ? { message_thread_id: o.topic } : {}),
+        ...(o.reply ? { reply_parameters: { message_id: o.reply, allow_sending_without_reply: true } } : {}),
+        ...(o.entities?.length ? { entities: o.entities } : {}),
+        ...(o.rows?.length ? { reply_markup: { inline_keyboard: o.rows } } : {}),
+      });
       this.lastSent = Date.now();
       if (this.lastError) {
         this.lastError = undefined;
-        this.emit('changed', this.state());
+        this.changed();
       }
+      return r.message_id;
     } catch (e) {
-      this.lastError = (e as Error).message;
-      this.emit('changed', this.state());
+      if (o.topic && topicGone(e)) {
+        this.dropTopic(o.topic);
+        return 'gone';
+      }
+      this.fail(e);
+      return undefined;
     }
   }
 
-  /** A Notify step is explicit and has no terminal to reply to. */
+  /** To the topic of a chat; a topic deleted by hand is made again. Without topics the message says which chat it is. */
+  private async toChat(s: HubSession, text: string, o: { reply?: number; rows?: TgButton[][]; entities?: Entity[] } = {}): Promise<{ message: number; topic?: number } | undefined> {
+    for (let i = 0; i < 2; i++) {
+      const topic = await this.topicOf(s).catch((e) => void this.fail(e));
+      const head = topic ? '' : `${fullName(this.h, s)}\n`;
+      const id = await this.post(head + text, { ...o, topic, entities: o.entities?.map((e) => ({ ...e, offset: e.offset + head.length })) });
+      if (id !== 'gone') return id ? { message: id, topic } : undefined;
+    }
+    return undefined;
+  }
+
+  private async toMain(text: string, o: { reply?: number; rows?: TgButton[][]; entities?: Entity[] } = {}): Promise<number | undefined> {
+    for (let i = 0; i < 2; i++) {
+      await this.setUp();
+      const id = await this.post(text, { ...o, topic: this.data.mainTopic });
+      if (id !== 'gone') return id;
+      this.ready = undefined;
+    }
+    return undefined;
+  }
+
+  /** Where a message was written. */
+  private async back(m: Said, text: string, o: { rows?: TgButton[][]; reply?: boolean } = {}): Promise<number | undefined> {
+    const id = await this.post(text, { topic: m.topic, reply: o.reply === false ? undefined : m.id, rows: o.rows });
+    return id === 'gone' ? undefined : id;
+  }
+
+  private edit(message: number, text: string, o: { rows?: TgButton[][]; entities?: Entity[] } = {}) {
+    return this.api('editMessageText', {
+      message_id: message,
+      text: text.slice(0, 4096),
+      link_preview_options: { is_disabled: true },
+      ...(o.entities?.length ? { entities: o.entities } : {}),
+      ...(o.rows?.length ? { reply_markup: { inline_keyboard: o.rows } } : {}),
+    }).catch(() => {});
+  }
+
+  private key() {
+    for (const m of [this.longs, this.picks, this.starts, this.closed, this.moves] as Map<string, { at: number }>[]) for (const [k, x] of m) if (Date.now() - x.at > KEEP_MS) m.delete(k);
+    return randomBytes(6).toString('hex');
+  }
+
+  private async long(m: Said, text: string) {
+    for (let rest = visible(text), i = 0; rest && i < 6; i++) {
+      const [head, more] = cutAt(rest, MAX_TEXT);
+      if (!(await this.back(m, head, { reply: false }))) return;
+      rest = more;
+    }
+  }
+
+  /** A Notify step of a workflow, whole. */
   async workflowMessage(text: string) {
-    const chat = this.data.chatId;
-    while (text && chat && this.data.chatId === chat && this.data.enabled !== false) {
-      // Keep the full message without splitting a pair of UTF-16 code units.
-      const end = /[\uD800-\uDBFF]/.test(text.charAt(3999)) ? 3999 : 4000;
-      await this.send(text.slice(0, end));
-      text = text.slice(end);
+    if (this.data.enabled === false || !this.data.chatId) return;
+    for (let rest = visible(text), i = 0; rest && i < 10; i++) {
+      const [head, more] = cutAt(rest, MAX_TEXT);
+      await this.toMain(head);
+      rest = more;
     }
   }
 
-  /** A status change worth telling the phone about. */
-  notify(s: HubSession, kind: Kind, title: string, body: string, appFocused: boolean) {
+  /** What a chat does changed: its buttons go when it no longer asks, and "works" ends when it no longer works. */
+  status(s: HubSession) {
+    if (!this.data.chatId) return;
+    if (s.status !== 'waiting') this.closeAsks(s.id);
+    if (s.status !== 'working' && s.status !== 'starting') this.quiet(s.id);
+    this.rename(s.id);
+  }
+
+  private closeAsks(chat: string, how = 'Answered.') {
+    for (const [k, a] of this.asks) {
+      if (a.chat !== chat) continue;
+      this.asks.delete(k);
+      void this.edit(a.message, `${a.text}\n\n${how}`, { entities: a.entities });
+    }
+  }
+
+  private quiet(chat: string) {
+    const a = this.awaiting.get(chat);
+    clearInterval(a?.typing);
+    if (a) a.typing = undefined;
+  }
+
+  notify(s: HubSession, kind: PhoneKind, title: string, body: string, appFocused: boolean) {
+    if (!this.data.chatId || !this.token()) return;
     const st = this.state();
-    // An answer to something sent from Telegram always goes back there, as a reply to it.
-    const asked = this.awaiting.get(s.id);
-    if (asked && kind !== 'scheduled' && st.linked && Date.now() - asked.at < 6 * 3600_000) {
-      this.awaiting.delete(s.id);
-      const folder = path.basename(s.worktreePath || s.cwd || '');
-      const agent = AGENT_LABEL[asAgent(s.agent)];
-      const hint = kind === 'waiting' ? '\n\nReply to this message to answer.' : '';
-      const text = body.length > 3500 ? body.slice(0, 3499) + '…' : body;
-      void this.send(`${title}\n${text}\n\n${agent} · ${folder}${hint}`, s.id, asked.messageId);
-      this.recent.set(`${s.id}:${kind}`, Date.now());
+    const owes = this.awaiting.get(s.id);
+    const asked = owes && kind !== 'scheduled' && Date.now() - owes.at < KEEP_MS ? owes : undefined;
+    if (asked) {
+      this.quiet(s.id);
+      if (kind !== 'waiting') this.awaiting.delete(s.id);
+    } else {
+      if (!st.enabled || !st.events[kind] || (st.onlyAway && appFocused)) return;
+      const key = `${s.id}:${kind}`;
+      if (Date.now() - (this.recent.get(key) ?? 0) < 15_000) return;
+      this.recent.set(key, Date.now());
+    }
+    void this.lines.run(s.id, async () => {
+      const topic = await this.topicOf(s).catch(() => undefined);
+      const reply = asked && asked.topic === topic ? asked.message : undefined;
+      // The first line is what the notification on the phone shows.
+      const head = `${kind === 'waiting' ? '🔴' : kind === 'error' ? '⚠️' : kind === 'scheduled' ? '⏰' : '✅'} ${one(title, 150)}\n\n`;
+      if (kind === 'waiting') return this.askHere(s, head, body, reply);
+      const text = head + visible(body);
+      const [first, more] = cutAt(text, text.length > MAX_TEXT ? 1800 : MAX_TEXT);
+      if (!more) return void (await this.toChat(s, first, { reply }));
+      const k = this.key();
+      const sent = await this.toChat(s, `${first}\n…`, { reply, rows: [[{ text: 'Show all', callback_data: `l:${k}` }]] });
+      if (sent) this.longs.set(k, { text: more, at: Date.now(), message: sent.message, topic: sent.topic });
+    }).catch((e) => this.fail(e));
+  }
+
+  /** What a chat asks, with a button for each answer when all of the question can be shown. */
+  private async askHere(s: HubSession, head: string, body: string, reply?: number) {
+    const q = await questionOf(this.h, s.id);
+    if (q === null) return;
+    const replies = this.data.allowReplies !== false;
+    if (!q || !replies) {
+      await this.toChat(s, `${head}${cutAt(visible(body), 3000)[0]}${replies ? '\n\nAnswer here; a single key such as 1 or y is pressed as it is.' : ''}`, { reply });
       return;
     }
-    if (!st.enabled || !st.events[kind]) return;
-    if (st.onlyAway && appFocused) return;
-    const key = `${s.id}:${kind}`;
-    const now = Date.now();
-    if (now - (this.recent.get(key) ?? 0) < 15_000) return;
-    this.recent.set(key, now);
-    const agent = AGENT_LABEL[asAgent(s.agent)];
-    const folder = path.basename(s.worktreePath || s.cwd || '');
-    const hint = kind === 'waiting' && st.allowReplies ? '\n\nReply to this message to answer. A single key such as 1, 2 or y is pressed as it is.' : '';
-    void this.send(`${title}\n${body.length > 1500 ? body.slice(0, 1499) + '…' : body}\n\n${agent} · ${folder}${hint}`, s.id);
+    const above = visible(q.above).trim();
+    const start = `${head}${one(q.text, 700)}\n\n`;
+    const text = `${start}${above ? `${above}\n\n` : ''}${q.choices.map((c, i) => `${i + 1}. ${one(c, 300)}`).join('\n')}`;
+    // Never a button under a question that is not there whole.
+    if (text.length > MAX_TEXT || q.above.length >= 3000) {
+      await this.toChat(s, `${start}What it asks about is too long to show here whole. Look at it in iAgentHub.`, { reply });
+      return;
+    }
+    const entities = above ? [{ type: 'pre', offset: start.length, length: above.length }] : [];
+    const k = this.key();
+    const sent = await this.toChat(s, text, { reply, entities, rows: q.choices.map((c, i) => [{ text: `${i + 1}. ${one(c, 60)}`, callback_data: `q:${k}:${i + 1}`, ...(i === 0 ? { style: 'primary' as const } : {}) }]) });
+    if (!sent) return;
+    this.asks.set(k, { chat: s.id, question: q.id, choices: q.choices, message: sent.message, text, entities });
+    if (this.h.list().find((x) => x.id === s.id)?.status !== 'waiting') this.closeAsks(s.id);
   }
 
-  // ---------- server requests ----------
+  // ---------- requests to approve ----------
 
-  /** Requests shown in the chat: which message, and its text. */
-  private asked = new Map<string, { messageId: number; text: string; entities: unknown[]; change?: boolean }>();
-  /** Voice messages turned into text that wait for Send: key → the message as if it had been typed. */
-  private heard = new Map<string, { m: TgMessage; at: number; messageId?: number }>();
-  /** Workflow Approval steps shown in the chat: key → which run and step, and the message. */
-  private oks = new Map<string, { runId: string; step: number; messageId?: number; text: string }>();
-
-  /** A workflow Approval step, with Approve and Not approved, under the same setting as server requests. */
-  async askOk(r: { runId: string; step: number; workflow: string; message: string; until: number }, appFocused: boolean) {
+  private mayAsk(appFocused: boolean) {
     const st = this.state();
-    const token = this.token();
-    if (!st.enabled || !st.approvals || !token || !this.data.chatId || (st.onlyAway && appFocused)) return;
-    const line = (s: string, max: number) => visible(String(s)).replace(/\s+/g, ' ').trim().slice(0, max);
-    const t = new Date(r.until);
-    const head = `Workflow ${line(r.workflow, 80)} · Step ${r.step} waits for your OK (until ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}).`;
-    const body = visible(r.message);
-    if (head.length + body.length > MAX_APPROVAL) return this.send(`${head}\n\nThe question is too long to show here whole (${body.length} characters). Answer it in iAgentHub.`);
-    const text = `${head}\n\n${body}`;
-    const key = randomBytes(6).toString('hex');
-    const entry: { runId: string; step: number; messageId?: number; text: string } = { runId: r.runId, step: r.step, text };
-    this.oks.set(key, entry);
-    try {
-      const m = (await this.call(token, 'sendMessage', {
-        chat_id: this.data.chatId,
-        text,
-        disable_web_page_preview: true,
-        reply_markup: { inline_keyboard: [[{ text: 'Approve', callback_data: `w:${key}:yes` }, { text: 'Not approved', callback_data: `w:${key}:no` }]] },
-      })) as { message_id?: number };
-      entry.messageId = m.message_id;
-      // Answered or ended while the message was on its way.
-      if (!this.oks.has(key) && m.message_id)
-        void this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: m.message_id, text: `${text}\n\nIt no longer waits.` }).catch(() => {});
-      this.lastSent = Date.now();
-    } catch (e) {
-      this.oks.delete(key);
-      this.lastError = (e as Error).message;
-      this.emit('changed', this.state());
-    }
+    return st.enabled && st.approvals && !(st.onlyAway && appFocused);
   }
 
-  /** An Approval step was answered (here or in iAgentHub) or does not wait any more: the buttons go. */
-  closeOk(runId: string, step: number, result: string) {
-    const token = this.token();
-    for (const [key, o] of this.oks) {
-      if (o.runId !== runId || o.step !== step) continue;
-      this.oks.delete(key);
-      if (token && this.data.chatId && o.messageId)
-        void this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: o.messageId, text: `${o.text}\n\n${result}` }).catch(() => {});
-    }
+  private async request(id: string, hubId: string | undefined, head: string, raw: string, tail: string, choices: AccessChoice[]) {
+    const s = hubId ? this.h.list().find((x) => x.id === hubId) : undefined;
+    const put = async (text: string, o: { rows?: TgButton[][]; entities?: Entity[] } = {}) => (s ? (await this.toChat(s, text, o))?.message : await this.toMain(text, o));
+    const body = visible(raw);
+    if (head.length + body.length > MAX_APPROVAL) return void (await put(`${head}\n\nIt is too long to show here whole (${body.length} characters). Answer it in iAgentHub.`));
+    if (!this.h.waits(id)) return;
+    const start = `${head}\n\n`;
+    const text = `${start}${body}${tail ? `\n\n${tail}` : ''}`;
+    const entities = [{ type: 'pre', offset: start.length, length: body.length }];
+    const row = PHONE_CHOICES.filter((c) => choices.includes(c.id)).map((c): TgButton => ({ text: c.label, callback_data: `a:${id}:${c.id}`, ...(c.id === 'once' ? { style: 'success' } : c.id === 'deny' ? { style: 'danger' } : {}) }));
+    const message = await put(text, { entities, rows: [row] });
+    if (!message) return;
+    this.asked.set(id, { message, text, entities });
+    // Answered while the message was on its way.
+    if (!this.h.waits(id)) void this.closeApproval(id, 'It no longer waits.');
   }
 
   /** A server request, with buttons, when the user allowed that. */
   async askApproval(r: AccessRequest, appFocused: boolean) {
-    const st = this.state();
-    const token = this.token();
-    if (!st.enabled || !st.approvals || !token || !this.data.chatId || (st.onlyAway && appFocused)) return;
-    const cmd = visible(r.detail);
+    if (!this.mayAsk(appFocused)) return;
+    const what = r.kind === 'ssh' ? 'Runs a command' : r.kind === 'ps' ? 'Runs a PowerShell command' : 'Calls the web API';
     // One line each: a title the agent made up can not look like another line of this message.
-    const line = (s: string, max: number) => visible(String(s)).replace(/\s+/g, ' ').trim().slice(0, max);
-    const head = `Server: ${line(r.entryName, 80)} (${line(r.host, 120)})\n${r.kind === 'ssh' ? 'Runs a command' : r.kind === 'ps' ? 'Runs a PowerShell command' : 'Calls the web API'}. Asked by: ${line(r.instance, 60)} (${AGENT_LABEL[asAgent(r.agent)]})${r.unlisted ? `\nNot on your list: allowing it also adds it to the list for ${AGENT_LABEL[asAgent(r.agent)]}.` : ''}${r.notReadOnly ? `\nThis server reads without asking, but this is not only reading: ${line(r.notReadOnly, 160)}.` : ''}`;
-    if (head.length + cmd.length > MAX_APPROVAL) return this.send(`${head}\n\nThe command is too long to show here whole (${cmd.length} characters). Answer it in iAgentHub.`);
-    const start = `${head}\n\n`;
-    const entities = [{ type: 'pre', offset: start.length, length: cmd.length }];
-    const text = `${start}${cmd}\n\n30 min allows any command of this instance on this server.`;
-    try {
-      const m = (await this.call(token, 'sendMessage', {
-        chat_id: this.data.chatId,
-        text,
-        entities,
-        disable_web_page_preview: true,
-        reply_markup: { inline_keyboard: [PHONE_CHOICES.slice(0, 2), PHONE_CHOICES.slice(2)].map((row) => row.map((c) => ({ text: c.label, callback_data: `a:${r.id}:${c.id}` }))) },
-      })) as { message_id?: number };
-      if (!m.message_id) return;
-      this.asked.set(r.id, { messageId: m.message_id, text, entities });
-      // Answered while the message was on its way.
-      if (!this.h.waits(r.id)) void this.closeApproval(r.id, 'It no longer waits.');
-      this.lastSent = Date.now();
-    } catch (e) {
-      this.lastError = (e as Error).message;
-      this.emit('changed', this.state());
-    }
+    await this.request(
+      r.id,
+      r.hubId,
+      `🔑 Server: ${one(r.entryName, 80)} (${one(r.host, 120)})\n${what}. Asked by ${one(r.instance, 60)} (${AGENT_LABEL[asAgent(r.agent)]}).` +
+        (r.unlisted ? `\nNot on your list: allowing it also adds it to the list for ${AGENT_LABEL[asAgent(r.agent)]}.` : '') +
+        (r.notReadOnly ? `\nThis server reads without asking, but this is not only reading: ${one(r.notReadOnly, 160)}.` : ''),
+      r.detail,
+      r.exact ? '' : '30 min allows any command of this chat on this server.',
+      r.exact ? ['once', 'deny'] : ['once', '30m', 'deny'],
+    );
   }
 
   /** An iMonitoring change an agent asks for, with buttons, under the same setting as server requests. */
-  async askChange(a: { id: string; agent: string; instance: string; tenant: string; what: string; body: string; timed: boolean }, appFocused: boolean) {
-    const st = this.state();
-    const token = this.token();
-    if (!st.enabled || !st.approvals || !token || !this.data.chatId || (st.onlyAway && appFocused)) return;
-    const line = (s: string, max: number) => visible(String(s)).replace(/\s+/g, ' ').trim().slice(0, max);
-    const head = `iMonitoring change in ${line(a.tenant, 80)}\n${line(a.what, 400)}\nAsked by: ${line(a.instance, 60)} (${AGENT_LABEL[asAgent(a.agent)]})`;
-    const body = visible(a.body);
-    if (head.length + body.length > MAX_APPROVAL) return this.send(`${head}\n\nThe change is too long to show here whole (${body.length} characters). Answer it in iAgentHub.`);
-    const start = `${head}\n\n`;
-    const entities = [{ type: 'pre', offset: start.length, length: body.length }];
-    const text = `${start}${body}${a.timed ? '\n\n30 min lets this chat pause, resume, run checks and acknowledge alarms in this tenant without asking.' : ''}`;
-    const choices = a.timed ? [CHANGE_CHOICES.slice(0, 2), CHANGE_CHOICES.slice(2)] : [[CHANGE_CHOICES[0], CHANGE_CHOICES[2]]];
-    try {
-      const m = (await this.call(token, 'sendMessage', {
-        chat_id: this.data.chatId,
-        text,
-        entities,
-        disable_web_page_preview: true,
-        reply_markup: { inline_keyboard: choices.map((row) => row.map((c) => ({ text: c.label, callback_data: `a:${a.id}:${c.id}` }))) },
-      })) as { message_id?: number };
-      if (!m.message_id) return;
-      this.asked.set(a.id, { messageId: m.message_id, text, entities, change: true });
-      if (!this.h.waits(a.id)) void this.closeApproval(a.id, 'It no longer waits.');
-      this.lastSent = Date.now();
-    } catch (e) {
-      this.lastError = (e as Error).message;
-      this.emit('changed', this.state());
-    }
+  async askChange(a: { id: string; hubId?: string; agent: string; instance: string; tenant: string; what: string; body: string; timed: boolean }, appFocused: boolean) {
+    if (!this.mayAsk(appFocused)) return;
+    await this.request(
+      a.id,
+      a.hubId,
+      `📈 iMonitoring change in ${one(a.tenant, 80)}\n${one(a.what, 400)}\nAsked by ${one(a.instance, 60)} (${AGENT_LABEL[asAgent(a.agent)]}).`,
+      a.body,
+      a.timed ? '30 min lets this chat pause, resume, run checks and acknowledge alarms in this tenant without asking.' : '',
+      a.timed ? ['once', '30m', 'deny'] : ['once', 'deny'],
+    );
   }
 
   /** It was answered, here or in iAgentHub: the buttons go and the message says how. */
-  async closeApproval(requestId: string, how: AccessChoice | string) {
-    const a = this.asked.get(requestId);
-    const token = this.token();
+  async closeApproval(id: string, how: AccessChoice | string) {
+    const a = this.asked.get(id);
     if (!a) return;
-    this.asked.delete(requestId);
-    if (!token || !this.data.chatId) return;
-    const words: Record<string, string> = { '2h': 'Allowed for 2 hours', '8h': 'Allowed for 8 hours' };
-    const done = (a.change ? CHANGE_CHOICES : PHONE_CHOICES).find((c) => c.id === how)?.done ?? words[how] ?? how;
-    try {
-      await this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: a.messageId, text: `${a.text}\n\n${done}`, entities: a.entities, disable_web_page_preview: true });
-    } catch {
-      /* the message stays as it was; its buttons do nothing any more */
+    this.asked.delete(id);
+    await this.edit(a.message, `${a.text}\n\n${choiceDone(how)}`, { entities: a.entities });
+  }
+
+  /** A workflow Approval step, with Approve and Not approved, under the same setting as server requests. */
+  async askOk(r: { runId: string; step: number; workflow: string; message: string; until: number }, appFocused: boolean) {
+    if (!this.mayAsk(appFocused)) return;
+    const t = new Date(r.until);
+    const head = `Workflow ${one(r.workflow, 80)}, step ${r.step}, waits for your OK until ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}.`;
+    const body = visible(r.message);
+    if (head.length + body.length > MAX_APPROVAL) return void (await this.toMain(`${head}\n\nThe question is too long to show here whole (${body.length} characters). Answer it in iAgentHub.`));
+    const text = `${head}\n\n${body}`;
+    const k = this.key();
+    const entry = { runId: r.runId, step: r.step, message: 0, text };
+    this.oks.set(k, entry);
+    const id = await this.toMain(text, { rows: [[{ text: 'Approve', callback_data: `w:${k}:yes`, style: 'success' }, { text: 'Not approved', callback_data: `w:${k}:no`, style: 'danger' }]] });
+    if (!id) return void this.oks.delete(k);
+    entry.message = id;
+    // Answered or ended while the message was on its way.
+    if (!this.oks.has(k)) void this.edit(id, `${text}\n\nIt no longer waits.`);
+  }
+
+  /** An Approval step was answered (here or in iAgentHub) or does not wait any more: the buttons go. */
+  closeOk(runId: string, step: number, result: string) {
+    for (const [k, o] of this.oks) {
+      if (o.runId !== runId || o.step !== step) continue;
+      this.oks.delete(k);
+      if (o.message) void this.edit(o.message, `${o.text}\n\n${result}`);
     }
   }
 
-  private async onButton(token: string, q: { id: string; data?: string; from?: { id: number }; message?: { message_id: number; chat?: { id: number } } }) {
-    const answer = (text: string) => this.call(token, 'answerCallbackQuery', { callback_query_id: q.id, text }).catch(() => {});
-    // Only the linked private chat, only the person it belongs to, only on the message this request was sent as.
+  // ---------- buttons ----------
+
+  private async onButton(q: Query) {
+    const answer = (text = '') => this.apiPlain('answerCallbackQuery', { callback_query_id: q.id, ...(text ? { text } : {}) });
+    // Only the linked private chat, only the person it belongs to, only on the message the button was sent with.
     if (!this.data.chatId || q.from?.id !== this.data.chatId || q.message?.chat?.id !== this.data.chatId) return answer('Not allowed.');
-    const v = /^v:([0-9a-f]{12}):(send|cancel)$/.exec(q.data ?? '');
-    if (v) {
-      const h = this.heard.get(v[1]);
-      if (!h || h.messageId !== q.message?.message_id || Date.now() - h.at > HEARD_TTL) return answer('This no longer waits.');
-      this.heard.delete(v[1]);
-      const text = h.m.text ?? '';
-      const done = v[2] === 'send' ? 'Sent.' : 'Not sent.';
-      void this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: h.messageId, text: `${text}\n\n${done}`.slice(0, 4000) }).catch(() => {});
-      await answer(done);
-      if (v[2] === 'send') await this.onMessage(token, h.m);
+    const [what, k, v] = String(q.data ?? '').split(':');
+    const at = q.message.message_id;
+    const gone = () => answer('This no longer waits.');
+    const off = 'Turned off in iAgentHub → Settings → Telegram.';
+
+    if (what === 'l') {
+      const l = this.longs.get(k);
+      if (!l || l.message !== at) return answer('It is not kept any more. Read it in iAgentHub.');
+      this.longs.delete(k);
+      await answer();
+      void this.api('editMessageReplyMarkup', { message_id: at }).catch(() => {});
+      if (l.text.length > MAX_TEXT * 4) return this.sendFile('answer.md', Buffer.from(l.text, 'utf8'), 'The rest is long, so it is in this file.', l.topic);
+      for (let rest = l.text; rest; ) {
+        const [head, more] = cutAt(rest, MAX_TEXT);
+        if (typeof (await this.post(head, { topic: l.topic })) !== 'number') return;
+        rest = more;
+      }
       return;
     }
-    const mv = /^mv:([0-9a-f]{12}):(move|cancel)$/.exec(q.data ?? '');
-    if (mv) {
-      const o = this.moves.get(mv[1]);
-      if (!o || o.messageId !== q.message?.message_id || Date.now() - o.at > HEARD_TTL) return answer('This no longer waits.');
-      this.moves.delete(mv[1]);
-      if (this.data.allowReplies === false) return answer('Answering from Telegram is turned off in iAgentHub → Settings → Telegram.');
-      const edit = (end: string) => this.call(token, 'editMessageText', { chat_id: this.data.chatId, message_id: o.messageId, text: `${o.text}\n\n${end}`.slice(0, 4000) }).catch(() => {});
-      if (mv[2] === 'cancel') {
-        void edit('Not moved.');
-        return answer('Not moved.');
+    if (what === 'a') {
+      const a = this.asked.get(k);
+      const c = PHONE_CHOICES.find((x) => x.id === v);
+      if (!a || !c || a.message !== at) return gone();
+      const st = this.state();
+      if (!st.enabled || !st.approvals) return answer(off);
+      const ok = this.h.decide(k, c.id);
+      if (!ok) void this.closeApproval(k, 'It no longer waits.');
+      return answer(ok ? c.done : 'This no longer waits.');
+    }
+    if (what === 'w') {
+      const o = this.oks.get(k);
+      if (!o || o.message !== at || (v !== 'yes' && v !== 'no')) return gone();
+      const st = this.state();
+      if (!st.enabled || !st.approvals) return answer(off);
+      const why = this.h.answerOk ? this.h.answerOk(o.runId, o.step, v === 'yes') : 'This no longer waits.';
+      if (why) this.closeOk(o.runId, o.step, why);
+      return answer(why ?? (v === 'yes' ? 'Approved.' : 'Not approved.'));
+    }
+    if (this.data.allowReplies === false) return answer(off);
+    if (what === 'q') {
+      const a = this.asks.get(k);
+      const n = Number(v);
+      if (!a || a.message !== at || !a.choices[n - 1]) return gone();
+      this.asks.delete(k);
+      await answer();
+      try {
+        await this.h.answerQuestion(a.chat, a.question, n);
+        await this.edit(at, `${a.text}\n\nYou chose: ${one(a.choices[n - 1], 200)}`, { entities: a.entities });
+        this.waitFor(a.chat, q.message.message_thread_id ?? this.data.topics?.[a.chat]?.id, at);
+      } catch (e) {
+        await this.edit(at, `${a.text}\n\nNot answered: ${(e as Error).message}`, { entities: a.entities });
       }
-      await answer('Moving…');
+      return;
+    }
+    if (what === 'p') {
+      const p = this.picks.get(k);
+      if (!p || p.message !== at) return gone();
+      const id = v === 'new' || v === 'other' ? '' : p.chats[Number(v)];
+      if (id === undefined) return gone();
+      this.picks.delete(k);
+      await answer();
+      if (v === 'other') {
+        await this.edit(at, 'Another chat.');
+        return this.askWho(p.m, p.text);
+      }
+      if (v === 'new') {
+        await this.edit(at, 'A new chat.');
+        return this.askWhere(p.m, p.text);
+      }
+      const s = this.h.list().find((x) => x.id === id && x.alive);
+      if (!s) return void (await this.edit(at, 'That chat is not running any more.'));
+      return this.passOn(s, p.m, p.text, at);
+    }
+    if (what === 'n') {
+      const p = this.starts.get(k);
+      if (!p || p.message !== at || Number(v) >= p.folders.length) return gone();
+      this.starts.delete(k);
+      await answer();
+      const folder = p.folders[Number(v)];
+      await this.edit(at, `A new chat in ${folder ? path.basename(folder) : 'No project'}.`);
+      return this.start(p.m, p.task, p.agent, folder);
+    }
+    if (what === 'c') {
+      const c = this.closed.get(k);
+      if (!c || c.message !== at) return gone();
+      this.closed.delete(k);
+      await answer();
+      await this.edit(at, 'Opening it again…');
+      const up = await this.h.reopen(c.chat).catch(() => false);
+      const s = this.h.list().find((x) => x.id === c.chat && x.alive);
+      if (!up || !s) return void (await this.edit(at, 'It could not be opened again from here. Continue it in iAgentHub.'));
+      await this.edit(at, 'It goes on.');
+      return this.give(s, c.m, c.m.text, c.m.topic);
+    }
+    if (what === 'm') {
+      const o = this.moves.get(k);
+      if (!o || o.message !== at) return gone();
+      this.moves.delete(k);
+      await answer();
+      if (v !== 'yes') return void (await this.edit(at, `${o.text}\n\nNot moved.`));
       try {
         // Only the files the message showed, not ones made since.
         const r = await this.h.moveChat!(o.id, o.to, o.files);
-        void edit('Moved.');
-        const at = this.listed.indexOf(o.id);
-        if (at >= 0) this.listed[at] = r.id;
-        else this.listed.push(r.id);
-        this.data.lastTarget = r.id;
-        this.save();
-        await this.send(`${r.chat} goes on in ${r.folder} as chat ${this.listed.indexOf(r.id) + 1}, with what was said. ${r.copied === 1 ? '1 file was' : `${r.copied} files were`} copied${r.skipped ? `, ${r.skipped} not (a file with that name is already there)` : ''}. Your next messages go there.`);
+        await this.edit(at, `${o.text}\n\nMoved.`);
+        // It goes on in the same topic.
+        const t = this.data.topics?.[o.id];
+        if (t) {
+          delete this.data.topics![o.id];
+          this.data.topics![r.id] = t;
+          this.save();
+          this.rename(r.id);
+        }
+        await this.post(`It goes on in ${r.folder}, with what was said. ${r.copied === 1 ? '1 file was' : `${r.copied} files were`} copied${r.skipped ? `, ${r.skipped} not (a file with that name is already there)` : ''}. Write here as before.`, { topic: o.topic });
       } catch (e) {
-        void edit('Not moved.');
-        await this.send(`It was not moved: ${(e as Error).message}`);
+        await this.edit(at, `${o.text}\n\nNot moved: ${(e as Error).message}`);
       }
       return;
     }
-    const w = /^w:([0-9a-f]{12}):(yes|no)$/.exec(q.data ?? '');
-    if (w) {
-      const o = this.oks.get(w[1]);
-      if (!o || o.messageId !== q.message?.message_id) return answer('This no longer waits.');
-      const st = this.state();
-      if (!st.enabled || !st.approvals) return answer('Turned off in iAgentHub → Settings → Telegram.');
-      const why = this.h.answerOk ? this.h.answerOk(o.runId, o.step, w[2] === 'yes') : 'This no longer waits.';
-      if (why) {
-        this.closeOk(o.runId, o.step, why);
-        return answer(why);
-      }
-      return answer(w[2] === 'yes' ? 'Approved.' : 'Not approved.');
-    }
-    const m = /^a:([0-9a-f-]{36}):(once|30m|deny)$/.exec(q.data ?? '');
-    const shown = m ? this.asked.get(m[1]) : undefined;
-    if (!m || !shown || shown.messageId !== q.message?.message_id) return answer('This request no longer waits.');
-    const st = this.state();
-    if (!st.enabled || !st.approvals) return answer('Turned off in iAgentHub → Settings → Telegram.');
-    const ok = this.h.decide(m[1], m[2] as AccessChoice);
-    if (!ok) void this.closeApproval(m[1], 'It no longer waits.');
-    await answer(ok ? (shown.change ? CHANGE_CHOICES : PHONE_CHOICES).find((c) => c.id === m[2])!.done : 'This request no longer waits.');
+    await gone();
+  }
+
+  private async apiPlain(method: string, body: Record<string, unknown>): Promise<void> {
+    const token = this.token();
+    if (token) await this.call(token, method, body).catch(() => {});
+  }
+
+  private async sendFile(name: string, data: Buffer, caption: string, topic?: number) {
+    const token = this.token();
+    if (!token || !this.data.chatId) return;
+    const f = new FormData();
+    f.append('chat_id', String(this.data.chatId));
+    if (topic) f.append('message_thread_id', String(topic));
+    f.append('caption', caption);
+    f.append('document', new Blob([new Uint8Array(data)]), name);
+    await this.call(token, 'sendDocument', f).catch((e) => this.fail(e));
   }
 
   // ---------- receiving ----------
@@ -891,34 +839,39 @@ export class TelegramManager extends EventEmitter {
     const token = this.token();
     if (!token) return;
     this.polling = true;
+    const mine = (this.stopPoll = new AbortController());
+    const on = () => this.polling && this.stopPoll === mine;
     // Skip what was sent while the app was closed.
     try {
-      const old = (await this.call(token, 'getUpdates', { offset: -1, timeout: 0 })) as { update_id: number }[];
+      const old = await this.call<Update[]>(token, 'getUpdates', { offset: -1, timeout: 0 });
       if (old.length) this.offset = old[old.length - 1].update_id + 1;
     } catch (e) {
       this.lastError = (e as Error).message;
     }
-    while (this.polling) {
-      this.stopPoll = new AbortController();
+    while (on()) {
+      if (this.data.chatId) void this.setUp();
       try {
-        const ups = (await this.call(token, 'getUpdates', { offset: this.offset, timeout: 25, allowed_updates: ['message', 'callback_query'] }, AbortSignal.any([this.stopPoll.signal, AbortSignal.timeout(40_000)]))) as {
-          update_id: number;
-          message?: TgMessage;
-          callback_query?: { id: string; data?: string; from?: { id: number }; message?: { message_id: number; chat?: { id: number } } };
-        }[];
+        const ups = await this.call<Update[]>(
+          token,
+          'getUpdates',
+          { offset: this.offset, timeout: 25, allowed_updates: ['message', 'callback_query', 'stopped_message_generation'] },
+          AbortSignal.any([mine.signal, AbortSignal.timeout(40_000)]),
+        );
+        if (!on()) return;
         for (const u of ups) {
           this.offset = u.update_id + 1;
-          if (u.message) await this.onMessage(token, u.message);
-          else if (u.callback_query) await this.onButton(token, u.callback_query);
+          const bad = (e: Error) => console.warn('[telegram]', e.message);
+          // One slow chat never holds up the others; within a topic one message after the other.
+          if (u.message && !this.data.chatId) await this.onLink(u.message);
+          else if (u.message) this.onMessage(u.message);
+          else if (u.callback_query) void this.onButton(u.callback_query).catch(bad);
+          else if (u.stopped_message_generation) this.onStop(u.stopped_message_generation);
         }
       } catch (e) {
-        if (!this.polling) break;
-        const msg = (e as Error).message;
-        if (/Unauthorized|Not Found/i.test(msg)) {
-          this.lastError = 'The bot token no longer works. Set it up again.';
-          this.emit('changed', this.state());
+        if (!on()) return;
+        if (/Unauthorized|Not Found/i.test((e as Error).message)) {
           this.polling = false;
-          break;
+          return this.fail(new Error('The bot token no longer works. Set it up again.'));
         }
         // Offline or Telegram busy: try again in a while.
         await new Promise((r) => setTimeout(r, 15_000));
@@ -926,230 +879,341 @@ export class TelegramManager extends EventEmitter {
     }
   }
 
-  /** `viaVoice`: a voice message (its note), sent as it was heard; the answer then shows what was sent. */
-  private async onMessage(token: string, m: TgMessage, viaVoice?: string): Promise<void> {
+  /** The first private chat that sends the code becomes the one we talk to. */
+  private async onLink(m: TgMessage) {
+    const code = this.data.linkCode;
     const text = (m.text ?? '').trim();
-    // Linking: the first private chat that sends the code becomes the one we talk to.
-    if (!this.data.chatId) {
-      const code = this.data.linkCode;
-      const fresh = !!code && Date.now() - (this.data.linkCodeAt ?? 0) <= LINK_TTL;
-      if (m.chat.type === 'private' && fresh && (text === code || text === `/start ${code}`)) {
-        this.data.chatId = m.chat.id;
-        this.data.chatName = m.chat.username ? `@${m.chat.username}` : m.chat.first_name || 'your chat';
-        this.data.linkCode = undefined;
-        this.data.linkCodeAt = undefined;
-        this.save();
-        this.emit('linked', this.data.chatName);
-        await this.send('Linked to iAgentHub. You get a message here when an instance needs you, finishes or stops. Send /list to see them.');
-      }
-      // Anything else is ignored: with 128 random bits guessing gets nowhere, and nobody else's
-      // messages can change the code while the owner is linking.
-      return;
-    }
-    // Nobody else may talk to the instances.
-    if (m.chat.id !== this.data.chatId) return;
-    // A voice message: turned into text (Settings → Voice dictation), then sent or shown with a Send button.
-    const voice = m.voice ?? m.audio;
-    if (!text && voice) {
-      if (this.data.allowReplies === false) return this.send('Answering from Telegram is turned off in iAgentHub → Settings → Telegram.');
-      if (!this.h.dictationReady()) return this.send('To send voice messages, set up Voice dictation in iAgentHub → Settings → Voice dictation.');
-      let heard = '';
-      let note = '';
-      try {
-        const t = await this.hear(token, voice);
-        const listed = this.listed.length ? this.listed : this.h.list().filter((x) => x.managed && x.alive).map((x) => x.id);
-        heard = numberAsChat(tidyHeard(t.text), listed);
-        if (t.fellBack) note = `\n\n(Through ${t.via === 'openai' ? 'OpenAI' : 'your speech server'}: ${t.fellBack})`;
-      } catch (e) {
-        return this.send(`The voice message could not be turned into text: ${(e as Error).message}`);
-      }
-      if (!heard) return this.send('Nothing could be heard in that voice message.');
-      const typed: TgMessage = { ...m, voice: undefined, audio: undefined, text: heard };
-      // "chat 4, send, …" (or "send, …"): straight to the chat, without the Heard step.
-      const alive = this.h.list().filter((x) => x.managed && x.alive);
-      const now = sendNow(heard, alive.map((x) => ({ id: x.id, name: this.h.name(x) })), this.listed.length ? this.listed : alive.map((x) => x.id));
-      if (now !== null) return this.onMessage(token, { ...typed, text: now }, note);
-      if (this.h.dictationMode() === 'send') return this.onMessage(token, typed, note);
-      for (const [k, h] of this.heard) if (Date.now() - h.at > HEARD_TTL) this.heard.delete(k);
-      const key = randomBytes(6).toString('hex');
-      const entry: { m: TgMessage; at: number; messageId?: number } = { m: typed, at: Date.now() };
-      this.heard.set(key, entry);
-      try {
-        const r = (await this.call(token, 'sendMessage', {
-          chat_id: this.data.chatId,
-          // Only what was heard, so it reads (and copies) as the text itself.
-          text: `${heard}${note}`.slice(0, 4000),
-          reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true },
-          reply_markup: { inline_keyboard: [[{ text: 'Send', callback_data: `v:${key}:send` }, { text: 'Cancel', callback_data: `v:${key}:cancel` }]] },
-        })) as { message_id?: number };
-        entry.messageId = r.message_id;
-      } catch (e) {
-        this.heard.delete(key);
-        this.lastError = (e as Error).message;
-      }
-      return;
-    }
-    // Spoken commands, for voice messages: the whole message is just the word.
-    const word = plain(text);
-    if (/^(list|lista|spisak|liste|chats|chatovi)$/.test(word) || /^\/list\b/i.test(text) || /^\/start\b/i.test(text)) return this.sendList();
-    if (/^(today|danas|heute)$/.test(word)) return this.send(await this.h.today().catch(() => 'Today could not be put together.'));
-    if (/^\/today\b/i.test(text)) return this.send(await this.h.today().catch(() => 'Today could not be put together.'));
-    if (/^\/help\b/i.test(text))
-      return this.send('Reply to a notification to type into that instance.\n/list (or just "list") shows the instances with numbers.\n/today shows what was done today.\n"chat 2 your text" or "chat <its name> your text" types into that one; in a voice message the number alone works too ("Two, your text"). "chat 2" alone sends your next messages there. /send 2 text and /2 text work too.\n"new chat, Codex, project <name>: your text" (or /new) starts a chat: Claude, Codex, Gemini or an own LLM by its name, in a project, a "new project <name>" or No project. "projects" lists them. "move chat 3 to project <name>" (or /move 3 <name>) moves a chat into a project.');
-    if (this.data.allowReplies === false) return this.send('Answering from Telegram is turned off in iAgentHub → Settings → Telegram.');
-    if (await this.chatsAndProjects(m, text)) return;
-    let target: string | undefined;
-    let body = text;
-    // "/send 2 text", or shorter "/2 text".
-    const sendCmd = /^\/(?:send\s+)?(\d+)\s+([\s\S]+)$/i.exec(text);
-    const alive = () => this.h.list().filter((x) => x.managed && x.alive);
-    const spoken = sendCmd ? null : pickChat(text, alive().map((x) => ({ id: x.id, name: this.h.name(x) })), this.listed.length ? this.listed : alive().map((x) => x.id));
-    if (spoken) {
-      if (spoken.missing) return this.send('No chat with that number or name. Send "list" to see them.');
-      target = spoken.id;
-      body = spoken.body;
-    } else if (sendCmd) {
-      if (!this.listed.length) this.listed = alive().map((x) => x.id);
-      target = this.listed[Number(sendCmd[1]) - 1];
-      body = sendCmd[2].trim();
-      if (!target) return this.send('No such number. Send /list to see the numbers.');
-    } else if (m.reply_to_message) target = this.sentFor.get(m.reply_to_message.message_id);
-    else if (text.startsWith('/')) return this.send('Unknown command. /list shows the instances, /send 2 text (or /2 text) types into one, and a plain message goes to the instance you last wrote to.');
-    else {
-      // A plain message: to the instance last written to from here, or the only one running.
-      const last = this.data.lastTarget && alive().find((x) => x.id === this.data.lastTarget);
-      const only = alive().length === 1 ? alive()[0] : undefined;
-      target = (last || only)?.id;
-    }
-    if (!target) return this.send('Which instance? Reply to a notification, or use /send <number> <text> (numbers from /list).');
-    const s = this.h.list().find((x) => x.id === target);
-    if (!s || !s.alive) return this.send('That instance is not running any more.');
-    if (this.h.atShell(s.id)) return this.send(`${AGENT_LABEL[asAgent(s.agent)]} is not running in ${this.h.name(s)} any more, so nothing was sent: it would run as a command there. Start it again in iAgentHub with Continue.`);
-    if (this.data.lastTarget !== s.id) {
-      this.data.lastTarget = s.id;
-      this.save();
-    }
-    if (!body) return this.send(`Your next messages go to ${this.h.name(s)}.`);
-    // A single key (a menu choice) is pressed as it is. An answer to a question it shows is typed in and confirmed.
-    // Other text is sent like a message lined up in iAgentHub: Enter only once the agent has all of it (an Enter
-    // that came sooner became a new line, and the message stayed in its input).
-    if (/^[0-9a-zA-Z]$/.test(body)) this.h.write(s.id, body);
-    else if (s.status === 'waiting') {
-      this.h.write(s.id, asPaste(body));
-      setTimeout(() => !this.h.atShell(s.id) && this.h.write(s.id, '\r'), 400 + Math.min(4000, body.length * 2));
-    } else if (!(await this.h.say(s.id, body))) {
-      return this.send(`${this.h.name(s)} did not take it: the text may be in its input, not sent. Look in iAgentHub and press Enter there.`);
-    }
-    // Its answer comes back here as a reply to this message.
-    this.awaiting.set(s.id, { messageId: m.message_id, at: Date.now() });
-    await this.send(viaVoice !== undefined ? `Sent to ${this.h.name(s)}: ${body}${viaVoice}\n\nThe answer comes here.` : `Sent to ${this.h.name(s)}. The answer comes here.`);
-    void token;
+    const fresh = !!code && Date.now() - (this.data.linkCodeAt ?? 0) <= LINK_TTL;
+    // Anything else is ignored: with 128 random bits guessing gets nowhere, and nobody else's messages can change the
+    // code while the owner is linking.
+    if (m.chat.type !== 'private' || !fresh || (text !== code && text !== `/start ${code}`)) return;
+    this.data.chatId = m.chat.id;
+    this.data.chatName = m.chat.username ? `@${m.chat.username}` : m.chat.first_name || 'your chat';
+    this.data.linkCode = undefined;
+    this.data.linkCodeAt = undefined;
+    this.save();
+    this.emit('linked', this.data.chatName);
+    await this.setUp();
+    if (this.noTopics) await this.post(`Linked to iAgentHub. ${NO_TOPICS}`);
+    else await this.post('Linked to iAgentHub. Open the topic iAgentHub; each of your chats gets a topic of its own.');
   }
 
-  /** New chat, move a chat into a project, and the list of projects. True when the message was one of them. */
-  private async chatsAndProjects(m: TgMessage, text: string): Promise<boolean> {
-    if (!this.h.projects || !this.h.startChat || !this.h.moveChat || !this.h.movePreview) return false;
-    if (/^(projects|projekti|projekte|\/projects)$/.test(plain(text)) || /^\/projects\b/i.test(text)) {
-      const list = await this.h.projects().catch(() => []);
-      await this.send(
-        list.length
-          ? `Projects in your projects folder, newest first:\n${list.slice(0, 40).map((p) => `- ${p.name}`).join('\n')}${list.length > 40 ? `\n… and ${list.length - 40} more` : ''}\n\nStart a chat in one: "new chat, Codex, project <name>: your text".`
-          : 'Your projects folder has no projects yet. "new chat, new project <name>: your text" makes one.',
-      );
-      return true;
-    }
-    const looksNew = /^\s*(?:\/new\b|(?:new|novi|nov|nova|novu|neuer|neues|neu)\s+(?:chat|chatu|cet|cat|chet|chatt|4|instance|instanca|instancu)\b)/i.test(text.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
-    const looksMove = /^\s*(?:\/move\b|prebaci|premesti|pomeri|move|verschieb)/i.test(text);
-    if (!looksNew && !looksMove) return false;
-    const projects = await this.h.projects().catch(() => []);
-    if (looksNew) {
-      const ask = parseNewChat(text, this.h.ownLlms?.() ?? [], projects);
-      if (!ask) return false;
-      if ('error' in ask) {
-        await this.send(ask.error);
-        return true;
-      }
+  /** The Stop button under "works". */
+  private onStop(x: { chat?: { id: number }; draft_id?: number }) {
+    if (!this.data.chatId || x.chat?.id !== this.data.chatId || this.data.allowReplies === false) return;
+    const hit = [...this.awaiting].find(([, a]) => a.draft === x.draft_id);
+    if (!hit) return;
+    this.quiet(hit[0]);
+    void this.post(this.h.stop(hit[0]) ? 'Stopped. It waits for you.' : 'It could not be stopped from here.', { topic: hit[1].topic });
+  }
+
+  private onMessage(raw: TgMessage) {
+    // Nobody else may talk to the instances.
+    if (raw.chat.id !== this.data.chatId) return;
+    const files = [raw.photo?.at(-1), raw.document, raw.video].filter((f): f is TgFile => !!f);
+    const voice = raw.voice ?? (raw.caption ? undefined : raw.audio);
+    if (raw.audio && !voice) files.push(raw.audio);
+    const m: Said = { id: raw.message_id, topic: raw.message_thread_id, text: (raw.text ?? raw.caption ?? '').trim(), files };
+    const go = (x: Said) => void this.lines.run(`in:${x.topic ?? 0}`, () => this.onSaid(x, voice)).catch((e: Error) => console.warn('[telegram]', e.message));
+    if (!raw.media_group_id) return go(m);
+    const had = this.albums.get(raw.media_group_id);
+    clearTimeout(had?.timer);
+    const all: Said = had ? { ...had.m, text: had.m.text || m.text, files: [...had.m.files, ...m.files] } : m;
+    const id = raw.media_group_id;
+    this.albums.set(id, { m: all, timer: setTimeout(() => (this.albums.delete(id), go(all)), 1200) });
+  }
+
+  private async onSaid(m: Said, voice?: TgFile): Promise<void> {
+    const chat = m.topic ? Object.entries(this.data.topics ?? {}).find(([, t]) => t.id === m.topic)?.[0] : undefined;
+    const word = chat && !/^\//.test(m.text) ? undefined : mainWord(m.text);
+    if (word === 'help') return void (await this.back(m, HELP, { reply: false }));
+    if (word === 'list') return this.sendList(m);
+    if (word === 'today') return this.long(m, await this.h.today().catch(() => 'Today could not be put together.'));
+    if (word === 'projects') return this.sendProjects(m);
+    if (this.data.allowReplies === false) return void (await this.back(m, 'Answering from Telegram is turned off in iAgentHub → Settings → Telegram.'));
+    if (voice && !m.text) {
+      if (!this.h.dictationReady()) return void (await this.back(m, 'To speak here, set up Voice dictation in iAgentHub → Settings → Voice dictation.'));
+      void this.api('sendChatAction', { action: 'typing', ...(m.topic ? { message_thread_id: m.topic } : {}) }).catch(() => {});
       try {
-        const r = await this.h.startChat(ask);
-        if (!this.listed.length) this.listed = this.h.list().filter((x) => x.managed && x.alive && x.id !== r.id).map((x) => x.id);
-        if (!this.listed.includes(r.id)) this.listed.push(r.id);
-        this.data.lastTarget = r.id;
-        this.save();
-        if (ask.task) this.awaiting.set(r.id, { messageId: m.message_id, at: Date.now() });
-        await this.send(
-          `Started ${r.label} in ${r.folder} as chat ${this.listed.indexOf(r.id) + 1}.` +
-            (ask.task ? ' The answer comes here.' : ' Your next messages go there.') +
-            (r.asks ? ' It asks before every change; answer here with 1 or y.' : ''),
-        );
+        const type = (voice.mime_type || 'audio/ogg').split(';')[0];
+        const ext = /mpeg|mp3/.test(type) ? 'mp3' : /mp4|m4a|aac/.test(type) ? 'm4a' : /wav/.test(type) ? 'wav' : 'ogg';
+        m = { ...m, text: (await this.h.transcribe(await this.fetchFile(voice), type, `voice.${ext}`, voice.duration)).text.trim() };
       } catch (e) {
-        await this.send(`The chat was not started: ${(e as Error).message}`);
+        return void (await this.back(m, `The voice message could not be turned into text: ${(e as Error).message}`));
       }
-      return true;
+      if (!m.text) return void (await this.back(m, 'Nothing could be heard in that voice message.'));
+      // What was heard is always shown, also when it goes at once.
+      await this.back(m, `🎤 ${cutAt(visible(m.text), MAX_TEXT - 10)[0]}`);
     }
-    const mv = parseMove(text, projects);
-    if (!mv) return false;
-    if ('error' in mv) {
-      await this.send(mv.error);
-      return true;
+    if (!m.text && !m.files.length) return;
+    if (!chat) return this.fromMain(m);
+    if (await this.move(chat, m)) return;
+    const s = this.h.list().find((x) => x.id === chat);
+    if (s?.alive) return this.give(s, m, m.text, m.topic);
+    return this.offerOpen(chat, s, m);
+  }
+
+  /** The main topic: a new chat said in words, a chat looked for by name, or something for the main conversation. */
+  private async fromMain(m: Said) {
+    const projects = (await this.h.projects?.().catch(() => [])) ?? [];
+    const ask = this.h.startChat ? parseNewChat(m.text, this.h.ownLlms?.() ?? [], projects) : null;
+    if (ask && 'error' in ask) return void (await this.back(m, ask.error));
+    if (ask) {
+      try {
+        if (m.files.length) throw new Error('start it first, then send the files in its topic.');
+        const r = await this.h.startChat!(ask);
+        await this.started(r.id, m, !!ask.task);
+      } catch (e) {
+        await this.back(m, `The chat was not started: ${(e as Error).message}`);
+      }
+      return;
     }
-    const ids = this.listed.length ? this.listed : this.h.list().filter((x) => x.managed && x.alive).map((x) => x.id);
-    const id = ids[mv.n - 1];
-    if (!id) {
-      await this.send('No chat with that number. Send "list" to see them.');
-      return true;
+    if (!m.files.length) {
+      const found = likely(this.h, m.text).found.slice(0, 10);
+      if (found.length) return this.showFound(m, found);
+      if (this.h.main) {
+        const stop = this.working(m.topic);
+        const r = await this.h.main(m.text).catch(() => undefined).finally(stop);
+        if (r) return this.fromAnswer(m, r);
+      }
     }
-    const to = mv.newProject !== undefined ? { newProject: mv.newProject } : { project: mv.project };
-    let p: MovePreview;
+    return this.askWho(m, m.text);
+  }
+
+  /** What the main conversation says; what it wants to send or start waits for a press. */
+  private async fromAnswer(m: Said, r: MainAnswer) {
+    if (r.text) await this.long(m, r.text);
+    for (const x of r.send) {
+      const s = this.h.list().find((y) => y.id === x.chat && y.alive);
+      if (s) await this.askWho({ ...m, files: [] }, x.text, s);
+    }
+    for (const x of r.start) await this.askWhere({ ...m, files: [] }, x.task, x);
+  }
+
+  private async showFound(m: Said, found: HubSession[]) {
+    const rows = await this.openRows(found);
+    const k = this.key();
+    const id = await this.back(m, found.length === 1 ? 'Tap to open it.' : 'Which one? Tap to open it.', { rows: [...rows, [{ text: 'No, it is a message', callback_data: `p:${k}:other` }]] });
+    if (id) this.picks.set(k, { m, text: m.text, chats: [], message: id, at: Date.now() });
+  }
+
+  /** Never guessed: the ones it seems to speak of come first, and the user presses the right one. */
+  private async askWho(m: Said, text: string, to?: HubSession) {
+    const named = to ? null : pickChat(text, this.h.list().filter((x) => x.managed && x.alive).map((x) => ({ id: x.id, name: this.h.name(x) })));
+    const body = named?.body || text;
+    const l = likely(this.h, text);
+    const chats = to ? [to] : [...l.chats.filter((s) => s.id === named?.id), ...l.chats.filter((s) => s.id !== named?.id)].slice(0, 9);
+    const first = !!to || !!named || l.sure;
+    const k = this.key();
+    const rows: TgButton[][] = chats.map((s, i) => [{ text: `${to ? 'Send to ' : `${statusMark(s)} `}${one(fullName(this.h, s), 56)}`, callback_data: `p:${k}:${i}`, ...(first && i === 0 ? { style: 'primary' as const } : {}) }]);
+    rows.push([to ? { text: 'Another chat', callback_data: `p:${k}:other` } : { text: 'New chat', callback_data: `p:${k}:new` }]);
+    const shown = to ? `For ${fullName(this.h, to)}:\n\n${body}` : 'Who is this for?';
+    // Never a button under a text that is not there whole.
+    if (shown.length > MAX_TEXT) return void (await this.back(m, 'The text for that chat is too long to show here whole. Write it in its topic.'));
+    const id = await this.back(m, shown, { rows });
+    if (id) this.picks.set(k, { m, text: body, chats: chats.map((s) => s.id), message: id, at: Date.now() });
+  }
+
+  /** A new chat: in which project. */
+  private async askWhere(m: Said, task: string, to?: { folder?: string; agent?: AgentKind }) {
+    const list = to ? [] : ((await this.h.projects?.().catch(() => [])) ?? []).slice(0, 12);
+    const folders = to ? [to.folder] : [...list.map((p) => p.path as string | undefined), undefined];
+    const k = this.key();
+    const button = (i: number): TgButton => ({ text: one(folders[i] ? path.basename(folders[i]!) : 'No project', 40), callback_data: `n:${k}:${i}` });
+    const rows: TgButton[][] = [];
+    if (to) rows.push([{ ...button(0), text: 'Start it', style: 'success' }]);
+    else for (let i = 0; i < folders.length; i += 2) rows.push(folders[i + 1] !== undefined || i + 1 < folders.length ? [button(i), button(i + 1)] : [button(i)]);
+    const shown = to ? `A new ${to.agent ? `${AGENT_LABEL[to.agent]} ` : ''}chat in ${to.folder ? path.basename(to.folder) : 'No project'}:\n\n${task}` : 'In which project?';
+    if (shown.length > MAX_TEXT) return void (await this.back(m, 'The task is too long to show here whole. Start the chat in iAgentHub.'));
+    const id = await this.back(m, shown, { rows });
+    if (id) this.starts.set(k, { m, task, folders, agent: to?.agent, message: id, at: Date.now() });
+  }
+
+  /** From the main topic to a chat: its topic shows what was sent, and the main one leads there. */
+  private async passOn(s: HubSession, m: Said, text: string, at: number) {
+    const said = await this.toChat(s, `➡️ ${cutAt(visible(text) || 'Files', MAX_TEXT)[0]}`);
+    const to = this.link(said?.topic);
+    await this.edit(at, `Sent to ${fullName(this.h, s)}. The answer comes there.`, { rows: to ? [[{ text: 'Open it', url: to }]] : undefined });
+    return this.give(s, m, text, said?.topic);
+  }
+
+  private async start(m: Said, task: string, agent: AgentKind | undefined, folder: string | undefined) {
     try {
-      p = await this.h.movePreview(id, to);
+      await this.started(await this.h.startIn(folder, agent, task, await this.fetchFiles(m)), m, true);
     } catch (e) {
-      await this.send(`It can not be moved: ${(e as Error).message}`);
-      return true;
+      await this.back(m, `The chat was not started: ${(e as Error).message}`);
     }
-    const files = p.from
-      ? `Its files are not copied: they stay in ${p.from}.`
-      : p.files.length
-        ? `It copies ${p.files.length === 1 ? '1 file' : `${p.files.length} files`} there: ${p.files.slice(0, 15).join(', ')}${p.files.length > 15 ? ` and ${p.files.length - 15} more (see them with Move to a project in iAgentHub)` : ''}.${p.more ? ' More were left out: too many or too large.' : ''}`
-        : 'It made no files there to copy.';
-    const body = `Move ${p.chat} into ${p.creates ? `a new project "${p.folder}" (the folder is made in your projects folder)` : `the project ${p.folder}`}?\n\n${files}${p.from ? '' : ' The originals stay in No project.'} A new chat goes on there with what was said, and this one is closed.`;
-    for (const [k, o] of this.moves) if (Date.now() - o.at > HEARD_TTL) this.moves.delete(k);
-    const key = randomBytes(6).toString('hex');
-    const entry: { id: string; to: { project?: string; newProject?: string }; files: string[]; at: number; messageId?: number; text: string } = { id, to, files: p.files, at: Date.now(), text: body };
-    this.moves.set(key, entry);
+  }
+
+  private async started(id: string, m: Said, task: boolean) {
+    const s = this.h.list().find((x) => x.id === id);
+    if (!s) return;
+    const said = await this.toChat(s, `${AGENT_LABEL[asAgent(s.agent)]} ${task ? 'is on it. The answer comes here.' : 'is ready. Write here what it should do.'}`);
+    const to = this.link(said?.topic);
+    await this.back(m, `Started: ${fullName(this.h, s)}`, { rows: to ? [[{ text: 'Open it', url: to }]] : undefined });
+    if (task && s.alive) this.waitFor(id, said?.topic);
+  }
+
+  private async offerOpen(chat: string, s: HubSession | undefined, m: Said) {
+    if (!s || this.h.where?.(s) || chat.startsWith('rc:')) return void (await this.back(m, 'This chat is not there any more. Start a new one from the topic iAgentHub.'));
+    const k = this.key();
+    const id = await this.back(m, 'This chat is closed. Open it again and send this?', { rows: [[{ text: 'Open and send', callback_data: `c:${k}`, style: 'primary' }]] });
+    if (id) this.closed.set(k, { chat, m, message: id, at: Date.now() });
+  }
+
+  /** "move to project Backup", in the topic of a chat. True when the message was that. */
+  private async move(chat: string, m: Said): Promise<boolean> {
+    if (!this.h.moveChat || !this.h.movePreview || m.files.length || !/^\s*(?:\/move|prebaci|premesti|pomeri|move|verschieb)/i.test(m.text)) return false;
+    const to = parseMoveHere(m.text, (await this.h.projects?.().catch(() => [])) ?? []);
+    if (!to) return false;
+    if ('error' in to) return !!(await this.back(m, to.error)) || true;
     try {
-      const r = (await this.call(this.token()!, 'sendMessage', {
-        chat_id: this.data.chatId,
-        text: body.slice(0, 4000),
-        reply_markup: { inline_keyboard: [[{ text: 'Move', callback_data: `mv:${key}:move` }, { text: 'Cancel', callback_data: `mv:${key}:cancel` }]] },
-      })) as { message_id?: number };
-      entry.messageId = r.message_id;
+      const p = await this.h.movePreview(chat, to);
+      const files = p.from
+        ? `Its files are not copied: they stay in ${p.from}.`
+        : p.files.length
+          ? `It copies ${p.files.length === 1 ? '1 file' : `${p.files.length} files`} there: ${p.files.slice(0, 15).join(', ')}${p.files.length > 15 ? ` and ${p.files.length - 15} more (see them with Move to a project in iAgentHub)` : ''}.${p.more ? ' More were left out: too many or too large.' : ''}`
+          : 'It made no files there to copy.';
+      const text = `Move ${p.chat} into ${p.creates ? `a new project "${p.folder}" (the folder is made in your projects folder)` : `the project ${p.folder}`}?\n\n${files}${p.from ? '' : ' The originals stay in No project.'} A new chat goes on there with what was said, and this one is closed.`.slice(0, MAX_TEXT);
+      const k = this.key();
+      const id = await this.back(m, text, { rows: [[{ text: 'Move', callback_data: `m:${k}:yes`, style: 'primary' }, { text: 'Cancel', callback_data: `m:${k}:no` }]] });
+      if (id) this.moves.set(k, { id: chat, to, files: p.files, at: Date.now(), message: id, text, topic: m.topic });
     } catch (e) {
-      this.moves.delete(key);
-      this.lastError = (e as Error).message;
+      await this.back(m, `It can not be moved: ${(e as Error).message}`);
     }
     return true;
   }
 
-  /** A voice message from Telegram as text. */
-  private async hear(token: string, f: TgFile): Promise<{ text: string; via: 'server' | 'openai'; fellBack?: string }> {
-    if ((f.file_size ?? 0) > 20 * 1024 * 1024) throw new Error('it is too long.');
-    const info = (await this.call(token, 'getFile', { file_id: f.file_id })) as { file_path?: string };
-    if (!info.file_path) throw new Error('Telegram did not give the file.');
-    const r = await fetch(`${API}/file/bot${token}/${info.file_path}`, { signal: AbortSignal.timeout(60_000) });
-    if (!r.ok) throw new Error(`Telegram answered ${r.status}.`);
-    const audio = Buffer.from(await r.arrayBuffer());
-    const mime = f.mime_type || 'audio/ogg';
-    const ext = /ogg|opus/.test(mime) ? 'ogg' : /mpeg|mp3/.test(mime) ? 'mp3' : /mp4|m4a|aac/.test(mime) ? 'm4a' : /wav/.test(mime) ? 'wav' : 'ogg';
-    return this.h.transcribe(audio, mime, `voice.${ext}`, f.duration);
+  /** "…" where the user wrote, while something is worked out. Gives what ends it. */
+  private working(topic: number | undefined): () => void {
+    const type = () => void this.api('sendChatAction', { action: 'typing', ...(topic ? { message_thread_id: topic } : {}) }).catch(() => {});
+    type();
+    const timer = setInterval(type, 4500);
+    timer.unref?.();
+    return () => clearInterval(timer);
   }
 
-  private async sendList() {
-    const alive = this.h.list().filter((s) => s.managed && s.alive);
-    this.listed = alive.map((s) => s.id);
-    if (!alive.length) return this.send('No instance is running.');
-    await this.send(alive.map((s, i) => {
+  /** What the chat does now, with Telegram's own Stop button, while it works on what was sent from here. */
+  private waitFor(chat: string, topic: number | undefined, message?: number) {
+    this.quiet(chat);
+    const draft = randomInt(1, 2 ** 31 - 1);
+    const since = Date.now();
+    const show = () => {
+      const s = this.h.list().find((x) => x.id === chat);
+      if (!s?.alive) return;
+      const text = `${AGENT_LABEL[asAgent(s.agent)]} works${s.activity ? `: ${one(s.activity, 200)}` : ''} …`;
+      const where = topic ? { message_thread_id: topic } : {};
+      void this.api('sendMessageDraft', { ...where, draft_id: draft, text, can_stop: true }).catch(() => this.api('sendChatAction', { ...where, action: 'typing' }).catch(() => {}));
+    };
+    // Telegram takes it away after 30 seconds.
+    const typing = setInterval(() => {
+      if (Date.now() - since > 60 * 60_000 || this.awaiting.get(chat)?.typing !== typing) return clearInterval(typing);
+      show();
+    }, 15_000);
+    typing.unref?.();
+    this.awaiting.set(chat, { topic, message, at: Date.now(), draft, typing });
+    show();
+  }
+
+  private async fetchFile(f: TgFile): Promise<Buffer> {
+    if ((f.file_size ?? 0) > MAX_FILE) throw new Error('Telegram gives a bot only files up to 20 MB.');
+    const token = this.token();
+    if (!token) throw new Error('No bot token.');
+    const info = await this.call<{ file_path?: string }>(token, 'getFile', { file_id: f.file_id });
+    if (!info.file_path) throw new Error('Telegram did not give the file.');
+    const r = await fetch(`${API}/file/bot${token}/${info.file_path}`, { signal: AbortSignal.timeout(60_000), redirect: 'error' });
+    if (!r.ok) throw new Error(`Telegram answered ${r.status}.`);
+    const data = Buffer.from(await r.arrayBuffer());
+    if (data.length > MAX_FILE) throw new Error('The file is too large.');
+    return data;
+  }
+
+  /** Files of a message, in a folder of their own until the chat has its copies. */
+  private async fetchFiles(m: Said): Promise<string[]> {
+    if (!m.files.length) return [];
+    const dir = path.join(os.tmpdir(), 'iAgentHub', 'pasted', `telegram-${randomBytes(8).toString('hex')}`);
+    await fs.promises.mkdir(dir, { recursive: true });
+    const out: string[] = [];
+    for (const [i, f] of m.files.slice(0, 10).entries()) {
+      // Pictures come without a name.
+      const name = safeName(f.file_name ?? `picture-${i + 1}.${f.mime_type?.startsWith('video') ? 'mp4' : 'jpg'}`, i);
+      const to = path.join(dir, out.some((x) => path.basename(x).toLowerCase() === name.toLowerCase()) ? `${i + 1}-${name}` : name);
+      await fs.promises.writeFile(to, await this.fetchFile(f));
+      out.push(to);
+    }
+    return out;
+  }
+
+  /** What the user wrote goes to exactly this chat. */
+  private give(s: HubSession, m: Said, text: string, topic: number | undefined): Promise<void> {
+    return this.lines.run(`to:${s.id}`, async () => {
+      const here = topic === m.topic;
+      const no = (why: string) => this.post(why, { topic, reply: here ? m.id : undefined });
+      const x = this.h.list().find((y) => y.id === s.id);
+      if (!x?.alive) return void (await no('That chat is not running any more, so nothing was sent.'));
+      if (this.h.atShell(x.id)) return void (await no(`${AGENT_LABEL[asAgent(x.agent)]} is not running in this chat any more, so nothing was sent: it would run as a command there. Start it again in iAgentHub with Continue.`));
+      if (/^(stop|stani|stopp|halt)$/.test(plain(text)) && !m.files.length && x.status === 'working') {
+        await no(this.h.stop(x.id) ? 'Stopped. It waits for you.' : 'It could not be stopped from here.');
+        return;
+      }
+      let body = text;
+      try {
+        const files = await this.fetchFiles(m);
+        if (files.length) {
+          const paths = await this.h.giveFiles(x.id, files);
+          body = `${text || 'Look at the files I added.'}\n\nFiles I added for this:\n${paths.map((p) => `- ${p}`).join('\n')}`;
+        }
+      } catch (e) {
+        return void (await no(`Nothing was sent: ${(e as Error).message}`));
+      }
+      const reply = here ? m.id : undefined;
+      // A single key (a menu choice) is pressed as it is. An answer to a question it shows is typed in and confirmed.
+      if (/^[0-9a-zA-Z]$/.test(body) && x.status === 'waiting') this.h.write(x.id, body);
+      else if (x.status === 'waiting') {
+        this.h.write(x.id, asPaste(body));
+        setTimeout(() => !this.h.atShell(x.id) && this.h.write(x.id, '\r'), 400 + Math.min(4000, body.length * 2));
+      } else {
+        this.waitFor(x.id, topic, reply);
+        if (await this.h.say(x.id, body)) return;
+        this.quiet(x.id);
+        this.awaiting.delete(x.id);
+        return void (await no('It did not take the message: the text may be in its input, not sent. Look in iAgentHub and press Enter there.'));
+      }
+      this.closeAsks(x.id);
+      this.waitFor(x.id, topic, reply);
+    });
+  }
+
+  /** A button for each chat that opens its topic. */
+  private async openRows(chats: HubSession[]): Promise<TgButton[][]> {
+    const rows: TgButton[][] = [];
+    for (const s of chats) {
+      const to = this.link(await this.topicOf(s).catch(() => undefined));
       const on = this.h.where?.(s);
-      return `${i + 1}. ${this.h.name(s)} (${AGENT_LABEL[asAgent(s.agent)]}) · ${statusWord(s)}${on ? ` · on ${on}` : ''}`;
-    }).join('\n') + '\n\n"chat 2 your text" (or "/2 your text", "chat <its name> your text"; spoken also just "Two, your text") types into one of them; "chat 2" alone sends your next messages there. A plain message goes to the one you last wrote to.');
+      if (to) rows.push([{ text: `${statusMark(s)} ${one(fullName(this.h, s), 60)}${on ? ` (${one(on, 20)})` : ''}`, url: to }]);
+    }
+    return rows;
+  }
+
+  private async sendList(m: Said) {
+    const all = inOrder(this.h);
+    if (!all.length) return void (await this.back(m, 'No chat is running. Say "new chat, project <name>: your text" to start one.'));
+    const stop = this.working(m.topic);
+    const rows = await this.openRows(all.slice(0, 50)).finally(stop);
+    const need = all.filter((s) => s.status === 'waiting').length;
+    const work = all.filter((s) => s.status === 'working' || s.status === 'starting').length;
+    const head = `${all.length === 1 ? '1 chat runs' : `${all.length} chats run`}: ${need} need${need === 1 ? 's' : ''} you, ${work} work${work === 1 ? 's' : ''}, ${all.length - need - work} ready.`;
+    await this.back(m, rows.length ? `${head}\n🔴 needs you  🟡 works  🟢 ready. Tap one to open it.${all.length > 50 ? `\nThe other ${all.length - 50} are in iAgentHub.` : ''}` : `${head}\n\n${all.slice(0, 50).map((s) => `${statusMark(s)} ${fullName(this.h, s)}`).join('\n')}`, { rows, reply: false });
+  }
+
+  private async sendProjects(m: Said) {
+    const list = (await this.h.projects?.().catch(() => [])) ?? [];
+    await this.back(
+      m,
+      list.length
+        ? `Projects in your projects folder, newest first:\n${list.slice(0, 40).map((p) => `- ${one(p.name, 80)}`).join('\n')}${list.length > 40 ? `\n… and ${list.length - 40} more` : ''}\n\nStart a chat in one: "new chat, Codex, project <name>: your text".`
+        : 'Your projects folder has no projects yet. "new chat, new project <name>: your text" makes one.',
+      { reply: false },
+    );
   }
 }

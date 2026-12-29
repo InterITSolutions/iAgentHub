@@ -977,7 +977,7 @@ function SpeedStats() {
           {s.recent.map((r) => (
             <tr key={r.at + r.via}>
               <td>{new Date(r.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>
-              <td>{r.from === 'telegram' ? 'Telegram' : 'iAgentHub'}</td>
+              <td>{r.from === 'telegram' ? 'Telegram' : r.from === 'discord' ? 'Discord' : 'iAgentHub'}</td>
               <td>{r.seconds !== undefined ? `${r.seconds.toFixed(1)} s` : '–'}</td>
               <td>{sec(r.waitMs)}</td>
               <td>{r.via === 'openai' ? 'OpenAI' : 'Your server'}{r.fellBack ? ' (backup)' : ''}</td>

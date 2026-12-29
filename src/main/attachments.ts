@@ -65,6 +65,24 @@ export async function attachFiles(root: string, files: string[], project: string
   };
 }
 
+/** Copies more files into the folder of a chat that runs, and gives where they are. */
+export async function addFiles(root: string, id: string, files: string[]): Promise<string[]> {
+  if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('This chat can not take files.');
+  const dir = path.join(root, id);
+  await fs.promises.mkdir(dir, { recursive: true });
+  const out: string[] = [];
+  for (const f of files) {
+    const base = path.basename(f).replace(/[\x00-\x1f]/g, '');
+    // An agent takes a file with one of these names for its own instructions.
+    const { name, ext } = path.parse(/^(agents|claude|gemini)(\.local|\.override)?\.md$/i.test(base) ? `file-${base}` : base);
+    let to = path.join(dir, name + ext);
+    for (let i = 2; fs.existsSync(to); i++) to = path.join(dir, `${name}-${i}${ext}`);
+    await fs.promises.copyFile(f, to, fs.constants.COPYFILE_EXCL);
+    out.push(to);
+  }
+  return out;
+}
+
 /** The folder with the files of a chat, when it has one. */
 export function filesOf(root: string, id: string): string | undefined {
   const dir = path.join(root, id);

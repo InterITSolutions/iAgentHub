@@ -9,7 +9,7 @@ import { MicrosoftPanel } from './Microsoft';
 import { IMonitoringPanel } from './IMonitoring';
 import { WebhooksPanel } from './Webhooks';
 import { AgentsPanel } from './Agents';
-import { PromptsPanel, TelegramPanel, UpdatesPanel } from './Extras';
+import { DiscordPanel, PromptsPanel, TelegramPanel, UpdatesPanel } from './Extras';
 import { SetupPanel } from './Setup';
 import { RolesPanel } from './Roles';
 import { OwnLlmPanel } from './OwnLlm';
@@ -22,7 +22,7 @@ import { DictationPanel } from './Dictation';
 import { ProjectNotesPanel } from './ProjectNotes';
 import { dateLabel, formatBytes } from './util';
 
-type Section = 'llm' | 'notes' | 'dictation' | 'browser' | 'storage' | 'devices' | 'agents' | 'telegram' | 'prompts' | 'roles' | 'updates' | 'programs' | 'github' | 'access' | 'imonitoring' | 'webhooks' | 'google' | 'microsoft' | 'projects' | 'status' | 'terminal' | 'about';
+type Section = 'llm' | 'notes' | 'dictation' | 'browser' | 'storage' | 'devices' | 'agents' | 'telegram' | 'discord' | 'prompts' | 'roles' | 'updates' | 'programs' | 'github' | 'access' | 'imonitoring' | 'webhooks' | 'google' | 'microsoft' | 'projects' | 'status' | 'terminal' | 'about';
 
 /** Settings in groups: what the app does, the agents, the accounts it connects to, where data is kept, and the app itself.
  *  Workflows, scheduled tasks and statistics are not settings: they have pages of their own (Automation.tsx, Daily.tsx). */
@@ -41,6 +41,7 @@ export const SECTIONS: { id: Section; label: string; group: string }[] = [
   { id: 'google', label: 'Google', group: 'Connections' },
   { id: 'microsoft', label: 'Microsoft', group: 'Connections' },
   { id: 'telegram', label: 'Telegram', group: 'Connections' },
+  { id: 'discord', label: 'Discord', group: 'Connections' },
   { id: 'access', label: 'Server access', group: 'Connections' },
   { id: 'imonitoring', label: 'iMonitoring', group: 'Connections' },
   { id: 'webhooks', label: 'Webhooks', group: 'Connections' },
@@ -492,8 +493,8 @@ function StartupRows({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Partial<Pr
           {status.platform === 'win32'
             ? 'A Windows startup task runs under your account. Enter your password only in the Windows prompt.'
             : 'A systemd user service uses lingering. It needs Xvfb, xauth and an OS keyring that unlocks at boot.'}
-          {' '}Schedules, workflows, remote chats, sync, Telegram and iMonitoring keep running. Sign in to see those same chats.
-          {' '}Link Telegram for approval notices. Local questions may expire without approval.
+          {' '}Schedules, workflows, remote chats, sync, Telegram, Discord and iMonitoring keep running. Sign in to see those same chats.
+          {' '}Link Telegram or Discord for approval notices. Local questions may expire without approval.
           <br />
           <strong>{status.running ? 'Running' : status.installed ? 'Installed · stopped' : 'Not installed'}</strong>
           {status.lastStart && <> · Last start {new Date(status.lastStart).toLocaleString()}</>}
@@ -668,6 +669,7 @@ export function SettingsModal({
           {section === 'notes' && <ProjectNotesPanel />}
           {section === 'browser' && <BrowserPanel prefs={prefs} onPrefs={onPrefs} />}
           {section === 'telegram' && <TelegramPanel />}
+          {section === 'discord' && <DiscordPanel />}
           {section === 'prompts' && <PromptsPanel />}
           {section === 'roles' && <RolesPanel />}
           {section === 'llm' && <OwnLlmPanel />}

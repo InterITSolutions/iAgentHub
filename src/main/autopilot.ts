@@ -128,7 +128,7 @@ export class Autopilot {
     this.m.patch(s.id, { limit: { at: now, until } });
     // Another agent goes on with the work right away, if the user wants that.
     const choice = this.o.handover?.() ?? 'off';
-    if (choice === 'off' || s.team || s.reviewerOf || s.role?.readOnly) return;
+    if (choice === 'off' || s.team || s.reviewerOf || s.phoneMain || s.role?.readOnly) return;
     const key = `${s.id}:${s.limit?.at ?? now}`;
     if (this.handed.has(key)) return;
     const to = this.pickAgent(s, choice);

@@ -52,7 +52,10 @@ import { llmIdOf, LLM_PREFIX } from '../shared/llm';
 import { registerStats } from './stats';
 import { PromptStore } from './prompts';
 import { RoleStore, cleanRole } from './roles';
-import { TelegramManager, type NewChatAsk } from './telegram';
+import { TelegramManager } from './telegram';
+import type { NewChatAsk, PhoneHandlers } from './phones';
+import { PhoneMain } from './phoneMain';
+import { DiscordManager } from './discord';
 import { Dictation } from './dictation';
 import { SPEECH_SERVICE_EMAIL } from '../shared/speechService';
 import { asPaste } from '../shared/paste';
@@ -68,7 +71,7 @@ import { OpenChats, fromChatPrompt, openChatsPrompt, type Ask } from './openchat
 import { ChatManager, conversationFile, recentTurns, turnsText } from './chats';
 import { findProject, projectList, projects, readAllOf, sameKey, talkAnswer, talkList, talkSearch, type Project } from './talk';
 import { agentChoiceLabel, AGENT_KINDS, AGENT_LABEL, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
-import type { AccessMaintSnapshot, AgentKind, AgentRole, IMonitoringWatch, MovePreview, MoveResult, SavedPrompt, Schedule, TeamWorker, TelegramState } from '../shared/types';
+import type { AccessMaintSnapshot, AgentKind, AgentRole, IMonitoringWatch, MovePreview, MoveResult, SavedPrompt, Schedule, TeamWorker, TelegramState, DiscordState } from '../shared/types';
 import { getHooksState, installHooks, SETTINGS_PATH, uninstallHooks } from './hooks';
 import { defaultDataDir, defaultProjectsRoot } from './paths';
 import { PrefsStore } from './prefs';
@@ -86,7 +89,7 @@ import { bothLists, rowsOf, whichComputer } from './serverRoute';
 import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, searchTranscripts, warmCodexHistory } from './transcripts';
 import { CLAUDE_DIR, PROJECTS_DIR } from './paths';
 import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, PASTE_DIR, registerMediaScheme, saveForAgent } from './media';
-import { attachFiles, dropFiles } from './attachments';
+import { addFiles, attachFiles, dropFiles } from './attachments';
 import { DeviceManager, LeftClosed, type Collection, type ControlChat } from './devices/devices';
 import { keepOnce } from './devices/syncdata';
 import type { MailSignature as Signature, SyncOptions } from '../shared/types';
@@ -129,6 +132,9 @@ let undo: UndoStore;
 let prompts: PromptStore;
 let roles: RoleStore;
 let telegram: TelegramManager;
+/** The main conversation of Telegram and Discord. */
+let phoneMain: PhoneMain | undefined;
+let discord: DiscordManager;
 let dictation: Dictation;
 let imon: IMonitoringManager | undefined;
 /** iMonitoring changes waiting for the user, answered here or on Telegram, whichever comes first. */
@@ -715,7 +721,7 @@ const LOCAL_PREFS = new Set(['accessAgents']);
 function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Prefs> {
   const c: Record<string, unknown> = {};
   for (const k of allowed) if (k in patch) c[k] = patch[k];
-  for (const k of ['notifications', 'restoreContinue', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
+  for (const k of ['notifications', 'phoneMain', 'restoreContinue', 'checkUpdates', 'setupSeen', 'claudeChrome', 'claudeTrust', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background']) if (k in c && typeof c[k] !== 'boolean') delete c[k];
   if ('projectsRoot' in c && c.projectsRoot !== undefined && typeof c.projectsRoot !== 'string') delete c.projectsRoot;
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
   if ('geminiApprovals' in c && !['ask', 'read', 'all'].includes(String(c.geminiApprovals))) delete c.geminiApprovals;
@@ -1192,12 +1198,11 @@ async function init() {
   llms.onChange((l) => send('hub:llms', l));
   dictation = new Dictation(path.join(hubDir, 'dictation.json'));
   dictation.onRun = () => send('hub:dictationStats', dictation.stats());
-  telegram = new TelegramManager(path.join(hubDir, 'telegram.json'), {
+  const phone: PhoneHandlers = {
     dictationReady: () => dictation.ready(),
-    dictationMode: () => dictation.mode(),
-    transcribe: (audio, mime, name, seconds) => dictation.transcribe(audio, mime, name, { seconds, from: 'telegram', context: 'Chat 1, Chat 2, Chat 3.' }),
+    transcribe: (audio, mime, name, seconds) => dictation.transcribe(audio, mime, name, { seconds, from: 'telegram' }),
     // Chats of other computers that let this computer's Telegram see them come after the ones here.
-    list: () => [...manager.list(), ...(devices?.controlledChats() ?? []).map((x) => controlSession(x.peerId, x.peerName, x.chat))],
+    list: () => [...manager.list().filter((s) => !s.phoneMain), ...(devices?.controlledChats() ?? []).map((x) => controlSession(x.peerId, x.peerName, x.chat))],
     write: (id, data) => {
       const r = controlId(id);
       if (r) void devices.controlType(r.peerId, r.id, data, false);
@@ -1235,6 +1240,86 @@ async function init() {
     startChat: (o) => telegramStart(o),
     movePreview: (id, to) => movePreview(id, to),
     moveChat: (id, to, only) => moveChat(id, to, only),
+    // Only a question that may be shown on another computer too; iAgentHub's own questions never.
+    question: (id) => {
+      if (controlId(id) || remoteApproval(id) || !manager.remoteQuestion(id)) return undefined;
+      return manager.managerQuestion(id);
+    },
+    answerQuestion: (id, question, choice) => manager.answerQuestion(id, question, choice, () => !remoteApproval(id)),
+    stop: (id) => !controlId(id) && manager.interrupt(id),
+    reopen: async (id) => {
+      const s = manager.list().find((x) => x.id === id && x.managed);
+      if (!s) return false;
+      if (!s.alive) manager.restart(id, 140, 38);
+      for (let i = 0; i < 120; i++) {
+        const now = manager.list().find((x) => x.id === id);
+        if (!now?.alive) return false;
+        if (now.status === 'idle' && !manager.atShell(id)) return true;
+        // It asks something first (whether the folder is trusted, a sign-in): the user answers that, the text waits.
+        if (now.status === 'waiting' || now.status === 'error') return false;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      return false;
+    },
+    startIn: (folder, agent, task, files) => phoneStart(folder, agent, task, files),
+    giveFiles: async (id, files) => {
+      if (controlId(id)) throw new Error('files can not go to a chat on another computer from here yet.');
+      return addFiles(manager.filesRoot(), id, files);
+    },
+    projectOf: (s) => {
+      const r = controlId(s.id);
+      const name = String(s.cwd ?? '').split(/[\\/]/).filter(Boolean).at(-1);
+      if (!name || (r ? name === 'No project' : inFolder(s.cwd, noProjectDir()))) return undefined;
+      return r ? { name } : { name, path: path.resolve(s.cwd) };
+    },
+  };
+  const mainFile = path.join(hubDir, 'phone-main.json');
+  let mainChat: { id: string; count: number } | undefined;
+  try {
+    const j = JSON.parse(fs.readFileSync(mainFile, 'utf8')) as { id?: unknown; count?: unknown };
+    if (typeof j.id === 'string') mainChat = { id: j.id, count: Number(j.count) || 0 };
+  } catch {
+    /* none yet */
+  }
+  const talk = new PhoneMain({
+    enabled: () => prefs.data.phoneMain !== false,
+    list: phone.list,
+    name: phone.name,
+    project: (s) => phone.projectOf(s)?.name,
+    projects: phone.projects!,
+    look: async (chat, p) => {
+      const u = new URL(p, 'http://iagenthub');
+      if (u.pathname === '/today') return phone.today();
+      const me = manager.list().find((x) => x.id === chat);
+      if (!me || !['/notes', '/notes/chats', '/notes/chat', '/notes/projects'].includes(u.pathname)) return 'That can not be looked up here.';
+      return (await readNotes(me, u.pathname, u.searchParams)).text;
+    },
+    create: (prompt) => {
+      const agent = asAgent(fullPrefs().defaultAgent);
+      return manager.create({ cwd: noProjectDir(), agent, model: agent === 'claude' ? 'sonnet' : undefined, name: 'Main conversation (phone)', prompt, phoneMain: true, cols: 140, rows: 38 });
+    },
+    find: (id) => manager.list().find((x) => x.id === id && x.phoneMain),
+    say: (id, text) => manager.say(id, text),
+    reopen: phone.reopen,
+    interrupt: (id) => void manager.interrupt(id),
+    close: (id) => manager.kill(id),
+    remove: (id) => manager.remove(id),
+    saved: () => mainChat,
+    save: (v) => {
+      mainChat = v;
+      fs.writeFile(mainFile, JSON.stringify(v), () => {});
+    },
+  });
+  phoneMain = talk;
+  telegram = new TelegramManager(path.join(hubDir, 'telegram.json'), { ...phone, main: (text) => talk.ask(text) });
+  discord = new DiscordManager(path.join(hubDir, 'discord.json'), {
+    ...phone,
+    main: (text) => talk.ask(text),
+    transcribe: (audio, mime, name, seconds) => dictation.transcribe(audio, mime, name, { seconds, from: 'discord' }),
+  });
+  discord.on('changed', (d: DiscordState) => send('hub:discord', d));
+  discord.on('linked', (who: string, server: string) => {
+    showNotice('Discord linked', `${who} can now talk to your chats in the server ${server}. If this was not you, press Remove in Settings → Discord.`);
   });
   telegram.on('changed', (t: TelegramState) => send('hub:telegram', t));
   // Linking lets that chat type into the terminals, so say so where the user sees it.
@@ -1332,8 +1417,12 @@ async function init() {
     askOk: (r) => {
       workflowNotice(`${r.workflow} · Step ${r.step} waits for your OK`, r.message, false);
       void telegram.askOk(r, anyFocused());
+      void discord.askOk(r, anyFocused());
     },
-    closeOk: (runId, step, result) => telegram.closeOk(runId, step, result),
+    closeOk: (runId, step, result) => {
+      telegram.closeOk(runId, step, result);
+      discord.closeOk(runId, step, result);
+    },
   });
   setInterval(() => runner.tick(), 5000).unref();
   const localTriggers = path.join(userData, 'workflow-schedules.json');
@@ -1371,7 +1460,7 @@ async function init() {
     // Which task started an instance, for a time the user approved ahead for that task (Settings → Server access).
     scheduleRuns.set(id, { id: s.id, name: s.name });
     const inst = manager.list().find((x) => x.id === id);
-    if (inst) telegram.notify(inst, 'scheduled', `Scheduled task started: ${s.name}`, s.task, anyFocused());
+    if (inst) toPhones(inst, 'scheduled', `Scheduled task started: ${s.name}`, s.task);
     if (worker || !wantsNotice('scheduled') || !Notification.isSupported()) return;
     const n = new Notification({ title: 'Scheduled task started', body: s.name });
     liveNotifications.add(n);
@@ -1640,12 +1729,15 @@ async function init() {
     updateTray();
     send('hub:access', st);
   });
-  access.on('answered', (id: string, choice: AccessChoice) => void telegram.closeApproval(id, choice));
+  access.on('answered', (id: string, choice: AccessChoice) => {
+    void telegram.closeApproval(id, choice);
+    void discord.closeApproval(id, choice);
+  });
   access.on('snapshotsLeft', (text: string) => {
     showNotice('Snapshots were kept', text.slice(0, 250));
   });
   access.on('request', (r: AccessRequest) => {
-    routeAccess(telegram, r, anyFocused(), worker && !runtime.attached(), () => waitingOnDesktop('Server access'));
+    routeAccess([telegram, discord], r, anyFocused(), worker && !runtime.attached(), () => waitingOnDesktop('Server access'));
     if (worker) showNotice('Server access', 'Open iAgentHub to answer a server access request.');
     if (!win?.isFocused()) win?.flashFrame(true);
     if (!anyFocused()) playAlert('access');
@@ -1693,13 +1785,13 @@ async function init() {
           updatedInput: mail,
         };
       const g = guardToolUse(p, [...service.protectedWorkerFiles(), ...access.protectedFiles(), ...(imon?.protectedFiles() ?? []), triggerFile, triggerFile + '.tmp'], [
-        ...['prefs.json', 'telegram.json', 'teams.json', 'chats.json', 'conversations.json', 'workflows.json', 'schedules.json', 'roles.json'].map((f) => path.join(storage.hubDataDir, f)),
+        ...['prefs.json', 'telegram.json', 'discord.json', 'phone-main.json', 'teams.json', 'chats.json', 'conversations.json', 'workflows.json', 'schedules.json', 'roles.json'].map((f) => path.join(storage.hubDataDir, f)),
         localRuns, localTriggers,
       ]);
       // A refusal ends it here; a question still lets the checks below refuse, so the strictest answer wins.
       if (g?.decision === 'deny' || !crossChecks) return g;
       // A task at a set time goes to iAgentHub, where it outlives this terminal.
-      if (tool === 'CronCreate' && hubId && manager.list().some((x) => x.id === hubId && x.managed && !x.reviewerOf)) {
+      if (tool === 'CronCreate' && hubId && manager.list().some((x) => x.id === hubId && x.managed && !x.reviewerOf && !x.phoneMain)) {
         const why = cronCreateGuard((p.tool_input ?? {}) as Record<string, unknown>);
         if (why) return { decision: 'deny', reason: why };
       }
@@ -2211,7 +2303,7 @@ function wireMainComputer() {
   devices.on('services-off', () => keepApprovals());
   devices.on('control-event', (peerId: string, c: ControlChat, kind: 'waiting' | 'done' | 'error', title: string, body: string) => {
     const name = devices.getState().peers.find((p) => p.id === peerId)?.name ?? 'other computer';
-    telegram.notify(controlSession(peerId, name, c), kind, `${title} (on ${name})`, body, anyFocused());
+    toPhones(controlSession(peerId, name, c), kind, `${title} (on ${name})`, body);
   });
   imon?.on('changed', () => devices.sendServices());
   devices.sendServices();
@@ -2906,11 +2998,13 @@ function askMonitoringChange(a: MonitoringChangeAsk): Promise<MonitoringChoice> 
       clearTimeout(expire);
       ctl.abort();
       void telegram.closeApproval(a.id, c);
+      void discord.closeApproval(a.id, c);
       resolve(c);
     };
     const expire = setTimeout(() => finish('deny'), 30 * 60_000);
     imonAsks.set(a.id, finish);
     void telegram.askChange(a, anyFocused());
+    void discord.askChange(a, anyFocused());
     if (!win?.isFocused()) win?.flashFrame(true);
     if (!anyFocused()) playAlert('access');
     // "Don't allow" is button 1: a window that can not be shown answers 1, and that must be a no.
@@ -2949,7 +3043,7 @@ function waitingOnDesktop(kind: string) {
   if (!worker || runtime.attached()) return;
   const text = kind + ' waits for approval on ' + (devices?.name ?? computerName()) + '. Open iAgentHub there to answer.';
   console.info('[worker]', kind, 'waits for local approval');
-  void telegram.workflowMessage(text).catch(() => console.warn('[worker] Could not send the approval notice.'));
+  void Promise.all([telegram.workflowMessage(text), discord.workflowMessage(text)]).catch(() => console.warn('[worker] Could not send the approval notice.'));
 }
 
 /**
@@ -3035,29 +3129,7 @@ async function handleNotes(c: AccessCall & { method: string }): Promise<{ status
   const me = manager.list().find((x) => x.id === c.hubId && x.managed);
   if (!me || !notes || !manager.notesTokenMatches(c.hubId, token))
     return { status: 403, text: 'Only a chat started in iAgentHub can use project notes. Send the headers X-iAgentHub-Id and X-iAgentHub-Notes.' };
-  // Its own project, or the one it names; a Cross-check's own talk is nothing to go on with.
-  const others = (key: string) => manager.list().filter((x) => x.managed && x.id !== me.id && !x.reviewerOf && (key === '*' || sameKey(projectKey(x.cwd)) === sameKey(key)));
-  const known = () => projects(manager.list(), projectKey, notes.groups());
-  if (c.route === '/notes/projects') return { status: 200, text: projectList(known()) };
-  const want = c.method === 'GET' ? c.query.get('project')?.trim() : undefined;
-  const everywhere: Project = { path: '*', name: '*', chats: 0, at: 0 };
-  const found = !want ? [] : want === '*' && c.route !== '/notes' ? [everywhere] : findProject(known(), want);
-  if (want && found.length !== 1) return { status: found.length ? 409 : 404, text: `${found.length ? 'More than one project fits; use its folder.' : 'No project is called that.'}\n${projectList(found.length ? found : known())}` };
-  const of = found[0];
-  const project = of?.path ?? projectKey(me.cwd);
-  if (c.route === '/notes/chats' || c.route === '/notes/chat') {
-    const q = c.query.get('q')?.trim();
-    if (c.route === '/notes/chats' && q) return { status: 200, text: await talkSearch(others(project), q, displayName, of, Number(c.query.get('from')) || 0) };
-    return c.route === '/notes/chats' ? { status: 200, text: talkList(others(project), displayName, of) } : talkAnswer(others(project), c.query, displayName, of);
-  }
-  if (c.method === 'GET') {
-    const q = c.query.get('q') ?? undefined;
-    // Its own folder, or the one that stands for the other project.
-    const text = notes.answer(!of ? me.cwd : of.path === '~' ? os.homedir() : of.path, { query: q, all: c.query.get('all') === '1' });
-    // An agent reads this at its start: so it knows at once what else was worked on here.
-    const chats = q ? [] : others(project);
-    return { status: 200, text: chats.length ? `${text}\n\n${talkList(chats, displayName, of, 10)}` : text };
-  }
+  if (c.method === 'GET') return readNotes(me, c.route, c.query);
   if (c.route === '/notes/delete') {
     const h = c.headers['x-id'];
     const id = notes.resolve(me.cwd, String((Array.isArray(h) ? h[0] : h) ?? ''));
@@ -3072,6 +3144,32 @@ async function handleNotes(c: AccessCall & { method: string }): Promise<{ status
     return { status: 409, text: (e as Error).message };
   }
   return { status: 200, text: `Added as [${n.id.slice(0, 8)}]${n.pinned ? ', pinned' : ''}. Every agent of this project sees it from now on, also on the user's other computers.` };
+}
+
+/** What a chat reads of the notes and of the other chats. */
+async function readNotes(me: HubSession, route: string, query: URLSearchParams): Promise<{ status: number; text: string }> {
+  if (!notes) return { status: 503, text: 'The notes can not be read now.' };
+  // Its own project, or the one it names; a Cross-check's own talk is nothing to go on with.
+  const others = (key: string) => manager.list().filter((x) => x.managed && x.id !== me.id && !x.reviewerOf && !x.phoneMain && (key === '*' || sameKey(projectKey(x.cwd)) === sameKey(key)));
+  const known = () => projects(manager.list(), projectKey, notes.groups());
+  if (route === '/notes/projects') return { status: 200, text: projectList(known()) };
+  const want = query.get('project')?.trim();
+  const everywhere: Project = { path: '*', name: '*', chats: 0, at: 0 };
+  const found = !want ? [] : want === '*' && route !== '/notes' ? [everywhere] : findProject(known(), want);
+  if (want && found.length !== 1) return { status: found.length ? 409 : 404, text: `${found.length ? 'More than one project fits; use its folder.' : 'No project is called that.'}\n${projectList(found.length ? found : known())}` };
+  const of = found[0];
+  const project = of?.path ?? projectKey(me.cwd);
+  if (route === '/notes/chats' || route === '/notes/chat') {
+    const q = query.get('q')?.trim();
+    if (route === '/notes/chats' && q) return { status: 200, text: await talkSearch(others(project), q, displayName, of, Number(query.get('from')) || 0) };
+    return route === '/notes/chats' ? { status: 200, text: talkList(others(project), displayName, of) } : talkAnswer(others(project), query, displayName, of);
+  }
+  const q = query.get('q') ?? undefined;
+  // Its own folder, or the one that stands for the other project.
+  const text = notes.answer(!of ? me.cwd : of.path === '~' ? os.homedir() : of.path, { query: q, all: query.get('all') === '1' });
+  // An agent reads this at its start: so it knows at once what else was worked on here.
+  const chats = q ? [] : others(project);
+  return { status: 200, text: chats.length ? `${text}\n\n${talkList(chats, displayName, of, 10)}` : text };
 }
 
 /** A chat planning a task at a set time (/schedules/new, /schedules/list, /schedules/delete). */
@@ -3190,7 +3288,9 @@ function markRead(id: string | null | undefined, opened = false) {
 function workflowNotice(title: string, body: string, phone: boolean) {
   send('hub:workflowNotice', `${title} · ${body.slice(0, 240)}`);
   if (wantsNotice('scheduled')) showNotice(title, body.slice(0, 240));
-  if (phone) void telegram.workflowMessage(`${title}\n${body}`);
+  if (!phone) return;
+  void telegram.workflowMessage(`${title}\n${body}`);
+  void discord.workflowMessage(`${title}\n${body}`);
 }
 
 /** Where a chat is moved, as the window or Telegram sent it. */
@@ -3230,7 +3330,7 @@ function movable(id: string): HubSession {
   const s = manager.list().find((x) => x.id === id);
   if (!s || controlId(id) || !s.managed) throw new Error('That chat is not on this computer’s list.');
   // Their limits (a role that only reads, a Cross-check, a team, a chat another one opened) would not go with it.
-  if (s.team || s.reviewerOf || s.role?.readOnly || (s.openedBy && !s.openedBy.byUser)) throw new Error('This chat can not be moved: it is a team, Cross-check or read-only chat, or another chat opened it.');
+  if (s.team || s.reviewerOf || s.phoneMain || s.role?.readOnly || (s.openedBy && !s.openedBy.byUser)) throw new Error('This chat can not be moved: it is a team, Cross-check or read-only chat, or another chat opened it.');
   if (s.alive && s.status === 'working') throw new Error('It is working. Wait until it is done, then move it.');
   return s;
 }
@@ -3349,6 +3449,19 @@ async function telegramStart(o: NewChatAsk): Promise<{ id: string; label: string
   return { id, label, folder: inFolder(cwd, noProjectDir()) ? 'No project' : path.basename(cwd), asks: !!o.llm };
 }
 
+/** A chat started from the phone in the folder of a project, or No project. */
+async function phoneStart(folder: string | undefined, agent: AgentKind | undefined, task: string, files: string[]): Promise<string> {
+  const cwd = folder ?? noProjectDir();
+  const root = manager.filesRoot();
+  const a = files.length ? await attachFiles(root, files, undefined, PASTE_DIR, task) : undefined;
+  try {
+    return manager.create({ id: a?.id, cwd, agent: agent ?? asAgent(fullPrefs().defaultAgent), prompt: (a?.prompt ?? task).trim() || undefined, cols: 140, rows: 38 });
+  } catch (e) {
+    if (a) await dropFiles(root, a.id);
+    throw e;
+  }
+}
+
 function routerProject(cwd?: string): string | undefined {
   if (!cwd || !path.isAbsolute(cwd) || isNetworkPath(cwd)) return undefined;
   const folder = path.resolve(cwd);
@@ -3374,6 +3487,10 @@ function onStatus(s: HubSession, prev: string) {
   openChats?.onStatus(s, prev);
   chats?.onStatus(s, prev);
   crossChecks?.onStatus(s, prev);
+  // The main conversation of the phone answers there; it is no chat of its own to be told about.
+  if (s.phoneMain) return phoneMain?.onStatus(s, prev);
+  telegram?.status(s);
+  discord?.status(s);
   const waiting = manager.list().filter((x) => x.status === 'waiting').length;
   if (isMac) app.dock?.setBadge(waiting ? String(waiting) : '');
   // A worker of a team that works on its own: its manager answers and gets the report; the user is told when it can not.
@@ -3398,9 +3515,15 @@ function onStatus(s: HubSession, prev: string) {
   tellUser(s, kind, title, body);
 }
 
+/** To Telegram and Discord; each has its own settings of what it sends. */
+function toPhones(s: HubSession, kind: 'waiting' | 'done' | 'error' | 'scheduled', title: string, body: string) {
+  telegram.notify(s, kind, title, body, anyFocused());
+  discord.notify(s, kind, title, body, anyFocused());
+}
+
 function tellUser(s: HubSession, kind: 'waiting' | 'done' | 'error', title: string, body: string) {
   // The phone gets the full answer; its own setting decides whether it is sent while the app is in front.
-  if (s.managed) telegram.notify(s, kind, title, kind === 'done' ? s.lastAssistant?.trim() || body : body, anyFocused());
+  if (s.managed) toPhones(s, kind, title, kind === 'done' ? s.lastAssistant?.trim() || body : body);
   // Also to the computers whose Telegram may see the chats here.
   if (s.managed) devices?.pushControlEvent(controlChatOf(s), kind, title, kind === 'done' ? s.lastAssistant?.trim() || body : body);
   // Not when you see it: in front in the main window, or in the window it was moved to while that one is in front.
@@ -3481,7 +3604,7 @@ function registerIpc() {
   }));
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'notifyEvents', 'notifyWhen', 'sounds', 'fontSize', 'restoreMode', 'restoreContinue', 'setupSeen', 'defaultAgent', 'checkUpdates', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'limitHandover', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background', 'autoStart', 'routerPreferences'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'notifyEvents', 'notifyWhen', 'sounds', 'fontSize', 'restoreMode', 'restoreContinue', 'setupSeen', 'defaultAgent', 'checkUpdates', 'phoneMain', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'limitHandover', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background', 'autoStart', 'routerPreferences'];
     const clean = cleanPrefs(patch ?? {}, allowed);
     if (worker) delete clean.openAtLogin;
     prefs.set(clean);
@@ -3620,10 +3743,17 @@ function registerIpc() {
     send('hub:rolesChanged', next);
     return next;
   });
+  ipcMain.handle('hub:discord', () => discord.state());
+  ipcMain.handle('hub:discordSetToken', (_e, t: string) => discord.setToken(String(t ?? '')));
+  ipcMain.handle('hub:discordSet', (_e, patch: Partial<DiscordState>) => discord.set(patch ?? {}));
+  ipcMain.handle('hub:discordTest', () => discord.test());
+  ipcMain.handle('hub:discordRetry', () => discord.retry());
+  ipcMain.handle('hub:discordForget', () => discord.forget());
   ipcMain.handle('hub:telegram', () => telegram.state());
   ipcMain.handle('hub:telegramSetToken', (_e, t: string) => telegram.setToken(String(t ?? '')));
   ipcMain.handle('hub:telegramSet', (_e, patch: Partial<TelegramState>) => telegram.set(patch ?? {}));
   ipcMain.handle('hub:telegramTest', () => telegram.test());
+  ipcMain.handle('hub:telegramRetry', () => telegram.retry());
   ipcMain.handle('hub:telegramForget', () => telegram.forget());
   ipcMain.handle('hub:imonitoring', () => imon!.state());
   ipcMain.handle('hub:imonitoringAdd', (_e, input: { url: string; key: string; agents?: AgentKind[] }) => imon!.add({ url: String(input?.url ?? ''), key: String(input?.key ?? ''), agents: Array.isArray(input?.agents) ? input.agents : undefined }));

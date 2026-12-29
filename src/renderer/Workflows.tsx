@@ -35,7 +35,7 @@ const KINDS: { kind: WorkflowStep['kind']; text: string }[] = [
   { kind: 'http', text: 'A webhook or an API call' },
   { kind: 'foreach', text: 'Repeat the next steps for each item of a list' },
   { kind: 'snapshot', text: 'Proxmox snapshot of a server, or roll back' },
-  { kind: 'approval', text: 'Wait for my OK, also on Telegram' },
+  { kind: 'approval', text: 'Wait for my OK, also on Telegram or Discord' },
   { kind: 'email', text: 'Send an email with Gmail or Outlook' },
   { kind: 'save', text: 'To a file or the project notes' },
   { kind: 'notify', text: 'Tell me' },
@@ -47,7 +47,7 @@ const active = (r: WorkflowRun) => r.status === 'running' || r.status === 'pause
 const HINT = {
   agent: 'An agent does this task in a chat you can open; the next step waits for its answer.',
   check: 'Reads the answer of an earlier agent step and decides what comes next: go on, stop, or go back to a step.',
-  notify: 'Tells you, in iAgentHub and on Telegram when it is linked. It can pass on an answer.',
+  notify: 'Tells you, in iAgentHub and on Telegram or Discord when linked. It can pass on an answer.',
   data: 'Reads data for the next steps: from iMonitoring, a web address or a file of the project. An agent can then work with it.',
   save: 'Keeps a result: writes it to a file in the project or adds it to the project notes.',
   server: 'Runs a command on a server from Settings → Server access, with its approvals, and passes on the output.',
@@ -55,7 +55,7 @@ const HINT = {
   snapshot: 'Makes a Proxmox snapshot of a server\'s VM before a change, and can roll back to it or remove it afterwards.',
   foreach: 'Runs the steps after it once for each item of a list, one item after another: servers, alarms, files.',
   email: 'Sends an email to the people you write here, with the Gmail or Outlook connector of Claude.',
-  approval: 'Waits for your OK, in iAgentHub and on Telegram, before the next steps run.',
+  approval: 'Waits for your OK, in iAgentHub and on Telegram or Discord, before the next steps run.',
 };
 
 const RUN_LABEL: Record<WorkflowRun['status'], string> = { running: 'Running', paused: 'Paused', stopped: 'Stopped', done: 'Done' };
@@ -334,7 +334,7 @@ function StepFields({ step, steps, index, models, change }: {
         </label>
       )}
       <label className="field">
-        <span>{step.kind === 'agent' ? 'Message' : step.kind === 'save' ? 'What to save' : 'Notification · also sent to linked, enabled Telegram'}</span>
+        <span>{step.kind === 'agent' ? 'Message' : step.kind === 'save' ? 'What to save' : 'Notification · also sent to Telegram and Discord when linked and on'}</span>
         <textarea rows={3} ref={input} value={step.message} maxLength={20000} placeholder={step.kind === 'agent' ? 'What should the agent do in this step?' : step.kind === 'save' ? 'e.g. {{previous}}' : 'What should the notification say?'} onChange={(e) => change({ ...step, message: e.target.value })} />
       </label>
       <Insert index={index} before={before} previous={together(step) ? 0 : previousOf(steps, index)} insert={insert} item={loopOf(steps, index) > 0} />
@@ -789,7 +789,7 @@ function Node({ steps, i, selected, select, status }: {
     : s.kind === 'snapshot' ? SNAP_ACTION[s.action] + (s.of ? ` of step ${s.of}` : '')
     : s.kind === 'foreach' ? `repeats steps ${i + 2} to ${s.until}`
     : s.kind === 'email' ? (s.via === 'gmail' ? 'Gmail' : 'Outlook') + ' · ' + (s.to.trim() || 'no one yet')
-    : s.kind === 'approval' ? `waits up to ${s.timeout} min · on no: ${target(s.no)}` : 'in iAgentHub and Telegram';
+    : s.kind === 'approval' ? `waits up to ${s.timeout} min · on no: ${target(s.no)}` : 'in iAgentHub, Telegram and Discord';
   const loop = loopOf(steps, i);
   const metaText = (loop ? `↻ for each of step ${loop}` : '') + (loop && meta ? ' · ' : '') + meta;
   const body = s.kind === 'check'

@@ -406,7 +406,7 @@ export function DevicesPanel({ prefs, onPrefs }: { prefs?: Prefs; onPrefs?: (p: 
       <ul className="dev-list set-desc">
         <li>Signing in to Claude Code and to Codex (ChatGPT), and GitHub. Passwords and sign-ins never leave a computer.</li>
         <li>Google: connect it in Settings → Google on each computer.</li>
-        <li>Telegram: use it on one computer only; Telegram gives the bot’s messages to one place.</li>
+        <li>Telegram and Discord: use a bot on one computer only, or both computers answer.</li>
         <li>Server access (Windows) and where data and projects are stored.</li>
       </ul>
       <p className="set-desc">
@@ -572,10 +572,10 @@ function PeerRow({ p, busy, act, prefs, onPrefs }: { p: DevicePeer; busy: string
         <div className="folder-row">
           <Toggle
             checked={!!p.allowControl}
-            label={`Let the Telegram of ${p.name} see the chats here and type into them`}
+            label={`Let the Telegram and Discord of ${p.name} see the chats here and type into them`}
             onChange={(v) => void act('allowControl', () => hub.devicesAllowControl(p.id, v))}
           />
-          <span>Let the Telegram of {p.name} see the chats here and type into them</span>
+          <span>Let the Telegram and Discord of {p.name} see the chats here and type into them</span>
         </div>
         <div className="set-desc">One bot for all your computers: the chats here show in its list, and their answers and questions come there.</div>
         {p.online && ((p.useServices && (p.servesHere?.access || p.servesHere?.imon)) || p.controlHere) && (

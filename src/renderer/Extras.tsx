@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { AgentKind, CodexUpdateState, DevicesState, Prefs, SavedPrompt, SavedWorkflow, Schedule, TelegramState, UpdateState } from '../shared/types';
+import type { AgentKind, CodexUpdateState, DevicesState, Prefs, SavedPrompt, SavedWorkflow, Schedule, DiscordState, TelegramState, UpdateState } from '../shared/types';
 import { AgentBadge, AgentPicker, useCodexState } from './Agents';
 import { errorText, hub } from './api';
 import { ConfirmButton, Toggle } from './ui';
@@ -18,6 +18,29 @@ function Row({ title, desc, children }: { title: string; desc?: ReactNode; child
 }
 
 // ---------- Telegram ----------
+
+/** The agent that answers in the main topic of Telegram and the main channel of Discord; one switch for both. */
+function PhoneMainRow() {
+  const [on, setOn] = useState(true);
+  useEffect(() => {
+    void hub.prefs().then((p) => setOn(p.phoneMain !== false));
+  }, []);
+  return (
+    <Row
+      title="Main conversation"
+      desc="In the main topic or channel you can ask anything about your chats and projects, or say what to tell one of them. Your default agent answers; it only reads, and nothing goes to a chat before you press the button. It uses a little of that agent's limit. Off: you are asked which chat a message is for. Counts for Telegram and Discord."
+    >
+      <Toggle
+        checked={on}
+        onChange={(v) => {
+          setOn(v);
+          void hub.setPrefs({ phoneMain: v });
+        }}
+        label="Main conversation"
+      />
+    </Row>
+  );
+}
 
 export function TelegramPanel() {
   const [st, setSt] = useState<TelegramState | null>(null);
@@ -50,7 +73,7 @@ export function TelegramPanel() {
   return (
     <div className="setup">
       <p className="set-intro">
-        A message on your phone when an instance needs you, finishes or stops, with its answer. Reply to the message to answer the instance from wherever you are.
+        Talk to your agents from your phone. Each chat is a topic in the conversation with your bot: tap a notification and you are in the right one, then write or speak. The topic <strong>iAgentHub</strong> is for everything else: what runs, new chats, and questions about all of them.
       </p>
 
       {!st.configured && (
@@ -142,10 +165,11 @@ export function TelegramPanel() {
           </Row>
           <Row
             title="Answer from Telegram"
-            desc="A reply to a message is typed into that instance. /list shows what runs, /send 2 text types into instance 2. Only your linked chat is listened to."
+            desc="What you write or say in the topic of a chat goes to that chat. Only your linked account is listened to."
           >
             <Toggle checked={st.allowReplies} onChange={(v) => void act('set', () => hub.telegramSet({ allowReplies: v }))} label="Answer from Telegram" />
           </Row>
+          <PhoneMainRow />
           <Row
             title="Approve server access from Telegram"
             desc="A server request comes with the whole command and buttons: this command only, 30 min, or don't allow. So does an iMonitoring change an agent asks for, where you allowed changes. Whoever has your unlocked phone can then answer. The command and the server's name and address go through Telegram. One too long for a message is answered here."
@@ -161,7 +185,176 @@ export function TelegramPanel() {
         </Row>
       )}
       {note && <p className="ok-text">{note}</p>}
-      {(error || st.error) && <div className="git-error">{error || st.error}</div>}
+      {(error || st.error) && (
+        <div className="git-error">
+          {error || st.error}{' '}
+          {st.linked && !error && (
+            <button className="link" onClick={() => void act('retry', () => hub.telegramRetry())}>
+              Try again
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- Discord ----------
+
+export function DiscordPanel() {
+  const [st, setSt] = useState<DiscordState | null>(null);
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+
+  useEffect(() => {
+    void hub.discord().then(setSt);
+    return hub.onDiscord(setSt);
+  }, []);
+
+  const act = async (what: string, fn: () => Promise<DiscordState>) => {
+    setBusy(what);
+    setError('');
+    setNote('');
+    try {
+      setSt(await fn());
+      if (what === 'test') setNote('Sent. Look at Discord.');
+    } catch (e) {
+      setError(errorText(e));
+    }
+    setBusy('');
+  };
+
+  if (!st) return <p className="set-desc">Loading…</p>;
+  const set = (patch: Parameters<typeof hub.discordSet>[0]) => void act('set', () => hub.discordSet(patch));
+  const ev = (k: keyof DiscordState['events'], title: string, desc?: string) => (
+    <Row title={title} desc={desc}>
+      <Toggle checked={st.events[k]} onChange={(v) => set({ events: { ...st.events, [k]: v } })} label={title} />
+    </Row>
+  );
+
+  return (
+    <div className="setup">
+      <p className="set-intro">
+        Talk to your agents on Discord: each project is a channel and each chat a thread. Write or speak in a thread and it goes to that chat; write in a project’s channel and a new chat starts there.
+      </p>
+
+      {!st.configured && (
+        <>
+          <h3 className="setup-h">Set it up once, with a bot of your own</h3>
+          <ol className="steps">
+            <li>In Discord, make a server just for yourself (the + on the left), if you have none.</li>
+            <li>
+              Open the{' '}
+              <button className="link" onClick={() => void hub.openExternal('https://discord.com/developers/applications')}>
+                Discord Developer Portal
+              </button>
+              , press <b>New Application</b> and name it, for example “My iAgentHub”.
+            </li>
+            <li>
+              Under <b>Bot</b>, press <b>Reset Token</b>, copy the token and paste it here.
+            </li>
+          </ol>
+          <form
+            className="token-row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void act('token', () => hub.discordSetToken(token)).then(() => setToken(''));
+            }}
+          >
+            <input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Bot token from the Developer Portal" spellCheck={false} autoComplete="off" />
+            <button className="btn primary" type="submit" disabled={!token.trim() || !!busy}>
+              {busy === 'token' ? 'Checking…' : 'Connect bot'}
+            </button>
+          </form>
+          <p className="set-desc">
+            iAgentHub also turns on Message Content Intent for this bot, so it can read what you write to it.{' '}
+            {st.secure ? 'The token is stored encrypted by your operating system and goes only to Discord.' : 'This system can not encrypt the token, so it is stored as it is in the data folder.'}
+          </p>
+        </>
+      )}
+
+      {st.configured && !st.linked && (
+        <>
+          <h3 className="setup-h">Add the bot to your server</h3>
+          <div className="tool-row missing">
+            <span className="tool-dot" />
+            <div className="tool-text">
+              <div className="set-title">
+                Bot {st.botName} is ready <span className="badge warn">Not in a server</span>
+              </div>
+              <div className="set-desc">Choose a server you own. The bot makes its channels there; only you see them, also when other people are in the server.</div>
+            </div>
+            {st.invite && (
+              <button className="btn small primary" onClick={() => void hub.openExternal(st.invite!)}>
+                Add to my server
+              </button>
+            )}
+          </div>
+          <p className="set-desc">This page updates by itself when the bot is in. Only {st.ownerName ?? 'your account'}, whose bot it is, is listened to.</p>
+        </>
+      )}
+
+      {st.configured && st.linked && (
+        <>
+          <div className="tool-row ok">
+            <span className="tool-dot" />
+            <div className="tool-text">
+              <div className="set-title">
+                {st.ownerName} in {st.serverName} {st.connected ? <span className="badge ok">Connected</span> : <span className="badge warn">Connecting…</span>}
+              </div>
+              <div className="set-desc">{st.lastSent ? `Last message ${dateLabel(st.lastSent)}.` : 'No message sent yet.'}</div>
+            </div>
+            {st.open && (
+              <button className="btn small" onClick={() => void hub.openExternal(st.open!)}>
+                Open in Discord
+              </button>
+            )}
+            <button className="btn small" disabled={!!busy} onClick={() => void act('test', () => hub.discordTest())}>
+              {busy === 'test' ? 'Sending…' : 'Send a test'}
+            </button>
+          </div>
+          <Row title="Send notifications" desc="Turn off to pause them. What you write there is still answered.">
+            <Toggle checked={st.enabled} onChange={(v) => set({ enabled: v })} label="Send notifications" />
+          </Row>
+          <h4 className="set-sub">Send a message when</h4>
+          {ev('waiting', 'An instance needs you', 'A question or a permission, with a button for each answer.')}
+          {ev('done', 'An instance is done', 'With its answer; a long one is short first, with Show all.')}
+          {ev('error', 'An instance stops with an error')}
+          {ev('scheduled', 'A scheduled task starts')}
+          <Row title="Only while I am away" desc="Nothing is sent while iAgentHub is the window in front of you.">
+            <Toggle checked={st.onlyAway} onChange={(v) => set({ onlyAway: v })} label="Only while away" />
+          </Row>
+          <Row title="Answer from Discord" desc="What you write or speak goes to the chat of that thread. Only your own Discord account is listened to.">
+            <Toggle checked={st.allowReplies} onChange={(v) => set({ allowReplies: v })} label="Answer from Discord" />
+          </Row>
+          <PhoneMainRow />
+          <Row
+            title="Approve server access from Discord"
+            desc="A server request comes with the whole command and buttons: only this, 30 min, or don't allow. So does an iMonitoring change and an Approval step of a workflow. The command and the server name then go through Discord, and whoever has your unlocked phone can answer."
+          >
+            <Toggle checked={st.approvals} onChange={(v) => set({ approvals: v })} label="Approve server access from Discord" />
+          </Row>
+        </>
+      )}
+
+      {st.configured && (
+        <Row title="Remove the bot" desc="Forgets the token, the channels and the threads here. What is in Discord stays there.">
+          <ConfirmButton label="Remove" confirmLabel="Remove the bot?" danger onConfirm={() => void act('forget', () => hub.discordForget())} />
+        </Row>
+      )}
+      {note && <p className="ok-text">{note}</p>}
+      {(error || st.error) && (
+        <div className="git-error">
+          {error || st.error}{' '}
+          {st.configured && !error && (
+            <button className="link" onClick={() => void act('retry', () => hub.discordRetry())}>
+              Try again
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

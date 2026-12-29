@@ -244,7 +244,7 @@ export function projects(chats: HubSession[], keyOf: (cwd: string) => string, no
     return by.get(k)!;
   };
   for (const s of chats) {
-    if (!s.managed || s.reviewerOf || !s.cwd) continue;
+    if (!s.managed || s.reviewerOf || s.phoneMain || !s.cwd) continue;
     const path = keyOf(s.cwd);
     const p = put(path, path === '~' ? 'Home folder' : (path.split(/[\\/]/).filter(Boolean).pop() ?? path));
     p.chats++;

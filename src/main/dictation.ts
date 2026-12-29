@@ -230,7 +230,7 @@ export class Dictation {
     audio: Buffer,
     mime: string,
     name = 'speech.webm',
-    opts: { seconds?: number; from?: 'app' | 'telegram'; preview?: boolean; context?: string } = {},
+    opts: { seconds?: number; from?: 'app' | 'telegram' | 'discord'; preview?: boolean; context?: string } = {},
   ): Promise<Transcript> {
     const d = this.data;
     if (!d.enabled) throw new Error('Voice dictation is off. Turn it on in Settings → Voice dictation.');

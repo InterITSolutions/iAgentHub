@@ -706,8 +706,8 @@ function responseText(r: unknown): string | undefined {
  * Codex's own sandbox keeps a chat that only reads to that. A Cross-check never asks either: the sandbox stops what is
  * not reading, and on a Mac it also stops local addresses, which made Codex ask the user in every check.
  */
-export function readOnlyArgs(m: Pick<HubSession, 'reviewerOf' | 'role'>): string[] {
-  return m.reviewerOf ? ['-s', 'read-only', '-a', 'never'] : m.role?.readOnly ? ['-s', 'read-only'] : [];
+export function readOnlyArgs(m: Pick<HubSession, 'reviewerOf' | 'phoneMain' | 'role'>): string[] {
+  return m.reviewerOf || m.phoneMain ? ['-s', 'read-only', '-a', 'never'] : m.role?.readOnly ? ['-s', 'read-only'] : [];
 }
 
 export class SessionManager extends EventEmitter {
@@ -898,6 +898,7 @@ export class SessionManager extends EventEmitter {
       openedBy: o.openedBy,
       startedFrom: o.startedFrom,
       reviewerOf: o.reviewerOf,
+      phoneMain: o.phoneMain,
       role: o.role,
       autoReason: o.autoReason,
     };
@@ -941,6 +942,7 @@ export class SessionManager extends EventEmitter {
       openedBy: o.openedBy,
       startedFrom: o.startedFrom,
       reviewerOf: o.reviewerOf,
+      phoneMain: o.phoneMain,
       role: o.role,
       autoReason: o.autoReason,
     };
@@ -1097,7 +1099,7 @@ export class SessionManager extends EventEmitter {
     const gemini = agent === 'gemini';
     // Server access as the user set it for this agent, for team instances too; each server is still approved by the user.
     // A Cross-check needs none of it: it reads the code, and gets the notes with its task.
-    const checks = !!e.meta.reviewerOf;
+    const checks = !!e.meta.reviewerOf || !!e.meta.phoneMain;
     const servers = !checks && this.mayUseServers(agent);
     const monitoring = !checks && this.mayUseMonitoring(agent);
     const mail = checks ? '' : this.codexMail();
@@ -1112,7 +1114,7 @@ export class SessionManager extends EventEmitter {
     // Any instance may open other chats when the user asks it, except one that was opened that way or works in a team.
     // A chat the user opened from another one (New chat from here) may open chats like any other.
     // A Cross-check and a role that only reads may not start other chats or tasks, which would not be held to reading.
-    const readOnly = !!e.meta.reviewerOf || !!e.meta.role?.readOnly;
+    const readOnly = checks || !!e.meta.role?.readOnly;
     const opener = (!e.meta.openedBy || !!e.meta.openedBy.byUser) && !e.meta.team && !readOnly;
     const opens = (opener ? this.openChatsPrompt() + this.noProjectPrompt(e.meta.cwd) : '') + (readOnly ? '' : this.crossCheckPrompt(agent, e.meta) + this.schedulesPrompt()) + (this.projectNotes() && !checks ? notesPrompt(process.platform === 'win32') + talkPrompt(process.platform === 'win32') : '') + rolePrompt(e.meta.role) + this.originPrompt(e.meta);
     // "Trust folders without asking": Codex starts with its folder trusted instead of asking (the worktree and the project).
@@ -2311,7 +2313,7 @@ export class SessionManager extends EventEmitter {
 
   private goesOn(e: Entry): boolean {
     // A usage limit has its own way to go on, and a Cross-check is asked for again by the chat it checks.
-    return !!e.meta.cutOff && !e.meta.limit && !e.meta.handedTo && !e.meta.reviewerOf && this.mayGoOn(e.meta.id);
+    return !!e.meta.cutOff && !e.meta.limit && !e.meta.handedTo && !e.meta.reviewerOf && !e.meta.phoneMain && this.mayGoOn(e.meta.id);
   }
 
   /**

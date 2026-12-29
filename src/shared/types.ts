@@ -160,6 +160,8 @@ export interface HubSession {
   openedBy?: OpenedBy;
   /** Another computer of the user started it here (Settings → Devices): that computer's name. */
   startedFrom?: string;
+  /** The main conversation of Telegram and Discord: it only talks, with no tools. */
+  phoneMain?: boolean;
   /** Cross-check: the chat whose changes this one checks (it only reads). */
   reviewerOf?: string;
   /** The role the user started it with (Settings → Agent roles): told to the agent at every start. */
@@ -663,6 +665,8 @@ export interface Prefs {
   extraWindows?: SavedWindow[];
   /** Before an agent pushes or deploys, the other agent checks its latest changes. */
   crossCheck?: boolean;
+  /** Telegram and Discord: an agent answers what is written in the main topic or channel. On when missing. */
+  phoneMain?: boolean;
   /** iAgentHub starts when the user signs in to the computer. */
   openAtLogin?: boolean;
   background?: boolean;
@@ -967,6 +971,8 @@ export interface CreateOptions {
   openedBy?: OpenedBy;
   /** Set by iAgentHub for a chat another computer started here. */
   startedFrom?: string;
+  /** Set by iAgentHub for the main conversation of the phone. */
+  phoneMain?: boolean;
   /** Set by iAgentHub for a Cross-check chat: the chat whose changes it checks. */
   reviewerOf?: string;
   /** A saved role (Settings → Agent roles), looked up by the app; the renderer sends only its id. */
@@ -1343,6 +1349,31 @@ export interface IMonitoringState {
   log: IMonitoringLogItem[];
 }
 
+export interface DiscordState {
+  /** A bot is set up (its token is stored, encrypted). */
+  configured: boolean;
+  /** The live connection to Discord stands. */
+  connected: boolean;
+  /** The bot is in the owner's server and has its channels. */
+  linked: boolean;
+  enabled: boolean;
+  botName?: string;
+  /** The Discord account the bot belongs to; only it is listened to. */
+  ownerName?: string;
+  serverName?: string;
+  /** Page at Discord that adds the bot to a server. */
+  invite?: string;
+  /** The main channel. */
+  open?: string;
+  events: { waiting: boolean; done: boolean; error: boolean; scheduled: boolean };
+  onlyAway: boolean;
+  allowReplies: boolean;
+  approvals: boolean;
+  secure: boolean;
+  error?: string;
+  lastSent?: number;
+}
+
 export interface TelegramState {
   /** A bot is set up (its token is stored, encrypted). */
   configured: boolean;
@@ -1356,12 +1387,14 @@ export interface TelegramState {
   events: { waiting: boolean; done: boolean; error: boolean; scheduled: boolean };
   /** Only when iAgentHub is not the window in front. */
   onlyAway: boolean;
-  /** Replies in Telegram are typed into the instance. */
+  /** What is written in the topic of a chat goes to it. */
   allowReplies: boolean;
   /** Server requests come to the chat with buttons to answer them. */
   approvals: boolean;
   /** The token could be stored encrypted by the operating system. */
   secure: boolean;
+  /** Topics are off for the bot, so each chat can not have its own. */
+  noTopics?: boolean;
   error?: string;
   lastSent?: number;
 }
@@ -1685,7 +1718,7 @@ export interface DictationRun {
   ok: boolean;
   /** The backup was used. */
   fellBack?: boolean;
-  from: 'app' | 'telegram';
+  from: 'app' | 'telegram' | 'discord';
   error?: string;
 }
 
@@ -1849,10 +1882,18 @@ export interface HubApi extends TriggerApi {
   roles(): Promise<AgentRole[]>;
   setRoles(list: AgentRole[]): Promise<AgentRole[]>;
   onRoles(cb: (list: AgentRole[]) => void): () => void;
+  discord(): Promise<DiscordState>;
+  discordSetToken(token: string): Promise<DiscordState>;
+  discordSet(patch: Partial<Pick<DiscordState, 'enabled' | 'events' | 'onlyAway' | 'allowReplies' | 'approvals'>>): Promise<DiscordState>;
+  discordTest(): Promise<DiscordState>;
+  discordRetry(): Promise<DiscordState>;
+  discordForget(): Promise<DiscordState>;
+  onDiscord(cb: (t: DiscordState) => void): () => void;
   telegram(): Promise<TelegramState>;
   telegramSetToken(token: string): Promise<TelegramState>;
   telegramSet(patch: Partial<Pick<TelegramState, 'enabled' | 'events' | 'onlyAway' | 'allowReplies' | 'approvals'>>): Promise<TelegramState>;
   telegramTest(): Promise<TelegramState>;
+  telegramRetry(): Promise<TelegramState>;
   telegramForget(): Promise<TelegramState>;
   onTelegram(cb: (t: TelegramState) => void): () => void;
   imonitoring(): Promise<IMonitoringState>;

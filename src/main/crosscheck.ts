@@ -592,6 +592,8 @@ export class CrossChecks extends EventEmitter {
   async guard(hubId: string, tool: string, input: Record<string, unknown>, at?: string): Promise<{ decision: 'deny' | 'ask'; reason: string } | null> {
     const me = hubId ? this.session(hubId) : undefined;
     if (!me) return null;
+    // The main conversation of the phone only talks; iAgentHub looks things up for it.
+    if (me.phoneMain) return { decision: 'deny', reason: 'iAgentHub: you have no tools in this conversation. Write LOOK lines as your answer instead, as you were told.' };
     const command = SHELL_TOOLS.has(tool) ? String(input.command ?? '') : '';
     // A command this long is not read here, and a chat that only reads has no need for one.
     if (command.length > MAX_COMMAND && (me.reviewerOf || me.role?.readOnly))

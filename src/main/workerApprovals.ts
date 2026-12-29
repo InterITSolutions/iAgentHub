@@ -1,16 +1,17 @@
 import type { AccessRequest } from '../shared/types';
 import type { Link, Handlers } from './workerLink';
-import type { TelegramManager } from './telegram';
 
 type Ask = Electron.MessageBoxOptions;
 type Answer = Electron.MessageBoxReturnValue;
 let next = 0;
 
-/** Only the existing Telegram server-access policy can send approval buttons. */
-export function routeAccess(phone: Pick<TelegramManager, 'state' | 'askApproval'>,
+/** Only the server-access setting of Telegram and of Discord lets them send approval buttons. */
+type Phone = { state(): { approvals: boolean }; askApproval(r: AccessRequest, focused: boolean): Promise<void> };
+
+export function routeAccess(phones: Phone[],
   request: AccessRequest, focused: boolean, detached: boolean, notice: () => void) {
-  if (request.id) void phone.askApproval(request, focused);
-  if (detached && (!request.id || !phone.state().approvals)) notice();
+  if (request.id) for (const phone of phones) void phone.askApproval(request, focused);
+  if (detached && (!request.id || !phones.some((phone) => phone.state().approvals))) notice();
 }
 
 /** The signed-in desktop serializes native questions and drops cancelled ones even in the queue. */
