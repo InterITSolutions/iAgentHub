@@ -120,6 +120,8 @@ interface Entry {
   hubDraft?: boolean;
   /** The text of that draft: only the same message may be sent with it. */
   hubText?: string;
+  /** `typed` when it was left there: a key since then can have changed it. */
+  hubTyped?: number;
   /** The first task this run was started with, until Claude reports it got it. */
   startPrompt?: string;
   /** Context window Claude Code reported. */
@@ -1227,8 +1229,7 @@ export class SessionManager extends EventEmitter {
     clearTimeout(e.trustPart);
     e.trustPart = undefined;
     e.spawnedAt = Date.now();
-    e.draft = false;
-    e.hubDraft = false;
+    this.sent(e);
     // Gemini's first message holds iAgentHub's instructions: typed again if agy drops it at its trust question.
     e.startPrompt = codex ? undefined : gemini ? geminiFirst : prompt || undefined;
     e.geminiPrompts = 0;
@@ -1761,22 +1762,27 @@ export class SessionManager extends EventEmitter {
     if (!e || !proc || !(this.running(id) || (starting && !this.atShell(id))) || !allowed()) return false;
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     // Another text of iAgentHub that was held back stands in its input: both would go together.
-    // Only Codex and Gemini tell for sure whether the same one went out, so only they may send it with another Enter.
-    if (e.draft && e.hubDraft && (agentOf(e.meta) === 'claude' || e.hubText !== text)) return false;
-    e.typed = (e.typed ?? 0) + 1;
+    let again = false;
+    if (e.draft && e.hubText !== undefined) {
+      const left = await this.leftNow(e, text);
+      if (left === 'other' || e.proc !== proc || !allowed()) return false;
+      if (left === 'gone') this.sent(e);
+      else again = true;
+    }
+    const typed = (e.typed = (e.typed ?? 0) + 1);
     if (esc) {
       proc.write('\x1b');
       await wait(700);
     }
-    if (agentOf(e.meta) === 'codex') return this.sayCodex(e, proc, text, allowed);
-    if (agentOf(e.meta) === 'gemini') return this.sayGemini(e, proc, text, allowed);
+    if (agentOf(e.meta) === 'codex') return this.sayCodex(e, proc, text, allowed, again);
+    if (agentOf(e.meta) === 'gemini') return this.sayGemini(e, proc, text, allowed, again);
     const from = e.offset;
     const want = text.replace(/\s+/g, '').slice(0, 14);
     // While Claude works, Enter lines the message up and no hook says so at once; when it waits, its hook says it took it.
     const busy = e.meta.status === 'working';
     const before = e.claudePrompts ?? 0;
-    proc.write(asPaste(text));
-    let shown = false;
+    if (!again) proc.write(asPaste(text));
+    let shown = again;
     for (let i = 0; i < 80 && !shown; i++) {
       await wait(100);
       if (e.proc !== proc) return false;
@@ -1799,20 +1805,22 @@ export class SessionManager extends EventEmitter {
     for (let k = 0; k < 3; k++) {
       // Something asked in the meantime: Enter would answer it.
       if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id)) return false;
+      // The user typed there meanwhile, or sent it: it is theirs now.
+      if (e.typed !== typed || (k === 0 && (e.claudePrompts ?? 0) !== before && !busy)) return false;
       if (!allowed()) {
         if (k === 0) this.leftIn(e, text);
         return false;
       }
       proc.write('\r');
       if (busy || !e.sawHook) {
-        e.draft = false;
+        this.sent(e);
         return true;
       }
       for (let i = 0; i < 30; i++) {
         await wait(100);
         if (e.proc !== proc) return false;
         if ((e.claudePrompts ?? 0) > before) {
-          e.draft = false;
+          this.sent(e);
           return true;
         }
       }
@@ -1825,6 +1833,34 @@ export class SessionManager extends EventEmitter {
     e.draft = true;
     e.hubDraft = true;
     e.hubText = text;
+    e.hubTyped = e.typed;
+  }
+
+  /** What stood in the input went out, or was taken away. */
+  private sent(e: Entry) {
+    e.draft = false;
+    e.hubDraft = false;
+    e.hubText = undefined;
+  }
+
+  /**
+   * What became of a text of iAgentHub that was held back in the input: 'same' when all of it still stands there and it
+   * is this one, 'gone' when the input is empty, and 'other' when it is not sure or something else.
+   */
+  private async leftNow(e: Entry, text: string): Promise<'same' | 'gone' | 'other'> {
+    // Untouched since then. Claude does not tell for sure whether it went out, so its screen is always read.
+    if (e.hubText === text && e.hubTyped === e.typed && agentOf(e.meta) !== 'claude') return 'same';
+    if (!e.size || e.size.cols > 500 || e.size.rows > 200) return 'other';
+    const typed = e.typed;
+    const screen = new AgentQuestionScreen(e.size.cols, e.size.rows, undefined, () => {});
+    try {
+      screen.write(e.buffer);
+      for (let i = 0; i < 30 && !screen.settled; i++) await new Promise((r) => setTimeout(r, 100));
+      if (!screen.settled || typed !== e.typed) return 'other';
+      return screen.empty() ? 'gone' : screen.holds(text) ? 'same' : 'other';
+    } finally {
+      screen.dispose();
+    }
   }
 
   /**
@@ -1833,13 +1869,13 @@ export class SessionManager extends EventEmitter {
    * when Codex did not start on it. If it still does not start, the text counts as typed and not sent: it is not typed
    * a second time.
    */
-  private async sayCodex(e: Entry, proc: pty.IPty, text: string, allowed: () => boolean): Promise<boolean> {
+  private async sayCodex(e: Entry, proc: pty.IPty, text: string, allowed: () => boolean, again: boolean): Promise<boolean> {
+    const typed = e.typed;
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const id = e.meta.id;
     const from = e.offset;
     const before = e.codexPrompts ?? 0;
     // Typed by iAgentHub before and still in the input: it is not typed again.
-    const again = !!(e.draft && e.hubDraft);
     if (!again) proc.write(asPaste(text));
     this.leftIn(e, text);
     let last = e.offset;
@@ -1855,14 +1891,13 @@ export class SessionManager extends EventEmitter {
     }
     for (let k = 0; k < 3; k++) {
       // Something asked in the meantime: Enter would answer it.
-      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id) || !allowed()) return false;
+      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id) || e.typed !== typed || !allowed()) return false;
       proc.write('\r');
       for (let i = 0; i < 30; i++) {
         await wait(100);
         if (e.proc !== proc) return false;
         if ((e.codexPrompts ?? 0) > before) {
-          e.draft = false;
-          e.hubDraft = false;
+          this.sent(e);
           return true;
         }
       }
@@ -1874,12 +1909,12 @@ export class SessionManager extends EventEmitter {
    * Gemini: the text is pasted, and Enter is pressed once agy's screen has been quiet for a moment. Its hook tells
    * that the message went out; without hooks the first Enter counts. Not typed a second time when it is still there.
    */
-  private async sayGemini(e: Entry, proc: pty.IPty, text: string, allowed: () => boolean): Promise<boolean> {
+  private async sayGemini(e: Entry, proc: pty.IPty, text: string, allowed: () => boolean, again: boolean): Promise<boolean> {
+    const typed = e.typed;
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     const id = e.meta.id;
     const from = e.offset;
     const before = e.geminiPrompts ?? 0;
-    const again = !!(e.draft && e.hubDraft);
     if (!again) proc.write(asPaste(text));
     this.leftIn(e, text);
     let last = e.offset;
@@ -1894,14 +1929,13 @@ export class SessionManager extends EventEmitter {
       } else if (e.offset > from && Date.now() - quietSince >= 600) break;
     }
     for (let k = 0; k < 3; k++) {
-      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id) || !allowed()) return false;
+      if (e.proc !== proc || e.meta.status === 'waiting' || this.atShell(id) || e.typed !== typed || !allowed()) return false;
       proc.write('\r');
       for (let i = 0; i < 30; i++) {
         await wait(100);
         if (e.proc !== proc) return false;
         if ((e.geminiPrompts ?? 0) > before || (!e.sawHook && i >= 10)) {
-          e.draft = false;
-          e.hubDraft = false;
+          this.sent(e);
           return true;
         }
       }
@@ -2036,7 +2070,7 @@ export class SessionManager extends EventEmitter {
     const pasted = data.startsWith('\x1b[200~');
     // Keys of the user's own: what is in the input is theirs now.
     if (!data.startsWith('\x1b[') || pasted) e.hubDraft = false;
-    if (data === '\x03' || (!pasted && /^[^\x1b]*[\r\n]/.test(data))) e.draft = false;
+    if (data === '\x03' || (!pasted && /^[^\x1b]*[\r\n]/.test(data))) this.sent(e);
     else if (e.meta.status !== 'waiting' && (pasted ? data.length > 12 : !data.startsWith('\x1b') && data.replace(/[\x00-\x1f\x7f]/g, '') !== '')) e.draft = true;
     // Answering a question Codex showed on screen: it carries on, the next file entry tells what it does.
     if (e.codexAsk && (data.includes('\r') || /^[yYnNaA12]$/.test(data) || data === '\x1b')) {
@@ -2662,7 +2696,7 @@ export class SessionManager extends EventEmitter {
         if (fresh) {
           e.geminiInput = input;
           e.geminiPrompts = (e.geminiPrompts ?? 0) + 1;
-          e.draft = false;
+          this.sent(e);
           e.startPrompt = undefined;
           const prompt = geminiPersonText(input).trim();
           if (e.meta.managed) this.undo?.begin(e.meta.id, prompt);
@@ -2679,7 +2713,7 @@ export class SessionManager extends EventEmitter {
       case 'UserPromptSubmit': {
         const prompt = typeof p.prompt === 'string' ? p.prompt.trim() : '';
         e.claudePrompts = (e.claudePrompts ?? 0) + 1;
-        e.draft = false;
+        this.sent(e);
         e.startPrompt = undefined;
         // An agent started again by hand in that terminal does not clear agentEnded: it would not say when it ends.
         // Only a start from iAgentHub does.

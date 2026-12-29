@@ -69,7 +69,7 @@ export function choiceDone(how: AccessChoice | string): string {
   return PHONE_CHOICES.find((c) => c.id === how)?.done ?? more[how] ?? how;
 }
 
-export const NOT_TYPED = 'It was not typed: what the chat shows now is answered only in iAgentHub. Answer it there.';
+export const NOT_TYPED = 'It was not typed: what the chat shows now is answered only in iAgentHub, or its input already has a text, or it wants one of its choices (send the number). Look there.';
 export const NOT_SENT = 'Your text may stand in its input, but Enter was not pressed: it was not sure that it answers the same question, with nothing else in the input. Look in iAgentHub and press Enter there.';
 export const LOCKED = 'This can only be answered in iAgentHub, so nothing was sent.';
 

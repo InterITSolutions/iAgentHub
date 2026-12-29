@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type IBufferCell, type IBufferLine } from '@xterm/xterm';
 import type { RemoteQuestion } from '../shared/types';
 
 const pointer = /^[❯›▶▸➜>]\s*/;
@@ -20,6 +20,42 @@ const EMPTY = /^[\s│┃─━╭╮╰╯└┘┌┐├┤▀▄█▌▏_-]*
 /** Keys and numbers an agent shows under its input; they come and go while something is typed. */
 const HINT = /\b(?:enter|esc|ctrl|tab|shift|shortcuts|tokens|context)\b|[↑↓⏎]|\d%/i;
 
+/** What can stand right below an input: nothing, its border, the next answer of a list, or its keys. Anything else can be more of a draft. */
+function endsInput(next: string | undefined): boolean {
+  return next === undefined || /^\s*(?:[│┃]\s*[│┃]?\s*)?$/.test(next) || /^\s*[╭╰└┌├]?[─━▀▄]{3,}/.test(next) || /^[\s│┃]*[1-9][.)]\s/.test(next) ||
+    /\b(?:enter|esc|tab|ctrl[+-]\w|shift[+-]tab) (?:to|for|again)\b|\? for shortcuts|[↑↓⏎⏵]/i.test(next);
+}
+
+/** Drawn as a hint, not as text of the user: dim or grey. */
+function faint(c: IBufferCell): boolean {
+  if (c.isDim()) return true;
+  const f = c.getFgColor();
+  if (c.isFgPalette()) return f === 8 || (f >= 238 && f <= 250);
+  if (!c.isFgRGB()) return false;
+  const rgb = [f >> 16, (f >> 8) & 255, f & 255];
+  return Math.max(...rgb) - Math.min(...rgb) <= 16 && Math.max(...rgb) <= 0xb8;
+}
+
+/** A row with blanks for its hints; a cursor drawn on the first letter of a hint belongs to it. */
+function solidOf(line: IBufferLine): string {
+  let out = '';
+  let cursor = -1;
+  for (let x = 0; x < line.length; x++) {
+    const c = line.getCell(x);
+    if (!c || c.getWidth() === 0) continue;
+    const s = c.getChars() || ' ';
+    if (!faint(c)) {
+      cursor = c.isInverse() && s.trim() ? out.length : -1;
+      out += s;
+      continue;
+    }
+    if (cursor >= 0 && s.trim()) out = out.slice(0, cursor) + ' '.repeat(out.length - cursor);
+    cursor = -1;
+    out += ' '.repeat(s.length);
+  }
+  return out;
+}
+
 /** Where a text stands on the screen from one place to the end of a row, over several rows when it is long. */
 function places(lines: string[], text: string): { r0: number; c0: number; r1: number }[] {
   const want = flat(text);
@@ -37,7 +73,8 @@ function places(lines: string[], text: string): { r0: number; c0: number; r1: nu
   for (let i = all.indexOf(want); i >= 0; i = all.indexOf(want, i + 1)) {
     const [r0, c0] = at[i];
     const [r1, c1] = at[i + want.length - 1];
-    if (/^[\s│┃█▌▏_]*$/.test(lines[r1].slice(c1 + 1))) out.push({ r0, c0, r1 });
+    // A character after it is a draft, whatever it looks like; only the border of a box around the input is not.
+    if ((/^\s*[│┃]/.test(lines[r1]) ? /^\s*[│┃]?\s*$/ : /^\s*$/).test(lines[r1].slice(c1 + 1))) out.push({ r0, c0, r1 });
   }
   return out;
 }
@@ -77,14 +114,13 @@ function typedInto(lines: string[], text: string, choice?: string): { lines: str
   let p = places(lines, text).findLast((x) => INPUT.test(lines[x.r0].slice(0, x.c0)));
   if (!p) {
     const r0 = lines.findLastIndex((l) => HAS_INPUT.test(l));
-    const pasted = /^([\s│┃]*[❯›▶▸➜>]\s*(?:[1-9][.)]\s*)?)\[Pasted\s?(?:text|content)[^\]]*\][\s│┃█▌▏_]*$/i.exec(lines[r0] ?? '');
+    const pasted = /^([\s│┃]*[❯›▶▸➜>]\s*(?:[1-9][.)]\s*)?)\[Pasted\s?(?:text|content)[^\]]*\]\s*[│┃]?\s*$/i.exec(lines[r0] ?? '');
     if (pasted) p = { r0, c0: pasted[1].length, r1: r0 };
   }
   // The number belongs to the list only when it stood there before; otherwise it is the draft of someone.
   if (!p || later(p.r1) || INPUT.exec(lines[p.r0].slice(0, p.c0))?.[1] !== choice) return undefined;
   // A row right below it can be the rest of a draft.
-  const next = lines[p.r1 + 1];
-  if (next !== undefined && !EMPTY.test(next) && !/^[\s│┃]*[1-9][.)]\s/.test(next) && !HINT.test(next)) return undefined;
+  if (!endsInput(lines[p.r1 + 1])) return undefined;
   return { lines: without(lines, p), first: p.r0, last: p.r1 };
 }
 
@@ -146,6 +182,8 @@ export class AgentQuestionScreen {
   private readAt = -1;
   private reading = false;
   private lines: string[] = [];
+  /** The same rows, with blanks for hints. */
+  private solid: string[] = [];
 
   constructor(cols: number, rows: number, private trust: RegExp | undefined, private changed: () => void, /** Earlier answers from a phone that have words of iAgentHub's own questions. */ private prior: string[] = []) {
     this.terminal = new Terminal({ cols, rows, scrollback: 0, allowProposedApi: false });
@@ -162,12 +200,18 @@ export class AgentQuestionScreen {
         if (version !== this.version) return;
         const buffer = this.terminal.buffer.active;
         const lines: string[] = [];
+        const solid: string[] = [];
         for (let i = 0; i < this.terminal.rows; i++) {
           const line = buffer.getLine(buffer.baseY + i);
           if (!line) return;
           const text = line.translateToString(true);
-          if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
-          else lines.push(text);
+          if (line.isWrapped && lines.length) {
+            lines[lines.length - 1] += text;
+            solid[solid.length - 1] += solidOf(line);
+          } else {
+            lines.push(text);
+            solid.push(solidOf(line));
+          }
         }
         this.current = menu(lines, this.trust);
         const own = withoutPrior(lines, this.prior);
@@ -178,6 +222,7 @@ export class AgentQuestionScreen {
         this.readAt = version;
         this.reading = false;
         this.lines = lines;
+        this.solid = solid;
         this.onlyHere = notFromAfar(own);
         this.changed();
       }, 180);
@@ -194,6 +239,22 @@ export class AgentQuestionScreen {
     return this.readAt === this.version;
   }
 
+  /** The input at the bottom has no text: at most a hint. */
+  empty(): boolean {
+    const at = this.lines.findLastIndex((l) => HAS_INPUT.test(l));
+    if (at < 0 || this.lines.slice(at).some((l) => PASTED.test(l)) || !endsInput(this.lines[at + 1])) return false;
+    const head = /^[\s│┃]*[❯›▶▸➜>]\s*(?:[1-9][.)](?=\s))?/.exec(this.lines[at])![0];
+    // A number alone is only a list when its answer stands behind it.
+    const list = /[.)]$/.test(head) && this.lines[at].slice(head.length).trim();
+    const from = list ? head.length : /^[\s│┃]*./.exec(this.lines[at])![0].length;
+    return (/^\s*[│┃]/.test(this.lines[at]) ? /^\s*[│┃]?\s*$/ : /^\s*$/).test(this.solid[at].slice(from));
+  }
+
+  /** The text is all that stands in the input at the bottom. */
+  holds(text: string): boolean {
+    return !!typedInto(this.lines, text);
+  }
+
   /** Whether the text stands on the screen, or a paste. */
   shows(text: string): boolean {
     return places(this.lines, text).length > 0 || this.lines.some((l) => PASTED.test(l));
@@ -202,8 +263,7 @@ export class AgentQuestionScreen {
   /** What it asks now, for took(); undefined when it shows no input that takes a text. */
   asked(): Asked | undefined {
     const at = this.lines.findLastIndex((l) => HAS_INPUT.test(l));
-    // A paste that stands there already is a draft: a new one could not be told from it.
-    if (at < 0 || this.lines.slice(at).some((l) => PASTED.test(l))) return undefined;
+    if (!this.empty()) return undefined;
     const round = around(this.lines, at, at);
     const n = /^[\s│┃]*[❯›▶▸➜>]\s*([1-9])[.)]\s*[^\s│┃█▌▏_]/.exec(this.lines[at])?.[1];
     const inList = n && (n === '1' ? round.below.some((r) => /^2[.)]/.test(r)) : round.above.some((r) => new RegExp(`^${Number(n) - 1}[.)]`).test(r)));
