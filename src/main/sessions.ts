@@ -1921,13 +1921,30 @@ export class SessionManager extends EventEmitter {
     return e.remoteScreen.question();
   }
 
-  /** Whether what a waiting chat shows may be answered only in iAgentHub (its own questions, a sign-in); undefined while its screen is still being read. */
+  /**
+   * The screen of a waiting chat, whatever it waits for: also a question of Codex or Gemini that is not offered with
+   * buttons. Undefined when it can not be read.
+   */
+  private waitingScreen(id: string): AgentQuestionScreen | undefined {
+    const e = this.entries.get(id);
+    if (!e?.proc || !e.size || e.size.cols > 500 || e.size.rows > 200) return undefined;
+    if (!e.remoteScreen) {
+      e.remoteScreen = new AgentQuestionScreen(e.size.cols, e.size.rows, e.trustWaiting ? TRUST_HEAD : undefined, () => this.emit('question', id));
+      e.remoteScreen.write(e.buffer);
+    }
+    return e.remoteScreen;
+  }
+
+  /** Whether what a waiting chat shows may be answered only in iAgentHub (its own questions, a sign-in); undefined while its screen is being read. */
   onlyHere(id: string): boolean | undefined {
-    if (/sign in|authentication|password|api key/i.test(this.entries.get(id)?.meta.waitingReason ?? '')) return true;
-    if (!this.agentWaiting(id)) return false;
-    this.remoteQuestion(id);
-    const screen = this.agentWaiting(id)?.remoteScreen;
-    return screen ? screen.onlyHere : false;
+    const e = this.entries.get(id);
+    if (e?.meta.status !== 'waiting') return false;
+    if (/sign in|authentication|password|api key/i.test(e.meta.waitingReason ?? '')) return true;
+    const screen = this.waitingScreen(id);
+    if (!screen) return true;
+    if (screen.settled) return screen.onlyHere !== false;
+    screen.readAgain();
+    return undefined;
   }
 
   /** What a waiting chat asks now, to know later whether it still asks the same. */
@@ -1941,8 +1958,11 @@ export class SessionManager extends EventEmitter {
   stillAsks(id: string, was: AskedNow): boolean | undefined {
     const now = this.promptNow(id);
     if (!now || now.proc !== was.proc || now.since !== was.since || now.reason !== was.reason || now.screen !== was.screen) return false;
-    if (!now.screen) return true;
-    if (!now.screen.settled) return undefined;
+    if (!now.screen) return false;
+    if (!now.screen.settled) {
+      now.screen.readAgain();
+      return undefined;
+    }
     return now.asks === undefined || now.asks === was.asks;
   }
 

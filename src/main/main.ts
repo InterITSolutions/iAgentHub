@@ -243,6 +243,7 @@ async function typeFrom(id: string, data: string): Promise<boolean> {
     for (let i = 0; i < 30 && manager.stillAsks(id, was.asked) === undefined; i++) await new Promise((r) => setTimeout(r, 100));
     if (manager.stillAsks(id, was.asked) !== true || typingLocked(id)) return false;
   } else {
+    for (let i = 0; i < 20 && manager.onlyHere(id) === undefined; i++) await new Promise((r) => setTimeout(r, 100));
     if (typingLocked(id) || likeOwnQuestion(data)) return false;
     const asked = manager.promptNow(id);
     if (data.length > 1 && asked) typedFrom.set(id, { at: Date.now(), asked });

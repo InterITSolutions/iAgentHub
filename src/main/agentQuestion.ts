@@ -65,6 +65,7 @@ export class AgentQuestionScreen {
   /** What stands on the screen is answered only in iAgentHub. Undefined until it was read once. */
   onlyHere?: boolean;
   private readAt = -1;
+  private reading = false;
 
   constructor(cols: number, rows: number, private trust: RegExp | undefined, private changed: () => void) {
     this.terminal = new Terminal({ cols, rows, scrollback: 0, allowProposedApi: false });
@@ -73,6 +74,7 @@ export class AgentQuestionScreen {
   write(data: string) {
     this.current = undefined;
     const version = ++this.version;
+    this.reading = true;
     clearTimeout(this.timer);
     this.terminal.write(data, () => {
       if (version !== this.version) return;
@@ -89,11 +91,17 @@ export class AgentQuestionScreen {
         }
         this.current = menu(lines, this.trust);
         this.readAt = version;
+        this.reading = false;
         const shown = lines.map((s) => s.trim()).filter(Boolean);
         this.onlyHere = shown.some((s) => unsafe.test(s)) || shown.slice(-12).some((s) => signIn.test(s));
         this.changed();
       }, 180);
     });
+  }
+
+  /** Reads the screen again when nothing new came since a key was pressed. */
+  readAgain() {
+    if (!this.settled && !this.reading) this.write('');
   }
 
   /** What is on the screen now was read. */
@@ -125,6 +133,7 @@ export class AgentQuestionScreen {
     this.consumed = this.current?.identity ?? this.consumed;
     this.current = undefined;
     this.version++;
+    this.reading = false;
     clearTimeout(this.timer);
     if (notify && !this.locked) this.changed();
   }

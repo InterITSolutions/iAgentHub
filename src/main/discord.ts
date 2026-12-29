@@ -325,7 +325,10 @@ export class DiscordManager extends EventEmitter {
   private async onEvent(name: string, d: unknown): Promise<void> {
     // A new connection tells about each server again; one that went on has told what changed before this.
     if (name === 'READY') return this.guilds.clear();
-    if (name === 'RESUMED') return void (this.data.guildId && this.guilds.has(this.data.guildId) && !this.wrong && this.seen(true));
+    if (name === 'RESUMED') {
+      for (const g of [...this.guilds.values()]) await this.onGuild(g, false);
+      return;
+    }
     if (name === 'GUILD_CREATE') {
       // Discord has trouble with it now and says no more than its number: kept as it is, and nothing goes there meanwhile.
       if ((d as Guild).unavailable || !(d as Guild).owner_id) return this.away((d as Guild).id);
@@ -387,8 +390,8 @@ export class DiscordManager extends EventEmitter {
   private opened(g: Guild): Channel | undefined {
     const bot = (g.roles ?? []).find((r) => r.tags?.bot_id && r.tags.bot_id === this.data.appId)?.id;
     return (g.channels ?? []).find((c) => {
-      const o = c.permission_overwrites;
-      if (!o || !this.mine(c.id)) return false;
+      const o = c.permission_overwrites ?? [];
+      if (!this.mine(c.id)) return false;
       const sees = (x?: string) => !!(BigInt(x || 0) & 1024n);
       return !o.some((x) => x.id === g.id && sees(x.deny)) || o.some((x) => sees(x.allow) && ![this.data.ownerId, this.data.appId, bot].includes(x.id));
     });
@@ -463,6 +466,8 @@ export class DiscordManager extends EventEmitter {
       this.seen(false);
       return this.changed();
     }
+    // Missed events are still coming: only after the last one is it known who may see the server now.
+    if (!this.up) return;
     this.wrong = undefined;
     const first = !this.data.guildId;
     this.data.guildId = g.id;
@@ -493,7 +498,7 @@ export class DiscordManager extends EventEmitter {
   private async api<T = unknown>(method: string, route: string, body?: unknown, files?: DiscordFile[]): Promise<T> {
     const at = this.data.guildId;
     const before = async () => {
-      if (!(await this.maySend()) || this.data.guildId !== at) throw new Error(this.wrong ?? 'Discord is not connected now.');
+      if (this.data.guildId !== at || !(await this.maySend()) || this.data.guildId !== at) throw new Error(this.wrong ?? 'Discord is not connected now.');
     };
     const token = this.token();
     if (!token) throw new Error('No bot token.');
