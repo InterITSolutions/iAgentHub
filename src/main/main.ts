@@ -81,14 +81,13 @@ import { isHome } from './devices/handover';
 import { chatRepo, inProject, maybeSame, repoAt, sameFolder } from './devices/place';
 import type { ChatPlaceResult } from '../shared/types';
 import { chatFiles, copyFiles, folderNameProblem, inFolder, movedPrompt, moveChatPrompt } from './moveChat';
-import { SessionManager } from './sessions';
+import { SessionManager, type Typed } from './sessions';
 import { onHostGone, recentOutput } from './ptyclient';
 import { gpuHardware, logDir, startLog, watchWindow, windowReport, windowStack } from './applog';
 import { StorageManager } from './storage';
 import { bothLists, rowsOf, whichComputer } from './serverRoute';
 import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, searchTranscripts, warmCodexHistory } from './transcripts';
 import { CLAUDE_DIR, PROJECTS_DIR } from './paths';
-import { likeOwnQuestion } from './agentQuestion';
 import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, PASTE_DIR, registerMediaScheme, saveForAgent } from './media';
 import { addFiles, attachFiles, dropFiles } from './attachments';
 import { DeviceManager, LeftClosed, type Collection, type ControlChat, type ControlVia } from './devices/devices';
@@ -230,27 +229,36 @@ function typingHeld(id: string): boolean {
   return guardAsks.has(id) || (manager.list().find((s) => s.id === id)?.status === 'waiting' && !!remoteApproval(id));
 }
 
-/** Text typed from a phone or another computer, with what the chat asked then: the Enter after it is only for that. */
-const typedFrom = new Map<string, { at: number; asked: NonNullable<ReturnType<SessionManager['promptNow']>> }>();
+/** Answers from phones and other computers, one after the other for each chat. */
+const answering = new Map<string, Promise<unknown>>();
 
-/** Types into a chat from a phone or another computer; false when what it shows is answered only here. */
-async function typeFrom(id: string, data: string): Promise<boolean> {
-  const was = typedFrom.get(id);
-  typedFrom.delete(id);
-  if (data === '\r') {
-    if (!was || Date.now() - was.at > 15_000) return false;
-    // Its screen is read again with the text in it, so a question that came meanwhile is seen.
-    for (let i = 0; i < 30 && manager.stillAsks(id, was.asked) === undefined; i++) await new Promise((r) => setTimeout(r, 100));
-    if (manager.stillAsks(id, was.asked) !== true || typingLocked(id)) return false;
-  } else {
-    for (let i = 0; i < 20 && manager.onlyHere(id) === undefined; i++) await new Promise((r) => setTimeout(r, 100));
-    if (typingLocked(id) || likeOwnQuestion(data)) return false;
-    const asked = manager.promptNow(id);
-    if (data.length > 1 && asked) typedFrom.set(id, { at: Date.now(), asked });
-  }
-  manager.write(id, data);
-  return true;
+/** Presses a key, or types a text and sends it, for a phone or another computer; not when what it shows is answered only here. */
+function answerFrom(id: string, text: string): Promise<Typed> {
+  const run = async (): Promise<Typed> => {
+    for (let i = 0; i < 20 && !typingHeld(id) && manager.onlyHere(id) === undefined; i++) await new Promise((r) => setTimeout(r, 100));
+    if (typingLocked(id) || manager.atShell(id)) return 'refused';
+    if (/^[0-9a-zA-Z]$/.test(text)) {
+      manager.write(id, text);
+      return 'sent';
+    }
+    // An answer before this one was taken, and it went on.
+    if (manager.list().find((s) => s.id === id)?.status !== 'waiting') return (await manager.say(id, text)) ? 'sent' : 'typed';
+    return manager.answerText(id, text, () => !typingHeld(id));
+  };
+  const turn = (answering.get(id) ?? Promise.resolve()).then(run);
+  const done = turn.catch(() => {}).finally(() => answering.get(id) === done && answering.delete(id));
+  answering.set(id, done);
+  return turn;
 }
+
+/** A message for a chat that asks nothing, after the answers that are still being typed. */
+async function sayFrom(id: string, text: string): Promise<boolean> {
+  await answering.get(id);
+  return typingLocked(id) ? false : manager.say(id, text);
+}
+
+/** When a text of another computer was sent with its Enter: earlier versions send one more after it. */
+const enterSent = new Map<string, number>();
 
 /** The main conversation of the phone needs iAgentHub's hooks: they refuse its tools and bring its answers. */
 function mainConversationHeld(agent: AgentKind): boolean {
@@ -1242,15 +1250,14 @@ async function init() {
     transcribe: (audio, mime, name, seconds) => dictation.transcribe(audio, mime, name, { seconds, from: via }),
     // Chats of other computers that let this computer's Telegram see them come after the ones here.
     list: () => [...manager.list().filter((s) => !s.phoneMain), ...(devices?.controlledChats(via) ?? []).map((x) => controlSession(x.peerId, x.peerName, x.chat))],
-    write: (id, data) => {
+    answer: (id, text) => {
       const r = controlId(id);
-      if (r) return devices.controlType(r.peerId, r.id, data, false, via);
-      return typeFrom(id, data);
+      return r ? devices.controlAnswer(r.peerId, r.id, text, via) : answerFrom(id, text);
     },
     say: (id, text) => {
       const r = controlId(id);
       if (r) return devices.controlType(r.peerId, r.id, text, true, via);
-      return typingLocked(id) ? Promise.resolve(false) : manager.say(id, text);
+      return sayFrom(id, text);
     },
     locked: async (id) => {
       if (controlId(id)) return !!devices.controlledChats(via).find((x) => `rc:${x.peerId}:${x.chat.id}` === id)?.chat.locked;
@@ -2252,8 +2259,9 @@ function controlId(id: string): { peerId: string; id: string } | undefined {
   return m ? { peerId: m[1], id: m[2] } : undefined;
 }
 
+/** While its screen is being read it does not count as locked: what is typed into it waits for that. */
 function controlChatOf(s: HubSession): ControlChat {
-  return { id: s.id, name: displayName(s), agent: asAgent(s.agent), status: s.status, cwd: s.worktreePath || s.cwd, atShell: manager.atShell(s.id), locked: typingLocked(s.id) };
+  return { id: s.id, name: displayName(s), agent: asAgent(s.agent), status: s.status, cwd: s.worktreePath || s.cwd, atShell: manager.atShell(s.id), locked: typingHeld(s.id) || manager.onlyHere(s.id) === true };
 }
 
 /** Approvals end when their chat closes: chats here, and chats of other computers whose server requests run here. */
@@ -2320,9 +2328,21 @@ function wireMainComputer() {
     list: () => manager.list().filter((s) => s.managed && s.alive).map(controlChatOf),
     alive: () => manager.list().filter((s) => s.managed && s.alive).map((s) => s.id),
     write: async (id, data) => {
-      if (!(await typeFrom(id, data))) throw new Error('That chat asks something that is answered only on its own computer.');
+      const no = new Error('That chat asks something that is answered only on its own computer.');
+      if (data === '\r') {
+        const at = enterSent.get(id);
+        enterSent.delete(id);
+        // Never pressed by itself: the text before it was sent already.
+        if (at && Date.now() - at < 15_000) return 'sent';
+        throw no;
+      }
+      // eslint-disable-next-line no-control-regex
+      const how = await answerFrom(id, data.replace(/^\x1b\[200~|\x1b\[201~$/g, ''));
+      if (how === 'refused') throw no;
+      if (how === 'sent' && data.length > 1) enterSent.set(id, Date.now());
+      return how;
     },
-    say: (id, text) => (typingLocked(id) ? Promise.resolve(false) : manager.say(id, text)),
+    say: sayFrom,
   };
   // Server requests from chats here that wait on the main computer: shown here too.
   devices.on('svc-pending', (peerId: string, list: AccessRequest[]) => {

@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { safeStorage } from 'electron';
-import { asPaste } from '../shared/paste';
 import { visible } from '../shared/visible';
 import type { AccessChoice, AccessRequest, AgentKind, DiscordState, HubSession } from '../shared/types';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
@@ -496,9 +495,12 @@ export class DiscordManager extends EventEmitter {
   }
 
   private async api<T = unknown>(method: string, route: string, body?: unknown, files?: DiscordFile[]): Promise<T> {
-    const at = this.data.guildId;
+    // Only for the bot and the server it was meant for: another one can be linked while it waits.
+    const data = this.data;
+    const at = data.guildId;
+    const other = () => this.data !== data || data.guildId !== at;
     const before = async () => {
-      if (this.data.guildId !== at || !(await this.maySend()) || this.data.guildId !== at) throw new Error(this.wrong ?? 'Discord is not connected now.');
+      if (other() || !(await this.maySend()) || other()) throw new Error(this.wrong ?? 'Discord is not connected now.');
     };
     const token = this.token();
     if (!token) throw new Error('No bot token.');
@@ -513,6 +515,7 @@ export class DiscordManager extends EventEmitter {
         if (!d.categoryId) d.categoryId = (await this.api<Channel>('POST', `/guilds/${d.guildId}/channels`, { name: 'iAgentHub', type: 4, permission_overwrites: this.onlyMine() })).id;
         if (!d.mainId) {
           d.mainId = (await this.api<Channel>('POST', `/guilds/${d.guildId}/channels`, { name: 'iagenthub', type: 0, parent_id: d.categoryId, topic: 'What runs, new chats, and questions', permission_overwrites: this.onlyMine() })).id;
+          if (this.data !== d) return;
           this.save();
           await this.post(d.mainId, HELP);
         }
@@ -597,10 +600,12 @@ export class DiscordManager extends EventEmitter {
       }
       const channel = from?.channel ?? (await this.inLine('channels', () => this.channelFor(this.h.projectOf(s))));
       if (!channel) return undefined;
+      const data = this.data;
       const th = from
         ? await this.api<Channel>('POST', `/channels/${channel}/messages/${from.message}/threads`, { name, auto_archive_duration: 10080 })
         : await this.api<Channel>('POST', `/channels/${channel}/threads`, { name, type: 11, auto_archive_duration: 10080 });
-      const all = (this.data.threads ??= {});
+      if (this.data !== data) return undefined;
+      const all = (data.threads ??= {});
       all[s.id] = { id: th.id, channel, name, at: from ? 0 : Date.now() };
       const old = Object.entries(all).sort((a, b) => a[1].at - b[1].at);
       const live = new Set(this.h.list().filter((x) => x.alive).map((x) => x.id));
@@ -617,6 +622,8 @@ export class DiscordManager extends EventEmitter {
   // ---------- sending ----------
 
   private async post(channel: string, text: string, o: { reply?: string; ping?: boolean; rows?: Row[]; files?: DiscordFile[] } = {}): Promise<string | undefined> {
+    // A place of the bot before this one: who sees it now is not known.
+    if (!this.mine(channel) && !Object.values(this.data.threads ?? {}).some((t) => t.id === channel)) return undefined;
     try {
       const r = await this.api<{ id: string }>(
         'POST',
@@ -1210,14 +1217,15 @@ export class DiscordManager extends EventEmitter {
       const reply = channel === m.channel_id ? m.id : '';
       if (await this.h.locked(x.id)) return void (await no(LOCKED));
       if (x.status === 'waiting') {
-        const key = /^[0-9a-zA-Z]$/.test(body);
-        if (!(await this.h.write(x.id, key ? body : asPaste(body)))) return void (await no(NOT_TYPED));
-        const enter = async () => {
-          if (this.h.atShell(x.id) || (await this.h.write(x.id, '\r'))) return;
+        this.waitFor(x.id, channel, reply);
+        const how = await this.h.answer(x.id, body);
+        if (how !== 'sent') {
           this.quiet(x.id);
-          await no(NOT_SENT);
-        };
-        if (!key) setTimeout(() => void enter().catch(() => {}), 400 + Math.min(4000, body.length * 2));
+          this.awaiting.delete(x.id);
+          return void (await no(how === 'typed' ? NOT_SENT : NOT_TYPED));
+        }
+        this.closeAsks(x.id);
+        return;
       } else {
         this.waitFor(x.id, channel, reply);
         if (await this.h.say(x.id, body)) return;
@@ -1225,8 +1233,6 @@ export class DiscordManager extends EventEmitter {
         this.awaiting.delete(x.id);
         return void (await no('It did not take the message: the text may be in its input, not sent. Look in iAgentHub and press Enter there.'));
       }
-      this.closeAsks(x.id);
-      this.waitFor(x.id, channel, reply);
     });
   }
 

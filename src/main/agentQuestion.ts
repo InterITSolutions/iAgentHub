@@ -9,10 +9,56 @@ const unsafe = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]|iagenthu
 const signIn = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]|(?:enter|type|paste|your) (?:\w+ )?(?:password|passphrase|api key|token)|(?:sign|log)[ -]?in (?:to|with)/i;
 const footer = /^(?:enter to |esc (?:to |cancel)|press enter|↑↓ |use (?:↑|the arrow))/i;
 
-/** Text with words that stand in questions answered only in iAgentHub: on the screen it could not be told from one. */
-export function likeOwnQuestion(text: string): boolean {
-  const t = text.replace(/\x1b\[20[01]~/g, '').replace(/[\t\r\n]+/g, ' ');
-  return unsafe.test(t) || signIn.test(t);
+const flat = (s: string) => s.replace(/[\s│┃]+/g, '');
+/** A row without what changes by itself: a spinner or pointer in front, how long something runs. */
+const plainRow = (s: string) => flat(s.replace(/\b\d+(?:\.\d+)?\s?(?:ms|s|m|h|%)(?![\p{L}\p{N}])/gu, '').replace(/^[^\p{L}\p{N}]+/u, ''));
+const PASTED = /\[Pasted\s?(?:text|content)/i;
+
+/** What a chat asked before an answer from a phone was typed into it. */
+export type Asked = {
+  /** All its rows, to know the beginning of the row the text is typed in. */
+  rows: string[];
+  /** Rows that must still be there. */
+  must: string[];
+  /** Rows of which some may change, as a hint that goes away when text comes. */
+  most: string[];
+  menu: boolean;
+};
+
+/**
+ * The rows of a screen without the text that was just typed, and whether it stands there: only where text is typed,
+ * from the beginning of an input to the end of its last row. The same words in a sentence of the agent stay.
+ */
+export function withoutTyped(lines: string[], typed: string, before: string[] = []): { lines: string[]; there: boolean } {
+  const want = flat(typed);
+  if (!want) return { lines, there: false };
+  const at: [number, number][] = [];
+  let all = '';
+  lines.forEach((l, r) => {
+    for (let c = 0; c < l.length; c++) {
+      if (/[\s│┃]/.test(l[c])) continue;
+      all += l[c];
+      at.push([r, c]);
+    }
+  });
+  const known = new Set(before.map(flat).filter(Boolean));
+  for (let i = all.lastIndexOf(want); i >= 0; i = i > 0 ? all.lastIndexOf(want, i - 1) : -1) {
+    const [r0, c0] = at[i];
+    const [r1, c1] = at[i + want.length - 1];
+    const head = lines[r0].slice(0, c0);
+    if (!/^[\s│┃❯›▶▸➜>]*(?:[1-9][.)]\s*)?$/.test(head) && !known.has(flat(head))) continue;
+    if (!/^[\s│┃█▌▏_]*$/.test(lines[r1].slice(c1 + 1))) continue;
+    const out = lines.map((l, r) => (r < r0 || r > r1 ? l : (r === r0 ? head : '') + (r === r1 ? lines[r1].slice(c1 + 1) : '')));
+    return { lines: out, there: true };
+  }
+  // Shown as a paste, or longer than its input: its end stands there. Nothing is taken out then.
+  return { lines, there: PASTED.test(lines.join('\n')) || (want.length > 80 && all.includes(want.slice(-40))) };
+}
+
+/** Whether this stands only in iAgentHub's own questions, or in a sign-in. */
+function notFromAfar(lines: string[]): boolean {
+  const shown = lines.map((s) => s.trim()).filter(Boolean);
+  return shown.some((s) => unsafe.test(s)) || shown.slice(-12).some((s) => signIn.test(s));
 }
 
 type Menu = { question: RemoteQuestion; /** What stands above the question, e.g. the command. */ above: string; /** May be shown on another computer. */ shareable: boolean; selected: number; identity: string };
@@ -66,6 +112,7 @@ export class AgentQuestionScreen {
   onlyHere?: boolean;
   private readAt = -1;
   private reading = false;
+  private lines: string[] = [];
 
   constructor(cols: number, rows: number, private trust: RegExp | undefined, private changed: () => void) {
     this.terminal = new Terminal({ cols, rows, scrollback: 0, allowProposedApi: false });
@@ -92,8 +139,8 @@ export class AgentQuestionScreen {
         this.current = menu(lines, this.trust);
         this.readAt = version;
         this.reading = false;
-        const shown = lines.map((s) => s.trim()).filter(Boolean);
-        this.onlyHere = shown.some((s) => unsafe.test(s)) || shown.slice(-12).some((s) => signIn.test(s));
+        this.lines = lines;
+        this.onlyHere = notFromAfar(lines);
         this.changed();
       }, 180);
     });
@@ -109,9 +156,26 @@ export class AgentQuestionScreen {
     return this.readAt === this.version;
   }
 
-  /** The words of the question on the screen, when it is one with choices. */
-  get asks(): string | undefined {
-    return this.current?.question.text;
+  /** What it asks now, for took(). */
+  asked(): Asked {
+    const rows = this.lines.map((s) => s.trim()).filter((s) => plainRow(s).length > 2 && !footer.test(s));
+    if (this.current) {
+      const text = this.current.question.text.split('\n');
+      return { rows: this.lines, must: [...this.current.above.split('\n').slice(-6), ...text].map(plainRow).filter((s) => s.length > 2), most: [], menu: true };
+    }
+    const last = rows.slice(-12);
+    return { rows: this.lines, must: last.filter((s) => /\?\s*$/.test(s)).slice(-1).map(plainRow), most: last.map(plainRow), menu: false };
+  }
+
+  /** The text stands in the input of the same question, and nothing that is answered only in iAgentHub came with it. */
+  took(typed: string, was: Asked): boolean {
+    if (!this.settled) return false;
+    const { lines, there } = withoutTyped(this.lines, typed, was.rows);
+    if (!there || notFromAfar(lines) || (!was.menu && this.current)) return false;
+    const now = new Set(lines.map(plainRow));
+    const joined = lines.map(plainRow).join('\n');
+    const has = (row: string) => now.has(row) || (row.length > 12 && joined.includes(row));
+    return was.must.every(has) && was.most.filter((r) => !has(r)).length <= Math.max(1, Math.floor(was.most.length / 3));
   }
 
   question() {

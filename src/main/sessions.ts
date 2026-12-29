@@ -68,6 +68,8 @@ interface Entry {
   /** Its question began to show and the choice below it is not there yet. */
   trustPart?: NodeJS.Timeout;
   remoteScreen?: AgentQuestionScreen;
+  /** Counts what was typed into it, by anyone. */
+  typed?: number;
   /** The trust question of this run was answered, by iAgentHub or by the user. */
   trustAnswered?: boolean;
   /** When this run of the terminal started. */
@@ -706,7 +708,12 @@ function responseText(r: unknown): string | undefined {
  * Codex's own sandbox keeps a chat that only reads to that. A Cross-check never asks either: the sandbox stops what is
  * not reading, and on a Mac it also stops local addresses, which made Codex ask the user in every check.
  */
-type AskedNow = { proc: pty.IPty; since: number; reason?: string; screen?: AgentQuestionScreen; asks?: string };
+/** What a terminal tells by itself (focus, mouse over it, its size and colours): not a key of the user. */
+// eslint-disable-next-line no-control-regex
+const REPORT = /^(?:\x1b\[[IO]|\x1b\[<(?:3[2-9]|[4-9]\d|\d{3});\d+;\d+[mM]|\x1b\[[?>][\d;]*\$?[cnuy]|\x1b\[\d+;\d+R|\x1b[\]P][^\x07\x1b]*(?:\x07|\x1b\\))+$/;
+
+/** What became of an answer from a phone: sent, not typed, or typed without Enter. */
+export type Typed = 'sent' | 'refused' | 'typed';
 
 export function readOnlyArgs(m: Pick<HubSession, 'reviewerOf' | 'phoneMain' | 'role'>): string[] {
   return m.reviewerOf || m.phoneMain ? ['-s', 'read-only', '-a', 'never'] : m.role?.readOnly ? ['-s', 'read-only'] : [];
@@ -1749,6 +1756,7 @@ export class SessionManager extends EventEmitter {
     const proc = e?.proc;
     if (!e || !proc || !(this.running(id) || (starting && !this.atShell(id)))) return false;
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    e.typed = (e.typed ?? 0) + 1;
     if (esc) {
       proc.write('\x1b');
       await wait(700);
@@ -1947,23 +1955,31 @@ export class SessionManager extends EventEmitter {
     return undefined;
   }
 
-  /** What a waiting chat asks now, to know later whether it still asks the same. */
-  promptNow(id: string): AskedNow | undefined {
+  /**
+   * Types an answer to what a waiting chat asks and presses Enter, only when the same question then shows exactly this
+   * text in its input. A key of the user, another question or another answer in between: no Enter.
+   */
+  async answerText(id: string, text: string, allowed: () => boolean): Promise<Typed> {
     const e = this.entries.get(id);
-    if (!e?.proc || e.meta.status !== 'waiting') return undefined;
-    return { proc: e.proc, since: e.meta.statusSince, reason: e.meta.waitingReason, screen: e.remoteScreen, asks: e.remoteScreen?.asks };
-  }
-
-  /** Whether it still asks that, after text was typed into it; undefined while its screen is being read again. */
-  stillAsks(id: string, was: AskedNow): boolean | undefined {
-    const now = this.promptNow(id);
-    if (!now || now.proc !== was.proc || now.since !== was.since || now.reason !== was.reason || now.screen !== was.screen) return false;
-    if (!now.screen) return false;
-    if (!now.screen.settled) {
-      now.screen.readAgain();
-      return undefined;
+    const proc = e?.proc;
+    const screen = e?.remoteScreen;
+    if (!e || !proc || !screen?.settled || e.meta.status !== 'waiting' || !allowed()) return 'refused';
+    const { statusSince, waitingReason } = e.meta;
+    const was = screen.asked();
+    this.write(id, asPaste(text));
+    const typed = e.typed;
+    const same = () => e.proc === proc && e.typed === typed && e.remoteScreen === screen && e.meta.status === 'waiting' &&
+      e.meta.statusSince === statusSince && e.meta.waitingReason === waitingReason && !this.atShell(id) && allowed();
+    await new Promise((r) => setTimeout(r, 400 + Math.min(4000, text.length * 2)));
+    for (let i = 0; i < 40 && same(); i++) {
+      if (screen.took(text, was)) {
+        this.write(id, '\r');
+        return 'sent';
+      }
+      screen.readAgain();
+      await new Promise((r) => setTimeout(r, 100));
     }
-    return now.asks === undefined || now.asks === was.asks;
+    return 'typed';
   }
 
   async answerQuestion(id: string, question: string, choice: number, allowed: () => boolean, byManager = false) {
@@ -1973,12 +1989,17 @@ export class SessionManager extends EventEmitter {
     if (!e || !screen || !proc) throw new Error('The chat is no longer asking this question.');
     await screen.answer(question, choice,
       () => allowed() && this.agentWaiting(id) === e && e.proc === proc && e.remoteScreen === screen,
-      (key) => key.startsWith('\x1b[') ? proc.write(key) : this.write(id, key), byManager);
+      (key) => {
+        e.typed = (e.typed ?? 0) + 1;
+        if (key.startsWith('\x1b[')) proc.write(key);
+        else this.write(id, key);
+      }, byManager);
   }
 
   write(id: string, data: string) {
     const e = this.entries.get(id);
     if (!e?.proc) return;
+    if (!REPORT.test(data)) e.typed = (e.typed ?? 0) + 1;
     e.remoteScreen?.invalidate();
     e.proc.write(data);
     // What is typed but not sent yet; keys and reports of the terminal (Esc, arrows, mouse, focus) are not text.

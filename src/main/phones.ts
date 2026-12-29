@@ -11,8 +11,8 @@ export type PhoneKind = 'waiting' | 'done' | 'error' | 'scheduled';
 
 export interface PhoneHandlers {
   list(): HubSession[];
-  /** Types a key or text as it is; false when it was not typed. */
-  write(id: string, data: string): boolean | Promise<boolean>;
+  /** Answers what it asks: one character is pressed as a key, a text is typed and sent. 'typed': it stands there, without Enter. */
+  answer(id: string, text: string): Promise<'sent' | 'refused' | 'typed'>;
   /** It shows something that is answered only in iAgentHub (its own questions): nothing is typed into it from here. */
   locked(id: string): boolean | Promise<boolean>;
   /** Types the text in and sends it, the way messages lined up in iAgentHub are sent; false when it was not taken. */
@@ -69,7 +69,7 @@ export function choiceDone(how: AccessChoice | string): string {
   return PHONE_CHOICES.find((c) => c.id === how)?.done ?? more[how] ?? how;
 }
 
-export const NOT_TYPED = 'It was not typed: what the chat shows now is answered only in iAgentHub, or your text has words that stand in such questions (password, sign in, iAgentHub). Answer it there.';
+export const NOT_TYPED = 'It was not typed: what the chat shows now is answered only in iAgentHub. Answer it there.';
 export const NOT_SENT = 'Your text may stand in its input, but Enter was not pressed: the chat shows something else now. Look in iAgentHub.';
 export const LOCKED = 'This can only be answered in iAgentHub, so nothing was sent.';
 

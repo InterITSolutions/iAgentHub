@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { safeStorage } from 'electron';
 import { chatFolder, chatInput, chatView, localPath, message, type ChatHost } from './remoteChats';
+import { asPaste } from '../../shared/paste';
 import type { AccessRequest, AgentKind, DevicePeer, DevicesState, HubSession, RemoteChat, RemoteChatAction, RemoteChatStart, RemoteChatView, RemoteWrap, TeamWrapView, SyncOptions } from '../../shared/types';
 import { CODEX_HOME } from '../codex';
 import { computerName } from '../computerName';
@@ -1583,11 +1584,10 @@ export class DeviceManager extends EventEmitter {
         if (!chat) throw new Error('That chat is not running any more.');
         if (chat.atShell) throw new Error('The agent is not in its terminal any more, so nothing was sent.');
         const text = String(a.text ?? '').slice(0, 100_000);
-        // The Enter after a text that was taken: control.write knows whether it is that.
-        if (chat.locked && !(op === 'control-write' && text === '\r')) throw new Error('That chat asks something that is answered only on its own computer.');
+        if (chat.locked && text !== '\r') throw new Error('That chat asks something that is answered only on its own computer.');
         if (op === 'control-write') {
-          await this.control.write(id, text);
-          return { ok: true };
+          // Which way it went: with its Enter, or only typed. Earlier versions do not tell, and get their Enter apart.
+          return { ok: true, how: (await this.control.write(id, text)) ?? 'sent' };
         }
         return { ok: await this.control.say(id, text) };
       }
@@ -2188,7 +2188,7 @@ export class DeviceManager extends EventEmitter {
     accounts?(peerName: string, wanted: RoWanted[]): Promise<RoGift[]>;
   } | null = null;
   /** The chats here, for a computer whose Telegram may see and type into them. Set by the app. */
-  control: { list(): ControlChat[]; write(id: string, data: string): void | Promise<void>; say(id: string, text: string): Promise<boolean>; alive(): string[] } | null = null;
+  control: { list(): ControlChat[]; write(id: string, data: string): void | 'sent' | 'typed' | Promise<void | 'sent' | 'typed'>; say(id: string, text: string): Promise<boolean>; alive(): string[] } | null = null;
 
   /** Tells each computer what it may use here, and whether its Telegram may see the chats here. */
   sendServices() {
@@ -2320,6 +2320,26 @@ export class DeviceManager extends EventEmitter {
     } catch {
       return false;
     }
+  }
+
+  /** Answers what a chat on another computer asks: a key, or a text with its Enter. */
+  async controlAnswer(peerId: string, id: string, text: string, via: ControlVia): Promise<'sent' | 'refused' | 'typed'> {
+    const l = this.live.get(peerId);
+    if (!l || !this.controls(peerId, via)) return 'refused';
+    const key = /^[0-9a-zA-Z]$/.test(text);
+    let how: unknown;
+    try {
+      const r = await this.request<{ ok?: boolean; how?: string }>(l, 'control-write', { id, text: key ? text : asPaste(text), via });
+      if (r?.ok !== true) return 'refused';
+      how = r.how;
+    } catch (e) {
+      return e instanceof NoAnswer && !key ? 'typed' : 'refused';
+    }
+    if (key || how === 'sent') return 'sent';
+    if (how === 'typed') return 'typed';
+    // iAgentHub there is older: its Enter is sent apart.
+    await new Promise((r) => setTimeout(r, 400 + Math.min(4000, text.length * 2)));
+    return (await this.controlType(peerId, id, '\r', false, via)) ? 'sent' : 'typed';
   }
 
   /** Which conversations are open here changed. */

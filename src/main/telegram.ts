@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes, randomInt } from 'node:crypto';
 import { safeStorage } from 'electron';
-import { asPaste } from '../shared/paste';
 import { visible } from '../shared/visible';
 import type { AccessChoice, AccessRequest, AgentKind, HubSession, TelegramState } from '../shared/types';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
@@ -303,8 +302,10 @@ export class TelegramManager extends EventEmitter {
   // ---------- Telegram itself ----------
 
   /** One request. Waits when Telegram says it is too fast; never for long. */
-  private async call<T = unknown>(token: string, method: string, body: Record<string, unknown> | FormData, signal?: AbortSignal): Promise<T> {
+  private async call<T = unknown>(token: string, method: string, body: Record<string, unknown> | FormData, signal?: AbortSignal, still?: () => boolean): Promise<T> {
     for (let tries = 0; ; tries++) {
+      // Another bot or chat was linked while it waited.
+      if (still && !still()) throw new Error('No bot is linked.');
       const form = body instanceof FormData;
       const res = await fetch(`${API}/bot${token}/${method}`, {
         method: 'POST',
@@ -326,7 +327,9 @@ export class TelegramManager extends EventEmitter {
   private api<T = unknown>(method: string, body: Record<string, unknown> = {}): Promise<T> {
     const token = this.token();
     if (!token || !this.data.chatId) return Promise.reject(new Error('No bot is linked.'));
-    return this.call<T>(token, method, { chat_id: this.data.chatId, ...body });
+    const data = this.data;
+    const chat = data.chatId;
+    return this.call<T>(token, method, { chat_id: chat, ...body }, undefined, () => this.data === data && data.chatId === chat);
   }
 
   private fail(e: unknown) {
@@ -398,8 +401,10 @@ export class TelegramManager extends EventEmitter {
       const name = this.topicName(s);
       const project = this.h.projectOf(s)?.name ?? '';
       const colour = COLOURS[[...plain(project)].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % COLOURS.length];
+      const data = this.data;
       const t = await this.api<{ message_thread_id: number }>('createForumTopic', { name, icon_color: colour });
-      const all = (this.data.topics ??= {});
+      if (this.data !== data) return undefined;
+      const all = (data.topics ??= {});
       all[s.id] = { id: t.message_thread_id, name, at: Date.now() };
       const live = new Set(this.h.list().filter((x) => x.alive).map((x) => x.id));
       const old = Object.entries(all).sort((a, b) => a[1].at - b[1].at);
@@ -1213,14 +1218,15 @@ export class TelegramManager extends EventEmitter {
       // A single key (a menu choice) is pressed as it is. An answer to a question it shows is typed in and confirmed.
       if (await this.h.locked(x.id)) return void (await no(LOCKED));
       if (x.status === 'waiting') {
-        const key = /^[0-9a-zA-Z]$/.test(body);
-        if (!(await this.h.write(x.id, key ? body : asPaste(body)))) return void (await no(NOT_TYPED));
-        const enter = async () => {
-          if (this.h.atShell(x.id) || (await this.h.write(x.id, '\r'))) return;
+        this.waitFor(x.id, topic, reply);
+        const how = await this.h.answer(x.id, body);
+        if (how !== 'sent') {
           this.quiet(x.id);
-          await no(NOT_SENT);
-        };
-        if (!key) setTimeout(() => void enter().catch(() => {}), 400 + Math.min(4000, body.length * 2));
+          this.awaiting.delete(x.id);
+          return void (await no(how === 'typed' ? NOT_SENT : NOT_TYPED));
+        }
+        this.closeAsks(x.id);
+        return;
       } else {
         this.waitFor(x.id, topic, reply);
         if (await this.h.say(x.id, body)) return;
@@ -1228,8 +1234,6 @@ export class TelegramManager extends EventEmitter {
         this.awaiting.delete(x.id);
         return void (await no('It did not take the message: the text may be in its input, not sent. Look in iAgentHub and press Enter there.'));
       }
-      this.closeAsks(x.id);
-      this.waitFor(x.id, topic, reply);
     });
   }
 
