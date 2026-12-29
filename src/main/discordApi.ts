@@ -28,8 +28,10 @@ export interface DiscordFile {
 }
 
 /** One request to Discord. Waits when Discord says it is too fast; never for long. */
-export async function discordCall<T = unknown>(token: string, method: string, route: string, body?: unknown, files: DiscordFile[] = []): Promise<T> {
+export async function discordCall<T = unknown>(token: string, method: string, route: string, body?: unknown, files: DiscordFile[] = [], before?: () => Promise<void>): Promise<T> {
   for (let tries = 0; ; tries++) {
+    // Also before each further try: much can change while it waits.
+    await before?.();
     let payload: string | FormData | undefined;
     const headers: Record<string, string> = { authorization: `Bot ${token}`, 'user-agent': 'DiscordBot (https://github.com/InterITSolutions/iAgentHub, 1)' };
     if (files.length) {

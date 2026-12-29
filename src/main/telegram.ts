@@ -9,7 +9,7 @@ import type { AccessChoice, AccessRequest, AgentKind, HubSession, TelegramState 
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 import {
   PHONE_CHOICES, Lines, choiceDone, cutAt, fullName, inOrder, likely, mainWord, one, parseMoveHere, parseNewChat, pickChat, plain, questionOf, safeName, statusMark,
-  staged, LOCKED, type PhoneHandlers, type PhoneKind,
+  staged, LOCKED, NOT_SENT, NOT_TYPED, type PhoneHandlers, type PhoneKind,
 } from './phones';
 import type { MainAnswer } from './phoneMain';
 import { secureStore } from './keystore';
@@ -34,6 +34,8 @@ interface Saved {
   mainTopic?: number;
   /** Topics: chat id → its topic. */
   topics?: Record<string, { id: number; name: string; at: number }>;
+  /** Without topics: messages of a chat [message, chat], the newest last, so a reply to one goes to that chat. Only for this bot and conversation. */
+  said?: [number, string][];
 }
 
 type TgFile = { file_id: string; mime_type?: string; duration?: number; file_size?: number; file_name?: string };
@@ -119,8 +121,6 @@ export class TelegramManager extends EventEmitter {
   /** Chats that are being started from here, and what one said before this knew its id. */
   private starting = 0;
   private early = new Map<string, { kind: PhoneKind; title: string; body: string; sent: boolean }>();
-  /** Without topics: messages of a chat, so a reply to one goes to that chat. */
-  private said = new Map<number, string>();
   /** Buttons that wait: key → what they do. */
   private asks = new Map<string, { chat: string; question: string; choices: string[]; message: number; text: string; entities: Entity[] }>();
   private longs = new Map<string, { text: string; at: number; message: number; topic?: number }>();
@@ -466,20 +466,22 @@ export class TelegramManager extends EventEmitter {
 
   /** To the topic of a chat; a topic deleted by hand is made again. Without topics the message says which chat it is. */
   private async toChat(s: HubSession, text: string, o: { reply?: number; rows?: TgButton[][]; entities?: Entity[] } = {}): Promise<{ message: number; topic?: number } | undefined> {
+    const data = this.data;
     for (let i = 0; i < 2; i++) {
       const topic = await this.topicOf(s).catch((e) => void this.fail(e));
       const head = topic ? '' : `${fullName(this.h, s)}\n`;
       const id = await this.post(head + text, { ...o, topic, entities: o.entities?.map((e) => ({ ...e, offset: e.offset + head.length })) });
       if (id === 'gone') continue;
-      if (id && !topic) this.ofChat(id, s.id);
+      // Not when the bot was set up anew meanwhile: its messages have numbers of their own.
+      if (id && !topic && data === this.data) this.ofChat(id, s.id);
       return id ? { message: id, topic } : undefined;
     }
     return undefined;
   }
 
   private ofChat(message: number, chat: string) {
-    this.said.set(message, chat);
-    if (this.said.size > 2000) this.said.delete(this.said.keys().next().value!);
+    this.data.said = [...(this.data.said ?? []), [message, chat] as [number, string]].slice(-500);
+    this.save();
   }
 
   private async toMain(text: string, o: { reply?: number; rows?: TgButton[][]; entities?: Entity[] } = {}): Promise<number | undefined> {
@@ -905,6 +907,7 @@ export class TelegramManager extends EventEmitter {
     // code while the owner is linking.
     if (m.chat.type !== 'private' || !fresh || (text !== code && text !== `/start ${code}`)) return;
     this.data.chatId = m.chat.id;
+    this.data.said = undefined;
     this.data.chatName = m.chat.username ? `@${m.chat.username}` : m.chat.first_name || 'your chat';
     this.data.linkCode = undefined;
     this.data.linkCodeAt = undefined;
@@ -941,7 +944,7 @@ export class TelegramManager extends EventEmitter {
   }
 
   private async onSaid(m: Said, voice?: TgFile): Promise<void> {
-    const chat = (m.topic ? Object.entries(this.data.topics ?? {}).find(([, t]) => t.id === m.topic)?.[0] : undefined) ?? (m.to ? this.said.get(m.to) : undefined);
+    const chat = (m.topic ? Object.entries(this.data.topics ?? {}).find(([, t]) => t.id === m.topic)?.[0] : undefined) ?? (m.to ? this.data.said?.findLast(([id]) => id === m.to)?.[1] : undefined);
     const word = chat && !/^\//.test(m.text) ? undefined : mainWord(m.text);
     if (word === 'help') return void (await this.back(m, HELP, { reply: false }));
     if (word === 'list') return this.sendList(m);
@@ -1211,8 +1214,13 @@ export class TelegramManager extends EventEmitter {
       if (await this.h.locked(x.id)) return void (await no(LOCKED));
       if (x.status === 'waiting') {
         const key = /^[0-9a-zA-Z]$/.test(body);
-        if (!(await this.h.write(x.id, key ? body : asPaste(body)))) return void (await no('It was not typed: the question is answered only on its own computer, or the chat does not ask any more. Look in iAgentHub.'));
-        if (!key) setTimeout(() => !this.h.atShell(x.id) && void this.h.write(x.id, '\r'), 400 + Math.min(4000, body.length * 2));
+        if (!(await this.h.write(x.id, key ? body : asPaste(body)))) return void (await no(NOT_TYPED));
+        const enter = async () => {
+          if (this.h.atShell(x.id) || (await this.h.write(x.id, '\r'))) return;
+          this.quiet(x.id);
+          await no(NOT_SENT);
+        };
+        if (!key) setTimeout(() => void enter().catch(() => {}), 400 + Math.min(4000, body.length * 2));
       } else {
         this.waitFor(x.id, topic, reply);
         if (await this.h.say(x.id, body)) return;

@@ -69,6 +69,8 @@ export function choiceDone(how: AccessChoice | string): string {
   return PHONE_CHOICES.find((c) => c.id === how)?.done ?? more[how] ?? how;
 }
 
+export const NOT_TYPED = 'It was not typed: what the chat shows now is answered only in iAgentHub, or your text has words that stand in such questions (password, sign in, iAgentHub). Answer it there.';
+export const NOT_SENT = 'Your text may stand in its input, but Enter was not pressed: the chat shows something else now. Look in iAgentHub.';
 export const LOCKED = 'This can only be answered in iAgentHub, so nothing was sent.';
 
 /** Files that came from the phone: in a folder only this user can open, gone as soon as the chat has its copies. */

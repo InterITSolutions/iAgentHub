@@ -9,7 +9,7 @@ import type { AccessChoice, AccessRequest, AgentKind, DiscordState, HubSession }
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 import {
   PHONE_CHOICES, Lines, choiceDone, cutAt, inOrder, likely, mainWord, one, parseNewChat, pickChat, plain, questionOf, safeName, statusMark,
-  staged, LOCKED, type PhoneHandlers, type PhoneKind,
+  staged, LOCKED, NOT_SENT, NOT_TYPED, type PhoneHandlers, type PhoneKind,
 } from './phones';
 import type { MainAnswer } from './phoneMain';
 import { secureStore } from './keystore';
@@ -44,7 +44,7 @@ type User = { id: string; username?: string; global_name?: string; bot?: boolean
 type Attachment = { id: string; filename: string; size: number; url: string; content_type?: string; duration_secs?: number };
 type Message = { id: string; channel_id: string; guild_id?: string; content?: string; author?: User; webhook_id?: string; type?: number; attachments?: Attachment[] };
 type Interaction = { id: string; token: string; type: number; guild_id?: string; channel_id?: string; member?: { user?: User }; message?: { id: string }; data?: { custom_id?: string } };
-type Channel = { id: string; type?: number; guild_id?: string; name?: string };
+type Channel = { id: string; type?: number; guild_id?: string; name?: string; permission_overwrites?: { id: string; type: number; allow?: string; deny?: string }[] };
 type Guild = { id: string; name?: string; owner_id?: string; channels?: Channel[]; threads?: Channel[]; roles?: Role[]; unavailable?: boolean };
 type Role = { id: string; name?: string; permissions?: string; tags?: { bot_id?: string } };
 type Button = { type: 2; style: number; label: string; custom_id?: string; url?: string };
@@ -327,6 +327,8 @@ export class DiscordManager extends EventEmitter {
     if (name === 'READY') return this.guilds.clear();
     if (name === 'RESUMED') return void (this.data.guildId && this.guilds.has(this.data.guildId) && !this.wrong && this.seen(true));
     if (name === 'GUILD_CREATE') {
+      // Discord has trouble with it now and says no more than its number: kept as it is, and nothing goes there meanwhile.
+      if ((d as Guild).unavailable || !(d as Guild).owner_id) return this.away((d as Guild).id);
       this.guilds.set((d as Guild).id, d as Guild);
       return this.onGuild(d as Guild, true);
     }
@@ -341,17 +343,55 @@ export class DiscordManager extends EventEmitter {
     }
     if (name === 'GUILD_DELETE') {
       const g = d as Guild;
-      if (!g.unavailable) this.guilds.delete(g.id);
+      if (g.unavailable) return this.away(g.id);
+      this.guilds.delete(g.id);
       if (g.id !== this.data.guildId) return;
-      if (g.unavailable) return void (this.sure = false);
       this.wrong = undefined;
       this.seen(false);
       this.data = { ...this.data, guildId: undefined, guildName: undefined, categoryId: undefined, mainId: undefined, projects: undefined, threads: undefined, approvalsKey: undefined };
       return this.save();
     }
-    if (name === 'CHANNEL_DELETE' || name === 'THREAD_DELETE') return this.gone((d as Channel).id);
+    if (name === 'CHANNEL_CREATE' || name === 'CHANNEL_UPDATE') {
+      const c = d as Channel;
+      const g = this.guilds.get(c.guild_id ?? '');
+      if (!g) return;
+      g.channels = [...(g.channels ?? []).filter((x) => x.id !== c.id), c];
+      // Who may see it can have changed.
+      if (g.id === this.data.guildId && this.mine(c.id)) await this.onGuild(g, false);
+      return;
+    }
+    if (name === 'CHANNEL_DELETE' || name === 'THREAD_DELETE') {
+      const c = d as Channel;
+      this.gone(c.id);
+      const g = name === 'CHANNEL_DELETE' ? this.guilds.get(c.guild_id ?? '') : undefined;
+      if (!g) return;
+      g.channels = (g.channels ?? []).filter((x) => x.id !== c.id);
+      if (this.wrong && g.id === this.data.guildId) await this.onGuild(g, false);
+      return;
+    }
     if (name === 'MESSAGE_CREATE') return this.onMessage(d as Message);
     if (name === 'INTERACTION_CREATE') return this.onButton(d as Interaction);
+  }
+
+  private away(guild: string) {
+    this.guilds.delete(guild);
+    if (guild === this.data.guildId) this.sure = false;
+  }
+
+  /** A channel iAgentHub writes in. */
+  private mine(channel: string): boolean {
+    return channel === this.data.mainId || !!this.data.projects?.[channel];
+  }
+
+  /** A channel of iAgentHub that someone else may see: its permissions were changed in Discord. */
+  private opened(g: Guild): Channel | undefined {
+    const bot = (g.roles ?? []).find((r) => r.tags?.bot_id && r.tags.bot_id === this.data.appId)?.id;
+    return (g.channels ?? []).find((c) => {
+      const o = c.permission_overwrites;
+      if (!o || !this.mine(c.id)) return false;
+      const sees = (x?: string) => !!(BigInt(x || 0) & 1024n);
+      return !o.some((x) => x.id === g.id && sees(x.deny)) || o.some((x) => sees(x.allow) && ![this.data.ownerId, this.data.appId, bot].includes(x.id));
+    });
   }
 
   /** A channel or thread that is not there any more: made again when it is needed. */
@@ -415,9 +455,15 @@ export class DiscordManager extends EventEmitter {
       this.seen(false);
       return this.changed();
     }
-    this.wrong = undefined;
     // Removed while iAgentHub was closed.
-    if (fresh) this.missing(g);
+    if (fresh && linked) this.missing(g);
+    const open = linked ? this.opened(g) : undefined;
+    if (open) {
+      this.wrong = `Others can see the channel "${one(open.name ?? '', 60)}" now, because its permissions were changed in Discord. iAgentHub sends nothing to this server until only you and the bot can see it again, or you delete the channel.`;
+      this.seen(false);
+      return this.changed();
+    }
+    this.wrong = undefined;
     const first = !this.data.guildId;
     this.data.guildId = g.id;
     this.data.guildName = one(g.name ?? '', 80);
@@ -445,10 +491,13 @@ export class DiscordManager extends EventEmitter {
   }
 
   private async api<T = unknown>(method: string, route: string, body?: unknown, files?: DiscordFile[]): Promise<T> {
-    if (!(await this.maySend())) throw new Error(this.wrong ?? 'Discord is not connected now.');
+    const at = this.data.guildId;
+    const before = async () => {
+      if (!(await this.maySend()) || this.data.guildId !== at) throw new Error(this.wrong ?? 'Discord is not connected now.');
+    };
     const token = this.token();
     if (!token) throw new Error('No bot token.');
-    return discordCall<T>(token, method, route, body, files);
+    return discordCall<T>(token, method, route, body, files, before);
   }
 
   private setUp(): Promise<void> {
@@ -1157,8 +1206,13 @@ export class DiscordManager extends EventEmitter {
       if (await this.h.locked(x.id)) return void (await no(LOCKED));
       if (x.status === 'waiting') {
         const key = /^[0-9a-zA-Z]$/.test(body);
-        if (!(await this.h.write(x.id, key ? body : asPaste(body)))) return void (await no('It was not typed: the question is answered only on its own computer, or the chat does not ask any more. Look in iAgentHub.'));
-        if (!key) setTimeout(() => !this.h.atShell(x.id) && void this.h.write(x.id, '\r'), 400 + Math.min(4000, body.length * 2));
+        if (!(await this.h.write(x.id, key ? body : asPaste(body)))) return void (await no(NOT_TYPED));
+        const enter = async () => {
+          if (this.h.atShell(x.id) || (await this.h.write(x.id, '\r'))) return;
+          this.quiet(x.id);
+          await no(NOT_SENT);
+        };
+        if (!key) setTimeout(() => void enter().catch(() => {}), 400 + Math.min(4000, body.length * 2));
       } else {
         this.waitFor(x.id, channel, reply);
         if (await this.h.say(x.id, body)) return;

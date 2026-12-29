@@ -88,6 +88,7 @@ import { StorageManager } from './storage';
 import { bothLists, rowsOf, whichComputer } from './serverRoute';
 import { clearHistoryCache, findTranscript, listHistory, searchInstanceFiles, searchTranscripts, warmCodexHistory } from './transcripts';
 import { CLAUDE_DIR, PROJECTS_DIR } from './paths';
+import { likeOwnQuestion } from './agentQuestion';
 import { cleanPasted, handleMediaScheme, isNetworkPath, locateFile, mediaType, recentMedia, PASTE_DIR, registerMediaScheme, saveForAgent } from './media';
 import { addFiles, attachFiles, dropFiles } from './attachments';
 import { DeviceManager, LeftClosed, type Collection, type ControlChat, type ControlVia } from './devices/devices';
@@ -229,15 +230,23 @@ function typingHeld(id: string): boolean {
   return guardAsks.has(id) || (manager.list().find((s) => s.id === id)?.status === 'waiting' && !!remoteApproval(id));
 }
 
-/** When text was typed from a phone or another computer: the Enter after it belongs to it, whatever its words are. */
-const typedFrom = new Map<string, number>();
+/** Text typed from a phone or another computer, with what the chat asked then: the Enter after it is only for that. */
+const typedFrom = new Map<string, { at: number; asked: NonNullable<ReturnType<SessionManager['promptNow']>> }>();
 
 /** Types into a chat from a phone or another computer; false when what it shows is answered only here. */
-function typeFrom(id: string, data: string): boolean {
-  const ends = data === '\r' && Date.now() - (typedFrom.get(id) ?? 0) < 10_000;
+async function typeFrom(id: string, data: string): Promise<boolean> {
+  const was = typedFrom.get(id);
   typedFrom.delete(id);
-  if (ends ? typingHeld(id) : typingLocked(id)) return false;
-  if (data.length > 1) typedFrom.set(id, Date.now());
+  if (data === '\r') {
+    if (!was || Date.now() - was.at > 15_000) return false;
+    // Its screen is read again with the text in it, so a question that came meanwhile is seen.
+    for (let i = 0; i < 30 && manager.stillAsks(id, was.asked) === undefined; i++) await new Promise((r) => setTimeout(r, 100));
+    if (manager.stillAsks(id, was.asked) !== true || typingLocked(id)) return false;
+  } else {
+    if (typingLocked(id) || likeOwnQuestion(data)) return false;
+    const asked = manager.promptNow(id);
+    if (data.length > 1 && asked) typedFrom.set(id, { at: Date.now(), asked });
+  }
   manager.write(id, data);
   return true;
 }
@@ -2309,8 +2318,8 @@ function wireMainComputer() {
   devices.control = {
     list: () => manager.list().filter((s) => s.managed && s.alive).map(controlChatOf),
     alive: () => manager.list().filter((s) => s.managed && s.alive).map((s) => s.id),
-    write: (id, data) => {
-      if (!typeFrom(id, data)) throw new Error('That chat asks something that is answered only on its own computer.');
+    write: async (id, data) => {
+      if (!(await typeFrom(id, data))) throw new Error('That chat asks something that is answered only on its own computer.');
     },
     say: (id, text) => (typingLocked(id) ? Promise.resolve(false) : manager.say(id, text)),
   };

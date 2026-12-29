@@ -706,6 +706,8 @@ function responseText(r: unknown): string | undefined {
  * Codex's own sandbox keeps a chat that only reads to that. A Cross-check never asks either: the sandbox stops what is
  * not reading, and on a Mac it also stops local addresses, which made Codex ask the user in every check.
  */
+type AskedNow = { proc: pty.IPty; since: number; reason?: string; screen?: AgentQuestionScreen; asks?: string };
+
 export function readOnlyArgs(m: Pick<HubSession, 'reviewerOf' | 'phoneMain' | 'role'>): string[] {
   return m.reviewerOf || m.phoneMain ? ['-s', 'read-only', '-a', 'never'] : m.role?.readOnly ? ['-s', 'read-only'] : [];
 }
@@ -1926,6 +1928,22 @@ export class SessionManager extends EventEmitter {
     this.remoteQuestion(id);
     const screen = this.agentWaiting(id)?.remoteScreen;
     return screen ? screen.onlyHere : false;
+  }
+
+  /** What a waiting chat asks now, to know later whether it still asks the same. */
+  promptNow(id: string): AskedNow | undefined {
+    const e = this.entries.get(id);
+    if (!e?.proc || e.meta.status !== 'waiting') return undefined;
+    return { proc: e.proc, since: e.meta.statusSince, reason: e.meta.waitingReason, screen: e.remoteScreen, asks: e.remoteScreen?.asks };
+  }
+
+  /** Whether it still asks that, after text was typed into it; undefined while its screen is being read again. */
+  stillAsks(id: string, was: AskedNow): boolean | undefined {
+    const now = this.promptNow(id);
+    if (!now || now.proc !== was.proc || now.since !== was.since || now.reason !== was.reason || now.screen !== was.screen) return false;
+    if (!now.screen) return true;
+    if (!now.screen.settled) return undefined;
+    return now.asks === undefined || now.asks === was.asks;
   }
 
   async answerQuestion(id: string, question: string, choice: number, allowed: () => boolean, byManager = false) {

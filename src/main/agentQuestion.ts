@@ -9,6 +9,12 @@ const unsafe = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]|iagenthu
 const signIn = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]|(?:enter|type|paste|your) (?:\w+ )?(?:password|passphrase|api key|token)|(?:sign|log)[ -]?in (?:to|with)/i;
 const footer = /^(?:enter to |esc (?:to |cancel)|press enter|↑↓ |use (?:↑|the arrow))/i;
 
+/** Text with words that stand in questions answered only in iAgentHub: on the screen it could not be told from one. */
+export function likeOwnQuestion(text: string): boolean {
+  const t = text.replace(/\x1b\[20[01]~/g, '').replace(/[\t\r\n]+/g, ' ');
+  return unsafe.test(t) || signIn.test(t);
+}
+
 type Menu = { question: RemoteQuestion; /** What stands above the question, e.g. the command. */ above: string; /** May be shown on another computer. */ shareable: boolean; selected: number; identity: string };
 
 /** The session already detected a question. Only expose a complete, selected menu at the bottom of the visible screen. */
@@ -58,6 +64,7 @@ export class AgentQuestionScreen {
   private consumed?: string;
   /** What stands on the screen is answered only in iAgentHub. Undefined until it was read once. */
   onlyHere?: boolean;
+  private readAt = -1;
 
   constructor(cols: number, rows: number, private trust: RegExp | undefined, private changed: () => void) {
     this.terminal = new Terminal({ cols, rows, scrollback: 0, allowProposedApi: false });
@@ -81,11 +88,22 @@ export class AgentQuestionScreen {
           else lines.push(text);
         }
         this.current = menu(lines, this.trust);
+        this.readAt = version;
         const shown = lines.map((s) => s.trim()).filter(Boolean);
         this.onlyHere = shown.some((s) => unsafe.test(s)) || shown.slice(-12).some((s) => signIn.test(s));
         this.changed();
       }, 180);
     });
+  }
+
+  /** What is on the screen now was read. */
+  get settled(): boolean {
+    return this.readAt === this.version;
+  }
+
+  /** The words of the question on the screen, when it is one with choices. */
+  get asks(): string | undefined {
+    return this.current?.question.text;
   }
 
   question() {

@@ -1586,7 +1586,7 @@ export class DeviceManager extends EventEmitter {
         // The Enter after a text that was taken: control.write knows whether it is that.
         if (chat.locked && !(op === 'control-write' && text === '\r')) throw new Error('That chat asks something that is answered only on its own computer.');
         if (op === 'control-write') {
-          this.control.write(id, text);
+          await this.control.write(id, text);
           return { ok: true };
         }
         return { ok: await this.control.say(id, text) };
@@ -2188,7 +2188,7 @@ export class DeviceManager extends EventEmitter {
     accounts?(peerName: string, wanted: RoWanted[]): Promise<RoGift[]>;
   } | null = null;
   /** The chats here, for a computer whose Telegram may see and type into them. Set by the app. */
-  control: { list(): ControlChat[]; write(id: string, data: string): void; say(id: string, text: string): Promise<boolean>; alive(): string[] } | null = null;
+  control: { list(): ControlChat[]; write(id: string, data: string): void | Promise<void>; say(id: string, text: string): Promise<boolean>; alive(): string[] } | null = null;
 
   /** Tells each computer what it may use here, and whether its Telegram may see the chats here. */
   sendServices() {
