@@ -1849,7 +1849,8 @@ export class SessionManager extends EventEmitter {
    */
   private async leftNow(e: Entry, text: string): Promise<'same' | 'gone' | 'other'> {
     // Untouched since then. Claude does not tell for sure whether it went out, so its screen is always read.
-    if (e.hubText === text && e.hubTyped === e.typed && agentOf(e.meta) !== 'claude') return 'same';
+    const known = e.hubText === text && e.hubTyped === e.typed;
+    if (known && agentOf(e.meta) !== 'claude') return 'same';
     if (!e.size || e.size.cols > 500 || e.size.rows > 200) return 'other';
     const typed = e.typed;
     const screen = new AgentQuestionScreen(e.size.cols, e.size.rows, undefined, () => {});
@@ -1857,7 +1858,7 @@ export class SessionManager extends EventEmitter {
       screen.write(e.buffer);
       for (let i = 0; i < 30 && !screen.settled; i++) await new Promise((r) => setTimeout(r, 100));
       if (!screen.settled || typed !== e.typed) return 'other';
-      return screen.empty() ? 'gone' : screen.holds(text) ? 'same' : 'other';
+      return screen.empty() ? 'gone' : screen.holds(text, known) ? 'same' : 'other';
     } finally {
       screen.dispose();
     }

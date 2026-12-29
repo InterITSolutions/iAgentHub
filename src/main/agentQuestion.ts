@@ -250,9 +250,13 @@ export class AgentQuestionScreen {
     return (/^\s*[│┃]/.test(this.lines[at]) ? /^\s*[│┃]?\s*$/ : /^\s*$/).test(this.solid[at].slice(from));
   }
 
-  /** The text is all that stands in the input at the bottom. */
-  holds(text: string): boolean {
-    return !!typedInto(this.lines, text);
+  /**
+   * The text is all that stands in the input at the bottom. A paste shown only as a mark can be any text: it counts
+   * only when it is known to be this one.
+   */
+  holds(text: string, known: boolean): boolean {
+    const at = typedInto(this.lines, text);
+    return !!at && (known || !this.lines.slice(at.first, at.last + 1).some((l) => PASTED.test(l)));
   }
 
   /** Whether the text stands on the screen, or a paste. */
