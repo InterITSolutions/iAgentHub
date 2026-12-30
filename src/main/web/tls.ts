@@ -44,6 +44,8 @@ export function checkPair(cert: string, key: string, host: string, now = Date.no
 
 function put(file: string, text: string, mode: number) {
   const tmp = `${file}.${process.pid}.tmp`;
+  // One left by a crash can have this same name, for example after a restart of a container.
+  fs.rmSync(tmp, { force: true });
   fs.writeFileSync(tmp, text, { mode, flag: 'wx' });
   fs.renameSync(tmp, file);
 }

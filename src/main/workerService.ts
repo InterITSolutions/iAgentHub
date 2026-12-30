@@ -38,6 +38,8 @@ function read<T>(file: string) {
 
 function write(file: string, value: unknown) {
   const tmp = file + '.' + process.pid + '.tmp';
+  // One left by a crash can have this same name, for example after a restart of a container.
+  fs.rmSync(tmp, { force: true });
   fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
   fs.renameSync(tmp, file);
 }

@@ -250,7 +250,12 @@ export class TelegramManager extends EventEmitter {
       this.data.approvalsKey =
         patch.approvals && this.data.chatId ? safeStorage.encryptString(JSON.stringify({ approvals: true, chat: this.data.chatId })).toString('base64') : undefined;
       // Buttons sent before stop working.
-      if (!patch.approvals) for (const id of [...this.asked.keys()]) void this.closeApproval(id, 'Answer it in iAgentHub.');
+      if (!patch.approvals) {
+        const how = 'Answer it in iAgentHub.';
+        for (const id of [...this.asked.keys()]) void this.closeApproval(id, how);
+        for (const r of [...this.choices.values()]) this.closeChoice(r.id, how);
+        for (const o of [...this.oks.values()]) this.closeOk(o.runId, o.step, how);
+      }
     }
     if (typeof patch.enabled === 'boolean') this.data.enabled = patch.enabled;
     if (typeof patch.onlyAway === 'boolean') this.data.onlyAway = patch.onlyAway;

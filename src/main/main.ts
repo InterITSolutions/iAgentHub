@@ -1880,7 +1880,7 @@ async function init() {
           reason: /create_draft$/i.test(tool) ? 'iAgentHub: this saves a Gmail draft with your signature.' : 'iAgentHub: this sends an email with your signature. Check the recipients, subject and text first.',
           updatedInput: mail,
         };
-      const g = guardToolUse(p, [...service.protectedWorkerFiles(), ...webFiles(), ...access.protectedFiles(), ...(imon?.protectedFiles() ?? []), ...['telegram.json', 'discord.json'].map((f) => path.join(storage.hubDataDir, f)), triggerFile, triggerFile + '.tmp'], [
+      const g = guardToolUse(p, [...service.protectedWorkerFiles(), ...webFiles(), ...access.protectedFiles(), ...(imon?.protectedFiles() ?? []), ...['telegram.json', 'discord.json', 'llms.json'].map((f) => path.join(storage.hubDataDir, f)), triggerFile, triggerFile + '.tmp'], [
         ...['prefs.json', 'phone-main.json', 'teams.json', 'chats.json', 'conversations.json', 'workflows.json', 'schedules.json', 'roles.json'].map((f) => path.join(storage.hubDataDir, f)),
         localRuns, localTriggers,
       ]);

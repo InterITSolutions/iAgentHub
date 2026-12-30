@@ -228,7 +228,12 @@ export class DiscordManager extends EventEmitter {
         patch.approvals && this.data.ownerId && this.data.guildId
           ? safeStorage.encryptString(JSON.stringify({ approvals: true, owner: this.data.ownerId, guild: this.data.guildId })).toString('base64')
           : undefined;
-      if (!patch.approvals) for (const id of [...this.asked.keys()]) void this.closeApproval(id, 'Answer it in iAgentHub.');
+      if (!patch.approvals) {
+        const how = 'Answer it in iAgentHub.';
+        for (const id of [...this.asked.keys()]) void this.closeApproval(id, how);
+        for (const r of [...this.choices.values()]) this.closeChoice(r.id, how);
+        for (const o of [...this.oks.values()]) this.closeOk(o.runId, o.step, how);
+      }
     }
     if (typeof patch.enabled === 'boolean') this.data.enabled = patch.enabled;
     if (typeof patch.onlyAway === 'boolean') this.data.onlyAway = patch.onlyAway;

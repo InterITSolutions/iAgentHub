@@ -4,7 +4,7 @@ export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
     version: '1.7.0',
     date: '30 Dec 2026',
     items: [
-      'iAgentHub in the browser, on a Linux server: the whole app at your own address or only inside your own network, also on a server without a screen and on a phone. Set it up on the server with iagenthub --web-setup. Signing in always takes a user name, a password and a passkey',
+      'iAgentHub in the browser, on a Linux server: the whole app at your own address or only inside your own network, also on a server without a screen and on a phone. Set it up on the server with xvfb-run -a iagenthub --web-setup. Signing in always takes a user name, a password and a passkey',
       'Closed chats on Telegram and Discord: write "closed", or "closed" and a part of the name, see what a chat was about and continue it with one button',
       'Cross-check: choose who checks, in Settings → Claude, Codex and Gemini, or for one chat (right-click it → Cross-check by): Claude, Codex, Gemini, a certain model or an own LLM',
       'Cross-check asks you before it starts when the checker has used 80% of its limit (you can change that): go on, take a smaller model, another agent or an own LLM. Without an answer in 5 minutes the agent with the most of its limit left checks. When a checker gets stuck or reaches its limit in the middle, another one takes over',

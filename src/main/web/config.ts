@@ -55,6 +55,8 @@ export function readConfig(file: string): WebConfig | undefined {
 
 export function writeConfig(file: string, c: WebConfig) {
   const tmp = `${file}.${process.pid}.tmp`;
+  // One left by a crash can have this same name, for example after a restart of a container.
+  fs.rmSync(tmp, { force: true });
   fs.writeFileSync(tmp, JSON.stringify(c, null, 2), { mode: 0o600, flag: 'wx' });
   fs.renameSync(tmp, file);
 }

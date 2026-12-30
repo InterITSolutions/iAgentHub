@@ -174,7 +174,7 @@ Download the latest version from [Releases](../../releases):
 
 - Windows: `iAgentHub-Setup-<version>.exe` installs it; `iAgentHub-<version>-portable.exe` runs without installing. Running a newer Setup over an installed iAgentHub updates it in the same folder and keeps your settings, instances and conversations. If iAgentHub is open, the installer closes it first.
 - Mac: `iAgentHub-<version>-arm64.dmg` (Apple Silicon) or `-x64.dmg` (Intel).
-- Linux: `iAgentHub-<version>-x86_64.AppImage` (make it executable and run it) or `iAgentHub-<version>-amd64.deb`. New and not tried on Linux yet; Server access needs Remote Desktop Manager, so it is for Windows and Mac.
+- Linux: `iAgentHub-<version>-x86_64.AppImage` (make it executable and run it) or `iAgentHub-<version>-amd64.deb`. For a server that you open in a browser, take the `.deb` (see [In the browser](#in-the-browser-linux-server)). Remote Desktop Manager stays on Windows or Mac: on Linux, Server access uses the servers of a paired computer (see [One main computer](#one-main-computer-for-servers-monitoring-and-telegram)).
 
 The app is not signed with a paid certificate. On Windows, SmartScreen may ask you to confirm ("More info" → "Run anyway"). On a Mac, run `xattr -cr "/Applications/iAgentHub.app"` once after copying it.
 
@@ -182,7 +182,7 @@ On first start iAgentHub checks for Claude Code, Git and GitHub CLI and installs
 
 ## Codex
 
-Settings → **Claude, Codex and Gemini** installs the Codex CLI (winget on Windows, Homebrew on Mac, npm if neither is there) and signs it in with your ChatGPT account in the browser. Choose there whether new instances start with Claude, Codex, Gemini or Auto; the New instance window lets you pick each time.
+Settings → **Claude, Codex and Gemini** installs the Codex CLI (winget on Windows, Homebrew on Mac, OpenAI's own installer on Linux, npm if that is not there) and signs it in with your ChatGPT account in the browser. Choose there whether new instances start with Claude, Codex, Gemini or Auto; the New instance window lets you pick each time.
 
 iAgentHub looks for a newer Codex CLI on start and every six hours. A bar and a notification tell you once for each new version, and **Update Codex** updates it the same way it was installed. On Windows, close the Codex instances first; continue them afterwards.
 
