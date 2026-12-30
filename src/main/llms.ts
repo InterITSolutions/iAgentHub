@@ -4,7 +4,7 @@ import path from 'node:path';
 import { safeStorage } from './keystore';
 import type { OwnLlm, OwnLlmInput, OwnLlmTest } from '../shared/types';
 import { llmIdOf, LLM_PREFIX } from '../shared/llm';
-import { fromOpenai, messageOf, openaiUrl, toOpenai, without, withoutKey, type BridgeTarget } from './openaiBridge';
+import { fromOpenai, openaiUrl, reasonOf, sayable, toOpenai, without, type BridgeTarget } from './openaiBridge';
 import { HOOK_PORT } from './hooks';
 
 export { llmIdOf, LLM_PREFIX };
@@ -261,7 +261,7 @@ export class LlmStore {
       }
     };
     // Some servers repeat the key in what they say about it. Taken out before anything is cut off.
-    const hide = (said: string) => withoutKey(said.replace(/\s+/g, ' ').slice(0, 20_000), key).slice(0, 300);
+    const hide = (said: string) => sayable(said, key, 300);
     let models: string[] = [];
     try {
       const r = await call(openaiUrl(base, 'models'), { method: 'GET' }, 15_000);
@@ -269,7 +269,7 @@ export class LlmStore {
       if (r.ok) {
         const j = (await r.json().catch(() => ({}))) as { data?: { id?: unknown }[]; models?: { name?: unknown; model?: unknown }[] };
         const raw = Array.isArray(j.data) ? j.data.map((m) => m.id) : Array.isArray(j.models) ? j.models.map((m) => m.model ?? m.name) : [];
-        models = raw.filter((m): m is string => typeof m === 'string' && MODEL_ID_RE.test(m)).slice(0, 500);
+        models = raw.filter((m): m is string => typeof m === 'string' && MODEL_ID_RE.test(m) && (!key || !m.includes(key))).slice(0, 500);
       }
     } catch (e) {
       const why = (e as Error).name === 'AbortError' ? 'it did not answer within 15 seconds' : 'it can not be reached';
@@ -296,7 +296,7 @@ export class LlmStore {
       if (r.status === 404 || r.status === 405) return this.testOpenai(base, model, models, call, hide);
       if ((r.status === 401 || r.status === 403) && !models.length) return { ok: false, models, messages: false, tools: false, model, text: 'The server wants a valid API key.' };
       if (!r.ok) {
-        const body = hide(messageOf(await r.text().catch(() => '')));
+        const body = hide(await r.text().catch(() => ''));
         // Some servers do not say 404 for an address they do not know.
         if (r.status !== 429) {
           const other = await this.testOpenai(base, model, models, call, hide);
@@ -339,9 +339,11 @@ export class LlmStore {
         const r = await call(openaiUrl(base, 'chat/completions'), { method: 'POST', body: JSON.stringify(body) }, 120_000);
         if (r.status === 401 || r.status === 403) return no('The server wants a valid API key.');
         if (!r.ok) {
-          const said = hide(messageOf(await r.text().catch(() => '')));
-          if ((r.status === 400 || r.status === 422) && i < 5 && without(body, said)) continue;
-          if (r.status === 404 && !/model/i.test(said)) return no("The server has neither Anthropic's Messages API (/v1/messages) nor OpenAI's Chat Completions API (/v1/chat/completions). Check the address.");
+          const raw = await r.text().catch(() => '');
+          // What to leave out is decided with all it said; shown is only what is safe to show.
+          if ((r.status === 400 || r.status === 422) && i < 5 && without(body, reasonOf(raw))) continue;
+          const said = hide(raw);
+          if (r.status === 404 && !/model/i.test(reasonOf(raw))) return no("The server has neither Anthropic's Messages API (/v1/messages) nor OpenAI's Chat Completions API (/v1/chat/completions). Check the address.");
           return no(`The server answered ${r.status}${said ? `: ${said}` : ''}`);
         }
         const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;

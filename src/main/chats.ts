@@ -509,18 +509,22 @@ export class ChatManager extends EventEmitter {
     this.save();
   }
 
-  /** The user writes to one agent of the shared chat, to some of them, or to all of them; each also gets what it missed. */
-  say(chatId: string, to: AgentKind | AgentKind[] | 'all' | 'both', raw: string) {
+  /** The user writes to one agent of the shared chat, to some of them, or to all of them; each also gets what it missed.
+   *  `chats`: exactly these, or nobody when one has left; a new one of the same agent is somebody else. */
+  say(chatId: string, to: AgentKind | AgentKind[] | 'all' | 'both' | { chats: string[] }, raw: string) {
     const c = this.chats.find((x) => x.id === chatId);
     if (!c) throw new Error('That shared chat is not there any more.');
     const text = String(raw ?? '').trim().slice(0, MAX_TURN);
     if (!text) throw new Error('Write the message first.');
     const everyone = to === 'all' || to === 'both';
-    const wanted: AgentKind[] = everyone ? [] : Array.isArray(to) ? [...new Set(to)] : [to as AgentKind];
-    if (!everyone && !wanted.length) throw new Error('Choose who gets the message first.');
+    const exact = typeof to === 'object' && !Array.isArray(to) ? to.chats : undefined;
+    const wanted: AgentKind[] = everyone || exact ? [] : Array.isArray(to) ? [...new Set(to)] : [to as AgentKind];
+    if (exact ? !exact.length : !everyone && !wanted.length) throw new Error('Choose who gets the message first.');
     const all = this.d.sessions.list();
+    if (exact?.some((id) => !c.members.includes(id))) throw new Error('One of the chats this was for has left the shared chat, so it was sent to nobody. Write it again for the ones you want.');
     const open = c.members.map((m) => all.find((x) => x.id === m && x.managed && x.alive)).filter((x): x is HubSession => !!x);
-    const targets = open.filter((x) => everyone || wanted.includes(asAgent(x.agent)));
+    const targets = open.filter((x) => (exact ? exact.includes(x.id) : everyone || wanted.includes(asAgent(x.agent))));
+    if (exact && targets.length < new Set(exact).size) throw new Error('One of the chats this is for is not open. Open it first.');
     const closed = wanted.filter((a) => !open.some((x) => asAgent(x.agent) === a));
     if (closed.length) throw new Error(`${closed.map((a) => AGENT(a)).join(' and ')} ${closed.length > 1 ? 'are' : 'is'} not open. Open it first.`);
     if (!targets.length) throw new Error('None of them is open. Open them first.');

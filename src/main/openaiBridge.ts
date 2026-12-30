@@ -103,20 +103,44 @@ export function toOpenai(a: Obj): { body: Obj; names: Map<string, string> } {
 }
 
 /**
- * A key never stands in a message, however the server wrote it down: each of its characters as it is, after a
- * backslash (JSON), as \u0041, as %41 (an address) or as &#65; (a page).
+ * Takes a key out of a text, however it was written down: each of its characters as it is, after a backslash (JSON),
+ * as \u0041, as %41 (an address, also the bytes of UTF-8) or as &#65; (a page).
  */
 export function withoutKey(s: string, key?: string): string {
   if (!key) return s;
   const named: Record<string, string> = { '&': 'amp', '<': 'lt', '>': 'gt', '"': 'quot', "'": 'apos' };
   const any = (hex: string) => [...hex].map((c) => (/[a-f]/.test(c) ? `[${c}${c.toUpperCase()}]` : c)).join('');
+  const percent = (bytes: number[]) => bytes.map((b) => `%(?:25)*${any(b.toString(16).padStart(2, '0'))}`).join('');
   const each = [...key].map((c) => {
-    const code = c.charCodeAt(0);
-    const hex = code.toString(16);
+    const code = c.codePointAt(0)!;
+    const units = [...Array(c.length).keys()].map((i) => `\\\\+u${any(c.charCodeAt(i).toString(16).padStart(4, '0'))}`).join('');
     const itself = c.replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&');
-    return `(?:\\\\*${itself}|\\\\+u${any(hex.padStart(4, '0'))}|%(?:25)*${any(hex.padStart(2, '0'))}|&(?:amp;)*(?:#0*${code}|#[xX]0*${any(hex)}${named[c] ? `|${named[c]}` : ''});)`;
+    return `(?:\\\\*${itself}|${units}|${percent([...Buffer.from(c)])}${code > 127 && code < 256 ? `|${percent([code])}` : ''}|&(?:amp;)*(?:#0*${code}|#[xX]0*${any(code.toString(16))}${named[c] ? `|${named[c]}` : ''});)`;
   });
   return s.replace(new RegExp(each.join(''), 'g'), '…');
+}
+
+const HIDDEN = 'Its answer is not shown, because it may contain your key.';
+
+/** Something of the key may still stand there: a longer part of it, or the key in another form. */
+function mayHoldKey(s: string, key: string): boolean {
+  // Letters outside plain ASCII have too many ways to be written down (and to be garbled).
+  if (/[^\x21-\x7e]/.test(key)) return true;
+  const bare = (x: string) => x.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+  const [t, k] = [bare(s), bare(key)];
+  const b = Buffer.from(key);
+  if ([b.toString('hex'), bare(b.toString('base64'))].some((x) => x.length > 7 && t.includes(x.toLowerCase()))) return true;
+  for (let i = 0; i + 12 <= k.length; i++) if (t.includes(k.slice(i, i + 12))) return true;
+  return false;
+}
+
+/** What a server said, for the user: its message in one line, never with the key in it. */
+export function sayable(raw: string, key: string | undefined, max: number): string {
+  // Cut early, so a huge answer does not take long; a key cut in two there is found by its part.
+  const said = messageOf(raw).replace(/\s+/g, ' ').trim().slice(0, 20_000);
+  if (!key || !said) return said.slice(0, max);
+  const left = withoutKey(said, key);
+  return mayHoldKey(left, key) ? HIDDEN : left.slice(0, max);
 }
 
 const newId = (p: string) => `${p}_${randomBytes(12).toString('hex')}`;
@@ -264,15 +288,39 @@ export function without(body: Obj, message: string): boolean {
 const tooLong = (m: string) => /context.{0,20}(?:length|window|size)|too many (?:input )?tokens|prompt is too long|input is too long/i.test(m);
 
 /** What a server says is wrong: the message of its error, or the text itself when it is not JSON. */
-export const messageOf = (text: string): string => {
+const messageOf = (text: string): string => {
+  let j: unknown;
   try {
-    const j = JSON.parse(text) as Obj;
-    const e = (Array.isArray(j) ? (j[0] as Obj)?.error : j.error) as Obj | string | undefined;
-    return (typeof e === 'string' ? e : str(e?.message)) || str(j.message) || str(j.detail) || 'It gave no reason that can be shown.';
+    j = JSON.parse(text);
   } catch {
     return text;
   }
+  const first = (Array.isArray(j) ? j[0] : j) as Obj | null;
+  const e = first?.error as Obj | string | undefined;
+  // FastAPI (vLLM and others) lists what is wrong with each field.
+  const fields = (v: unknown) => list(v).map((x) => [list(x.loc).length || Array.isArray(x.loc) ? (x.loc as unknown[]).join('.') : '', str(x.msg) || str(x.message)].filter(Boolean).join(': ')).filter(Boolean).join('; ');
+  return (typeof e === 'string' ? e : str(e?.message) || fields(e?.message) || fields(e?.details)) || str(first?.message) || str(first?.detail) || fields(first?.detail) || fields(first?.errors) || 'It gave no reason that can be shown.';
 };
+
+/**
+ * Everything a server says about a refused request, for deciding what to leave out. Never shown to anybody. What it
+ * repeats of the request itself does not count: that names every field.
+ */
+export function reasonOf(text: string): string {
+  let j: unknown;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  const out: string[] = [];
+  const walk = (v: unknown, depth: number) => {
+    if (typeof v === 'string') out.push(v);
+    else if (v && typeof v === 'object' && depth < 8) for (const [k, x] of Object.entries(v)) if (!/^(input|body|request|request_body|ctx)$/i.test(k)) walk(x, depth + 1);
+  };
+  walk(j, 0);
+  return out.join('\n');
+}
 
 const same = (a: string, b: string) => {
   const [x, y] = [a, b].map((s) => createHash('sha256').update(s).digest());
@@ -324,7 +372,7 @@ export async function bridge(req: http.IncomingMessage, res: http.ServerResponse
   const ctl = new AbortController();
   // Claude Code stopped the answer: the server stops too.
   res.on('close', () => ctl.abort());
-  const clean = (s: string) => withoutKey(s.replace(/\s+/g, ' ').slice(0, 20_000), t.key).slice(0, 600);
+  const clean = (s: string) => sayable(s, t.key, 600);
   let r: Response;
   try {
     for (let i = 0; ; i++) {
@@ -337,14 +385,15 @@ export async function bridge(req: http.IncomingMessage, res: http.ServerResponse
         redirect: 'error',
       });
       if (r.ok) break;
-      const text = messageOf(await r.text().catch(() => ''));
-      if ((r.status === 400 || r.status === 422) && i < 5 && without(body, text)) {
-        learned.set(memory, [...(learned.get(memory) ?? []), text.slice(0, 500)].slice(-6));
+      const raw = await r.text().catch(() => '');
+      const why = reasonOf(raw);
+      if ((r.status === 400 || r.status === 422) && i < 5 && without(body, why)) {
+        learned.set(memory, [...(learned.get(memory) ?? []), why.slice(0, 4000)].slice(-6));
         continue;
       }
       const after = r.headers.get('retry-after');
-      if ((r.status === 400 || r.status === 413) && tooLong(text)) return fail(400, `prompt is too long: ${clean(text)}`);
-      return fail(r.status, clean(text) || `The server answered ${r.status}.`, after ? { 'retry-after': after } : {});
+      if ((r.status === 400 || r.status === 413) && tooLong(why)) return fail(400, `prompt is too long: ${clean(raw)}`);
+      return fail(r.status, clean(raw) || `The server answered ${r.status}.`, after ? { 'retry-after': after } : {});
     }
   } catch (e) {
     if (ctl.signal.aborted) return;

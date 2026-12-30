@@ -2060,7 +2060,7 @@ export interface HubApi extends TriggerApi {
   /** Brings the other agent into this conversation; gives its instance id. */
   chatJoin(id: string, agent: AgentKind, size: { cols: number; rows: number }): Promise<string>;
   /** Writes to one agent of a shared chat, or to all of them. */
-  chatSay(chatId: string, to: AgentKind | AgentKind[] | 'all', text: string): Promise<void>;
+  chatSay(chatId: string, to: AgentKind | AgentKind[] | 'all' | { chats: string[] }, text: string): Promise<void>;
   dictation(): Promise<DictationState>;
   /** Asks for the microphone where the system wants that (macOS); false when not allowed. */
   micAccess(): Promise<boolean>;

@@ -54,10 +54,12 @@ export function SharedChatBar({
   const toggle = (a: AgentKind) => setTo((t) => (t.includes(a) ? (t.length > 1 ? t.filter((x) => x !== a) : t) : [...t, a]));
   const everyone = inChat.length > 1 && chosen.length === inChat.length;
   const names = (l: AgentKind[]) => l.map((a) => AGENT_LABEL[a]).join(l.length > 2 ? ', ' : ' and ');
-  // By name, also for everyone: tried again later, it must not go to an agent that joined since. One that is closed is
-  // left out of "everyone", as before.
-  const open = chosen.filter((a) => members.some((m) => m.alive && asAgent(m.agent) === a));
-  const say = (t: string) => hub.chatSay(chat.id, everyone && open.length ? open : chosen, t);
+  // Exactly these chats: tried again later, it must not go to one that joined since, also not to a new one of the same
+  // agent. One that is closed is left out of "everyone".
+  const chosenChats = members.filter((m) => chosen.includes(asAgent(m.agent)));
+  const open = chosenChats.filter((m) => m.alive);
+  const chats = (everyone && open.length ? open : chosenChats).map((m) => m.id);
+  const say = (t: string) => hub.chatSay(chat.id, { chats }, t);
   const send = async () => {
     if (!chosen.length) return;
     // Not sent: the text is in the box again, for the same agents.

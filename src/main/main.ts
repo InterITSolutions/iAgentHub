@@ -4053,7 +4053,8 @@ function registerIpc() {
   ipcMain.handle('hub:chatSay', (_e, chatId: string, to: unknown, text: string) =>
     chats.say(
       String(chatId),
-      Array.isArray(to) ? to.slice(0, 8).map((a) => asAgent(String(a))) : to === 'all' || to === 'both' ? 'all' : asAgent(String(to)),
+      to && typeof to === 'object' && !Array.isArray(to) ? { chats: Array.isArray((to as { chats?: unknown }).chats) ? (to as { chats: unknown[] }).chats.slice(0, 8).map(String) : [] }
+        : Array.isArray(to) ? to.slice(0, 8).map((a) => asAgent(String(a))) : to === 'all' || to === 'both' ? 'all' : asAgent(String(to)),
       String(text ?? ''),
     ),
   );
