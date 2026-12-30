@@ -126,7 +126,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 - **New chat from here.** Right-click a chat, or click the + on its row, to open a new chat in the same folder, shown under it. It gets the end of that conversation, so it knows what was said; without a first message it sums up where things stand and waits for you. Its answers stay in it, and it may open chats itself.
 - **A new folder from New instance.** Write a folder that does not exist yet under **Folder** and iAgentHub says so and creates it when the instance starts, or at once with **Create folder now**. Just a name goes into your projects folder.
 - **Move to a project.** A chat can go on in another project: right-click it → **Move to a project…** (or tell the agent of a **No project** chat, for example *move this into the project Backup*: the same window opens with that project chosen), choose a project or name a new one (its folder is made in your projects folder). For a chat in No project, tick the files to take: the ones it made are copied there, never over a file that is already there, and the originals stay in No project. The files of any other chat are not copied; they stay in its folder, and the new chat knows where. A new chat with the same agent and model goes on in the project with what was said, and the old one is closed. A chat that is working is moved when it is done; a team, Cross-check or read-only chat, or one another chat opened, can not be moved. From Telegram: *move to project Backup* in the topic of the chat, with a Move button to confirm.
-- **Cross-check.** Turn it on in Settings → Claude, Codex and Gemini, and before an agent pushes, makes a release or deploys, another agent checks its latest changes: Codex checks Claude's (Gemini when Codex is not installed), and Claude checks Codex's and Gemini's. The check opens as a chat under the one it checks and only reads; what it finds goes back to the agent that wrote the code. Its name says who checks whom and in which chat, for example *Cross-check: Codex checks Claude, website*, also in Telegram. It gets the project notes with its task and asks for no permission: what does not only read is refused. The same chat is used for every check of that work, also after a restart, and after a fix it looks only at the fix. It looks at exactly what goes out: the branch or tag that is pushed, also when another one is checked out, and the files and notes a release takes along. Only a command that really pushes, releases or deploys is held, and only for real problems: a bug, lost data, a secret in the code, something that no longer builds. In a team, and for chats another chat opened, only the manager (or that chat) sends work out, with one check for everything together; the others report to it. Claude and Gemini are stopped until the check passes; Codex is told to ask first and is checked right after when it does not. **Push anyway** lets one go without the check.
+- **Cross-check.** Turn it on in Settings → Claude, Codex and Gemini, and before an agent pushes, makes a release or deploys, another agent checks its latest changes: Codex checks Claude's (Gemini when Codex is not installed), and Claude checks Codex's and Gemini's. The check opens as a chat under the one it checks and only reads; what it finds goes back to the agent that wrote the code. Its name says who checks whom and in which chat, for example *Cross-check: Codex checks Claude, website*, also in Telegram. It gets the project notes with its task and asks for no permission: what does not only read is refused. The same chat is used for every check of that work, also after a restart, and after a fix it looks only at the fix. It looks at exactly what goes out: the branch or tag that is pushed, also when another one is checked out, and the files and notes a release takes along. Only a command that really pushes, releases or deploys is held, and only for real problems: a bug, lost data, a secret in the code, something that no longer builds. In a team, and for chats another chat opened, only the manager (or that chat) sends work out, with one check for everything together; the others report to it. Claude and Gemini are stopped until the check passes; Codex is told to ask first and is checked right after when it does not. **Push anyway** lets one go without the check, also from Telegram and Discord when approving is turned on there. Choose **Who checks** in the same settings, or for one chat with a right-click → **Cross-check by**: an agent, a certain model or an own LLM (then the code goes to no other agent unless you say so). When the checker has used 80% of its limit, you are asked first; without an answer in 5 minutes the agent with the most of its limit left checks, and when a check gets stuck, another agent takes over.
 - **Project notes.** Claude, Codex and Gemini share what they learn about a project: how to build and test it, decisions you made, things to avoid. Each reads the notes before it starts and adds what the next chat should know, so a new chat, another agent or your other computer does not start from zero. See and edit them in Settings → Project notes. Notes never hold passwords or keys.
 - **Workflows.** Steps connected like nodes: one after another, side by side and joined again, an if / else after a check, commands on your servers and calls to webhooks and APIs. An agent writes, another reviews, a check sends it back for a fix, a notification tells you it is done. Loops over a list of servers, Proxmox snapshots, approvals, emails, agent roles, and starts by an iMonitoring alarm or a webhook. See [Workflows](#workflows).
 - **Continue after a limit.** Turned on for an instance, it goes on by itself when the usage limit that stopped it is over. Or let another agent go on right away (Settings → Claude, Codex and Gemini → When a usage limit stops an agent): Auto picks the agent with the most of its limits left. The stopped agent can not write a handover any more, so iAgentHub makes one from its conversation (what you asked, its last answers, the files it changed), and the new chat opens under it and goes on with the next step.
@@ -209,15 +209,16 @@ On a server: the same with its `https://` address and, if it asks for one, its k
 |---|---|
 | Name | Qwen on the office server |
 | Server address | `http://localhost:11434` (Ollama), `http://localhost:1234` (LM Studio), or `https://llm.example.com`, with or without `/v1` |
+| API | **Test** finds out: Anthropic's (as Claude uses it) or OpenAI's |
 | API key | only if the server asks for one |
 | Model | listed by **Test**, or typed |
 | Model for small tasks | optional: a smaller, faster model for titles and short summaries |
 | Context window | as large as the server gives the model, 64k tokens or more recommended |
 | Browser | on by default: the same Playwright browser Codex gets |
 
-**Test** checks that the server answers, lists its models, checks that it speaks Anthropic's Messages API, and asks the model to use a tool. An agent works only through tools: a model that does not use one answers questions, but hardly reads or changes files. A large model may need a minute to load for the first test.
+**Test** checks that the server answers, lists its models, finds out which API it has, and asks the model to use a tool. An agent works only through tools: a model that does not use one answers questions, but hardly reads or changes files. A large model may need a minute to load for the first test.
 
-**The standard.** The server has to offer Anthropic's Messages API (`POST /v1/messages`), which Claude Code speaks. Ollama 0.14 or later, LM Studio, vLLM and llama.cpp have it, and so do some providers. For a server that only has the OpenAI API (`/v1/chat/completions`), put [LiteLLM](https://docs.litellm.ai/) in front of it; it translates. Over the internet only `https://`; plain `http://` is accepted only for this computer and your local network.
+**Which servers.** Those with Anthropic's Messages API (`POST /v1/messages`), which Claude Code speaks: Ollama 0.14 or later, LM Studio, vLLM, llama.cpp and some providers. And those with the classic OpenAI API (`POST /v1/chat/completions`), as OpenAI itself and most providers have: iAgentHub translates on this computer, and the key stays in iAgentHub. Over the internet only `https://`; plain `http://` is accepted only for this computer and your local network.
 
 **Where you can use it**
 
@@ -287,6 +288,68 @@ A workflow is a set of connected steps you set up once and run whenever you need
 
 To run one at a set time, choose **Workflow** in a task under **Scheduled tasks** (the tab next to Workflows); the workflow needs a fixed project folder for that. Workflows go to your paired computers with your settings. One that came from another computer, or that was changed there, shows **From** *(that computer)* **, not run here yet**: it does not start, not even on a schedule, until you ran it or saved it here.
 
+## In the browser (Linux server)
+
+On a Linux server iAgentHub runs in the background, and you open the whole app in a browser, on a computer or a phone: chats, terminals, files, Git, teams, workflows and the Overview. The server needs no screen. On Mac and Windows nothing changes; there it stays an app.
+
+**What you need**
+
+- The `.deb` of iAgentHub (Debian or Ubuntu, x64), and `sudo apt install xvfb xauth`.
+- An ordinary user account of its own for iAgentHub. Whoever signs in works with the permissions of that account, and so do the agents. Root is refused.
+- A name with https. It can be a **local name in your own network** (for example `hub.office.lan`, which your DNS server or the `hosts` file points to the server); nothing has to be on the internet. Without a name, use an SSH tunnel (below).
+
+**Set it up,** signed in on the server as that user (over SSH, not with `su`):
+
+```bash
+xvfb-run -a iagenthub --web-setup
+```
+
+It asks for the address in the browser, who does https, the port (47880), where it listens, a user name and a password (12 characters or more). Then open the address within 30 minutes, sign in, and add the passkey of your device. From then on every sign-in takes the user name, the password and the passkey; there are no codes by email, SMS or app, and no way around the passkey. Add a second passkey as a spare with the key button at the top right.
+
+**Who does https**
+
+| | When |
+|---|---|
+| A reverse proxy | you have one already (nginx, Caddy, Traefik…) |
+| iAgentHub, with your certificate | from your company, or Let's Encrypt (with the DNS check also for a server that is only inside). Give the two PEM files, readable by that user; a renewed one is taken within an hour |
+| iAgentHub, with a certificate it makes | nothing else needed. Setup shows the file `iagenthub-ca.crt`; add it once as a trusted root on each device. It is limited to this one name, so it can not stand for any other site |
+
+With the last two you open `https://hub.office.lan:47880` straight in your network, without a proxy.
+
+**Why not at the IP address?** Browsers give passkeys only to a name with https, never to an IP address. At the bare IP address the page only says the right name.
+
+**Reverse proxy.** It has to pass on the original `Host`, allow WebSockets and uploads of 200 MB. With nginx:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:47880;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 1h;
+    client_max_body_size 200m;
+}
+```
+
+When the proxy runs on another computer, let iAgentHub listen on the internal address of the server, and let only the proxy reach that port (firewall): between the two the connection is not encrypted.
+
+**Without a domain:** give `http://localhost:47880` as the address in the setup, run `ssh -L 47880:127.0.0.1:47880 user@server` on your computer, and open `http://localhost:47880` there.
+
+| On the server | |
+|---|---|
+| `xvfb-run -a iagenthub --web-setup` | set up, or change the address, user name or password; everybody is signed out and the passkey is added again |
+| `xvfb-run -a iagenthub --web-passkey` | passkey lost: 30 minutes to add a new one; the old ones stop working |
+| `xvfb-run -a iagenthub --web-off` | turn the page off; iAgentHub goes on in the background |
+| `systemctl --user status iagenthub-worker` | is it running |
+
+**Signing in to the agents.** Codex and GitHub: press sign in as in the app, open the page it offers, and type in the code. Claude and Gemini: start a chat; they ask in its terminal.
+
+**How it is protected.** Nothing listens until you set it up, and never on all addresses at once. The password is kept only as a scrypt hash. Guessing gets slower and slower for the address it comes from, also over a restart; the proxy has to pass on `X-Forwarded-For` for that. A stranger who goes on guessing does not keep you out. A session ends after 12 hours in which you did nothing in it, and after 7 days in any case. Keys and tokens you enter are sealed with a key file only that user can read, when the server has no key store. An agent runs as the same user as iAgentHub, so use it for agents you trust, as on your own computer.
+
+**Not in the browser:** moving the data folder, installing a new version, and Remote Desktop Manager stay on the server itself. Signing in to Google and Microsoft connectors needs a browser on the server.
+
 ## Telegram
 
 1. In Telegram, open @BotFather, send `/newbot` and give it a name.
@@ -295,13 +358,15 @@ To run one at a set time, choose **Workflow** in a task under **Scheduled tasks*
 
 **How you talk.** Each chat is a topic in the conversation with your bot, named by its project, agent and title. Tap a notification and you are in the topic of that chat; write or speak there and it goes to that chat, without numbers or commands, and the answer comes back there. A chat that needs you has a red mark in the list of topics, a closed one a white one. A question or permission comes with a button for each answer; a single key such as `1` or `y` is pressed as it is. What iAgentHub itself asks you to confirm is answered only in iAgentHub. While the chat works you see what it does, with a **Stop** button. A long answer is short first, with **Show all**. Files and pictures (up to 20 MB each) go to the chat too, except to one that runs on another computer. **stop** in a topic ends what the chat is doing, *move to project Backup* moves the chat there, with a Move button to confirm. Writing to a closed chat offers to open it again. A voice message needs Voice dictation; it is sent at once and you see what was heard.
 
+**Closed chats.** Write or say **closed** in the main topic: the closed chats and past conversations of this computer, newest first, ten on a page. *closed shop* finds one by a part of its name, project or last message. Tap one to see what it was about, and **Continue this chat** opens it again with all that was said in it. The same works in the main channel of Discord.
+
 **The main topic**, called iAgentHub, is for everything that is not one chat. **list** shows the chats that run, the ones that need you first, each with a button that opens its topic. A part of a name, for example *checkout*, finds a chat. *new chat, Codex, project Shop: check why the build fails* starts one: say Claude, Codex, Gemini or the name of an own LLM, *project* and its name, *new project* and a name to make one, or nothing for No project. **today** shows what was done, **projects** your projects.
 
 **Main conversation.** In the main topic (and in the main channel of Discord) you can also just talk: *what did Codex do on the website yesterday?*, *who waits for me?*, *tell the one that does the login to add tests*. Your default agent answers (Claude with Sonnet), in a chat of its own for Telegram and one for Discord. It needs **Live status** to be on. It changes nothing: iAgentHub looks up for it what was said in your chats, the project notes and what was done today. What it wants to send to a chat, or a chat it wants to start, comes with the whole text and a button, and nothing goes out before you press it. It uses a little of that agent's limit and closes after half an hour without a message. Turn it off with **Main conversation** in Settings → Telegram or Discord; then you are asked which chat a message is for.
 
 Choose which events send a message and whether only while you are away from iAgentHub. What a chat answers to a message you sent from Telegram always comes back, even while you are at the computer. Topics in the conversation with a bot need a current Telegram app; iAgentHub turns them on for your bot. When Telegram does not allow that, the settings say what to do in @BotFather, and until then all messages come in one conversation, each with the name of its chat; reply to one and your answer goes to that chat.
 
-**Approve server access from Telegram** is off by default. Turned on, a server request comes with the whole command and buttons to allow only that command, allow 30 minutes, or refuse. A change an agent wants to make in iMonitoring comes the same way, with the whole change. The command, the server name and address, and the change then go through Telegram, and whoever has your unlocked phone can answer.
+**Approve server access from Telegram** is off by default. Turned on, a server request comes with the whole command and buttons to allow only that command, allow 30 minutes, or refuse. A change an agent wants to make in iMonitoring comes the same way, with the whole change. The command, the server name and address, and the change then go through Telegram, and whoever has your unlocked phone can answer. With it on, the questions of Cross-check come there too: **Push anyway** when a check did not pass, and who checks when the checker is near its limit.
 
 ## Discord
 

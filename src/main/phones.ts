@@ -24,6 +24,8 @@ export interface PhoneHandlers {
   decide(requestId: string, choice: AccessChoice): boolean;
   /** Whether a server request still waits. */
   waits(requestId: string): boolean;
+  /** Answers a question about a Cross-check; the reason when it did nothing. */
+  choose?(id: string, option: string, remember: boolean): string | undefined;
   /** Answers a workflow Approval step; the reason when it does not wait any more. */
   answerOk?(runId: string, step: number, yes: boolean): string | undefined;
   /** The agent is not in its terminal any more, so text would run as a command. */
@@ -49,6 +51,10 @@ export interface PhoneHandlers {
   stop(id: string): boolean;
   /** Opens a closed chat of this computer again; false when it did not come up. */
   reopen(id: string): Promise<boolean>;
+  /** Closed chats and past conversations of this computer, newest first. */
+  past?(): Promise<PastChat[]>;
+  /** Opens one of them with its conversation; throws with what to tell the user. `ready` false: it asks something first. */
+  openPast?(key: string): Promise<{ id: string; ready: boolean }>;
   /** Starts a chat in a folder; empty: No project. */
   startIn(folder: string | undefined, agent: AgentKind | undefined, task: string, files: string[]): Promise<string>;
   /** Copies files into the folder of the chat's own and gives their paths; for a chat of this computer. */
@@ -56,6 +62,9 @@ export interface PhoneHandlers {
   /** The folder of the project a chat is in; empty: No project. */
   projectOf(s: HubSession): { name: string; path?: string } | undefined;
 }
+
+/** A question of iAgentHub itself with buttons of its own (Cross-check). */
+export type PhoneChoice = { id: string; hubId: string; head: string; body: string; choices: { id: string; label: string; style?: 'yes' | 'no' }[]; /** Offers to keep the answer for this chat. */ remember?: boolean };
 
 export const PHONE_CHOICES: { id: AccessChoice; label: string; done: string }[] = [
   { id: 'once', label: 'Only this', done: 'Allowed: only this' },
@@ -280,6 +289,60 @@ export function pickChat(text: string, chats: { id: string; name: string }[]): {
   if (!best) return null;
   const cut = new RegExp(`^(?:[^\\p{L}\\p{N}]*[\\p{L}\\p{N}]+){${best.words}}`, 'u').exec(rest);
   return { id: best.id, body: text.slice(text.length - rest.length + (cut ? cut[0].length : rest.length)).replace(/^[\s,:.;!?-]+/, '').trim() };
+}
+
+/** A chat that does not run. `about`: what was last said to it, `last`: how it ended. */
+export type PastChat = { key: string; name: string; project?: string; agent: AgentKind; at: number; about?: string; last?: string };
+/** A list of them in one message, with its buttons. */
+export type PastList = { all: PastChat[]; find: string; page: number; open?: number; busy?: boolean };
+export const PAST_PAGE = 10;
+
+/** "closed", "zatvoreni chatovi", "closed shop": the closed chats, or the ones these words fit. */
+export function pastWord(text: string): { find: string; sure: boolean } | undefined {
+  const w = plain(text.replace(/^\s*\/(\w+)(?:@\w+)?/, '$1'));
+  const m = /^(?:(?:show|list|lista|pokazi|prikazi|zeig)(?: (?:me|mi|my|moje|mir))? )?(?:the |sve |all )?(closed|zatvoren[eiah]|zatvorenih|geschlossene|past|old|star[ei])(?: (chats?|chatov[ie]|chatova|cet|cetov[ie]|cetova|conversations|konverzacije|razgovor[ie]))?(?: (.+))?$/.exec(w);
+  if (!m || (/^(past|old|star)/.test(m[1]) && !m[2])) return undefined;
+  const find = m[3] ?? '';
+  return find.split(' ').length > 5 ? undefined : { find, sure: !find || !!m[2] };
+}
+
+export function findPast(all: PastChat[], find: string): PastChat[] {
+  const words = plain(find).split(' ').filter(Boolean);
+  return all.filter((c) => {
+    const t = plain([c.name, c.project, AGENT_LABEL[c.agent], c.about].filter(Boolean).join(' '));
+    return words.every((w) => t.includes(w));
+  });
+}
+
+const day = (at: number) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(new Date(at).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) });
+export const pastLabel = (c: PastChat) => [day(c.at), c.project && plain(c.project) !== plain(c.name) ? one(c.project, 24) : '', AGENT_LABEL[c.agent], one(c.name, 60)].filter(Boolean).join(' · ');
+
+/** What such a message shows now: its text, the chats on this page, and the buttons under them. */
+export function pastView(l: PastList): { text: string; items: { label: string; v: string }[]; buttons: { label: string; v: string; main?: boolean }[] } {
+  const c = l.open === undefined ? undefined : l.all[l.open];
+  if (c)
+    return {
+      text: [pastLabel(c), c.about ? `You last said: ${one(c.about, 500)}` : '', c.last ? `It ended with: ${one(c.last, 900)}` : ''].filter(Boolean).join('\n\n'),
+      items: [],
+      buttons: [{ label: 'Continue this chat', v: 'go', main: true }, { label: 'Back', v: 'back' }],
+    };
+  const pages = Math.ceil(l.all.length / PAST_PAGE);
+  const from = l.page * PAST_PAGE;
+  return {
+    text: `${l.all.length} closed chat${l.all.length === 1 ? '' : 's'}${l.find ? ` for "${one(l.find, 60)}"` : ''}, newest first${pages > 1 ? `, page ${l.page + 1} of ${pages}` : ''}. Choose one to see it.${l.find ? '' : ' To search, write "closed" and a part of the name.'}`,
+    items: l.all.slice(from, from + PAST_PAGE).map((x, i) => ({ label: pastLabel(x), v: `i${from + i}` })),
+    buttons: [...(l.page ? [{ label: '‹ Newer', v: `p${l.page - 1}` }] : []), ...(l.page + 1 < pages ? [{ label: 'Older ›', v: `p${l.page + 1}` }] : [])],
+  };
+}
+
+/** A press in it; false when the button does not fit. */
+export function pastPress(l: PastList, v: string): boolean {
+  const n = Number(v.slice(1));
+  if (v === 'back') l.open = undefined;
+  else if (/^p\d+$/.test(v) && n * PAST_PAGE < l.all.length) l.page = n;
+  else if (/^i\d+$/.test(v) && l.all[n]) l.open = n;
+  else return false;
+  return true;
 }
 
 /** What a message in the main place asks for, when it is one of the few words it knows. */

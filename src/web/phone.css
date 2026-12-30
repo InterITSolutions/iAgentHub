@@ -1,0 +1,442 @@
+/* Responsive overrides for iAgentHub in the browser (from 360 px to desktop), without changing src/renderer. */
+
+/* In a browser there are no native Electron window controls (macOS traffic lights or Windows caption buttons). */
+.app.win .titlebar { padding-right: 12px; }
+.app.mac .titlebar { padding-left: 14px; }
+.app.mac .brand { width: calc(var(--rail-w) + var(--sidebar-w) - 24px); }
+.titlebar,
+.cw-bar,
+.ov-wall-drag,
+.overview-wall > .modal-head { -webkit-app-region: initial; }
+.cw-bar,
+.cw.mac .cw-bar { padding: 0 12px; }
+.overview-wall.mac > .modal-head { left: 22px; }
+
+/* Drawer toggle button injected by phone.ts: hidden on desktop, shown on narrow viewports. */
+.web-drawer-btn {
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 38px;
+  padding: 0;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.web-drawer-btn:hover {
+  background: var(--ink-3);
+}
+
+.web-drawer-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.web-drawer-scrim {
+  display: none;
+}
+
+/* ---------- tablet & phone: drawer for chats + rail (<= 900 px) ---------- */
+@media (max-width: 900px) {
+  :root {
+    --titlebar-h: 48px;
+    --rail-w: 62px;
+  }
+
+  .web-drawer-btn {
+    display: inline-flex;
+  }
+
+  .titlebar {
+    gap: 6px;
+    padding: 0 8px;
+  }
+
+  .app.win .titlebar,
+  .app.mac .titlebar {
+    padding: 0 8px;
+  }
+
+  .brand,
+  .app.mac .brand {
+    width: auto;
+    gap: 6px;
+  }
+
+  .side-resizer {
+    display: none;
+  }
+
+  /* Slide-over drawer containing both the rail and the sidebar list. */
+  .rail,
+  .sidebar {
+    position: fixed;
+    top: var(--titlebar-h);
+    bottom: 0;
+    z-index: 40;
+    transform: translateX(-120%);
+    pointer-events: none;
+    transition: transform 0.18s ease-out;
+  }
+
+  .rail {
+    left: 0;
+    width: var(--rail-w);
+  }
+
+  .sidebar {
+    left: var(--rail-w);
+    width: min(312px, calc(100vw - var(--rail-w)));
+    max-width: calc(100vw - var(--rail-w));
+    box-shadow: 12px 0 40px rgba(0, 0, 0, 0.55);
+  }
+
+  body.web-drawer-open .rail,
+  body.web-drawer-open .sidebar {
+    transform: translateX(0);
+    pointer-events: auto;
+  }
+
+  body.web-drawer-open .web-drawer-scrim {
+    display: block;
+    position: fixed;
+    inset: var(--titlebar-h) 0 0 0;
+    z-index: 38;
+    background: rgba(0, 0, 0, 0.58);
+  }
+
+  .main {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .work {
+    position: relative;
+  }
+
+  .work > .stage {
+    min-width: 0;
+  }
+
+  /* On narrow viewports, files / editor / media overlay the stage so the terminal is not crushed. */
+  .files-panel,
+  .editor-pane,
+  .media-pane {
+    position: absolute;
+    inset: 0;
+    z-index: 8;
+    width: 100%;
+    min-width: 0;
+    border-left: 0;
+  }
+
+  .head {
+    padding: 10px 12px 8px;
+  }
+
+  .head-top {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .head-id {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .head-actions {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+
+  .term-host {
+    padding: 6px 4px 4px 8px;
+  }
+
+  .ended-bar {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .empty {
+    padding: 20px;
+  }
+
+  .info-panel {
+    padding: 16px;
+  }
+
+  /* Modals fit the viewport cleanly. */
+  .scrim {
+    padding: 8px;
+    align-items: center;
+  }
+
+  .modal,
+  .modal.wide,
+  .modal.wide.git-modal,
+  .modal.wide.settings-modal,
+  .modal.daily-modal.stats-view {
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .modal .form,
+  .modal .history {
+    overflow-y: auto;
+  }
+
+  .settings {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+    height: min(calc(100dvh - 88px), 860px);
+  }
+
+  .set-nav {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    padding: 8px;
+    gap: 4px;
+    white-space: nowrap;
+  }
+
+  .set-nav-item {
+    flex: none;
+  }
+
+  .set-nav-group {
+    display: none;
+  }
+
+  .auto-body {
+    height: min(calc(100dvh - 130px), 860px);
+  }
+}
+
+/* ---------- touch-friendly controls & Overview on <= 768 px ---------- */
+@media (max-width: 768px), (pointer: coarse) {
+  .btn {
+    min-height: 38px;
+    padding: 0 12px;
+  }
+
+  .btn.small {
+    min-height: 34px;
+    padding: 0 10px;
+  }
+
+  .btn.small.icon-only {
+    width: 36px;
+    min-height: 34px;
+  }
+
+  .tb-btn {
+    min-height: 36px;
+  }
+
+  .tb-btn.tb-icon {
+    width: 38px;
+    min-height: 36px;
+  }
+
+  .icon-btn {
+    min-width: 36px;
+    min-height: 36px;
+  }
+
+  .row {
+    min-height: 48px;
+    padding: 10px 10px 10px 16px;
+  }
+
+  .rail-btn {
+    min-height: 48px;
+  }
+
+  .overview-row {
+    min-height: 46px;
+    padding: 9px 9px 9px 11px;
+  }
+
+  .overview-chip {
+    min-height: 34px;
+    padding: 6px 10px;
+  }
+}
+
+@media (max-width: 768px) {
+  /* Overview splits vertically: interactive map on top, scrollable panel below.
+     Set --overview-panel-width to 0px so Overview.tsx centers the canvas across the full width. */
+  .modal.overview-modal {
+    --overview-panel-width: 0px;
+    max-width: 100vw;
+    width: 100vw;
+    max-height: 100dvh;
+    height: 100dvh;
+  }
+
+  .scrim:has(.overview-modal) {
+    padding: 0;
+  }
+
+  .overview-modal > .modal-head {
+    inset: 10px 12px auto 14px;
+  }
+
+  .overview-modal > .modal-head h2 {
+    font-size: 17px;
+  }
+
+  .overview-clock {
+    top: 38px;
+    left: 14px;
+    font-size: 12px;
+  }
+
+  .overview-map {
+    inset: 0 0 46% 0;
+  }
+
+  .overview-panel {
+    top: 54%;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    padding: 12px 14px 16px;
+    border-left: 0;
+    border-top: 1px solid rgba(95, 225, 255, 0.24);
+  }
+
+  .overview-wall .overview-panel {
+    padding-top: 12px;
+  }
+
+  .overview-hint {
+    display: none;
+  }
+
+  .overview-events {
+    bottom: calc(46% + 8px);
+    left: 12px;
+    width: calc(100% - 24px);
+    max-height: 42px;
+    overflow: hidden;
+    font-size: 11.5px;
+  }
+
+  .ov-chat {
+    left: 0;
+    right: 0;
+    width: 100%;
+    min-width: 0;
+    padding: 10px 12px;
+  }
+
+  .holo {
+    max-width: calc(100vw - 16px);
+  }
+
+  .ov-peek {
+    display: none;
+  }
+
+  /* Detached chats tab bar wraps gracefully. */
+  .cw-bar {
+    height: auto;
+    min-height: 44px;
+    flex-wrap: wrap;
+    padding: 6px 8px;
+  }
+}
+
+/* ---------- phone width (<= 540 px, tested at 360 px) ---------- */
+@media (max-width: 540px) {
+  .titlebar {
+    gap: 5px;
+    padding: 0 6px;
+    overflow: hidden;
+  }
+
+  .web-drawer-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .titlebar .brand,
+  .titlebar .count.working,
+  .titlebar .us,
+  .titlebar button[aria-label="Another window"] {
+    display: none;
+  }
+
+  .titlebar .tb-btn.tb-icon {
+    width: 34px;
+    min-height: 34px;
+  }
+
+  .titlebar .tb-btn.primary {
+    white-space: nowrap;
+    min-height: 34px;
+    padding: 0 9px;
+    gap: 5px;
+    font-size: 12px;
+  }
+
+  .titlebar .count {
+    padding: 0 8px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+
+  .head-meta {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .brief > div {
+    grid-template-columns: 60px 1fr;
+    gap: 6px;
+  }
+
+  .empty-actions {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .toast {
+    left: 12px;
+    right: 12px;
+    transform: none;
+    max-width: none;
+  }
+
+  .holo {
+    left: 8px !important;
+    width: calc(100vw - 16px) !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail,
+  .sidebar {
+    transition: none;
+  }
+}

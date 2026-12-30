@@ -2,16 +2,15 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes, randomInt } from 'node:crypto';
-import { safeStorage } from 'electron';
 import { visible } from '../shared/visible';
 import type { AccessChoice, AccessRequest, AgentKind, HubSession, TelegramState } from '../shared/types';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 import {
-  PHONE_CHOICES, Lines, choiceDone, cutAt, fullName, inOrder, likely, mainWord, one, parseMoveHere, parseNewChat, pickChat, plain, questionOf, safeName, statusMark,
-  staged, LOCKED, NOT_SENT, NOT_TYPED, type PhoneHandlers, type PhoneKind,
+  PHONE_CHOICES, Lines, choiceDone, cutAt, fullName, inOrder, likely, mainWord, one, parseMoveHere, findPast, parseNewChat, pastLabel, pastPress, pastView, pastWord, type PastList, pickChat, plain, questionOf, safeName, statusMark,
+  staged, LOCKED, NOT_SENT, NOT_TYPED, type PhoneChoice, type PhoneHandlers, type PhoneKind,
 } from './phones';
 import type { MainAnswer } from './phoneMain';
-import { secureStore } from './keystore';
+import { safeStorage, secureStore } from './keystore';
 
 interface Saved {
   /** The bot token, encrypted by the operating system (base64), or plain when it can not encrypt. */
@@ -84,6 +83,7 @@ const HELP =
   'Here, in this topic:\n' +
   '- "list" shows the chats that run, the ones that need you first. Tap one to open it.\n' +
   '- A part of a name finds a chat.\n' +
+  '- "closed" shows the closed chats, "closed shop" finds one. Tap it to see what it was about and to continue it.\n' +
   '- "new chat, Codex, project Shop: check the build" starts one. "today" shows what was done, "projects" your projects.\n' +
   '- Ask anything about your chats and projects, or say what to tell one of them. Nothing goes to a chat before you press the button.\n\n' +
   'In the topic of a chat: "stop" ends what it is doing, "move to project Backup" moves it there.\n' +
@@ -126,9 +126,12 @@ export class TelegramManager extends EventEmitter {
   private picks = new Map<string, { m: Said; text: string; chats: string[]; message: number; at: number }>();
   private starts = new Map<string, { m: Said; task: string; folders: (string | undefined)[]; agent?: AgentKind; message: number; at: number }>();
   private closed = new Map<string, { chat: string; m: Said; message: number; at: number }>();
+  /** Lists of closed chats. */
+  private pasts = new Map<string, PastList & { m: Said; message: number; at: number }>();
   /** Moves of a chat into a project that wait for their Move button. */
   private moves = new Map<string, { id: string; to: { project?: string; newProject?: string }; files: string[]; at: number; message: number; text: string; topic?: number }>();
   private asked = new Map<string, { message: number; text: string; entities: Entity[] }>();
+  private choices = new Map<string, PhoneChoice & { message: number; text: string; keep: boolean }>();
   private oks = new Map<string, { runId: string; step: number; message: number; text: string }>();
   /** Pictures sent together come as single messages. */
   private albums = new Map<string, { m: Said; timer: NodeJS.Timeout }>();
@@ -253,7 +256,7 @@ export class TelegramManager extends EventEmitter {
     if (typeof patch.onlyAway === 'boolean') this.data.onlyAway = patch.onlyAway;
     if (typeof patch.allowReplies === 'boolean') this.data.allowReplies = patch.allowReplies;
     // Buttons sent before do nothing once answering from Telegram is off.
-    if (patch.allowReplies === false) for (const m of [this.moves, this.picks, this.starts, this.closed, this.asks]) m.clear();
+    if (patch.allowReplies === false) for (const m of [this.moves, this.picks, this.starts, this.closed, this.pasts, this.asks]) m.clear();
     if (patch.events) this.data.events = { ...DEFAULT_EVENTS, ...(this.data.events ?? {}), ...patch.events };
     this.save();
     return this.state();
@@ -294,7 +297,7 @@ export class TelegramManager extends EventEmitter {
     for (const a of this.awaiting.values()) clearInterval(a.typing);
     for (const t of this.renames.values()) clearTimeout(t);
     for (const a of this.albums.values()) clearTimeout(a.timer);
-    for (const m of [this.awaiting, this.renames, this.albums, this.asks, this.longs, this.picks, this.starts, this.closed, this.moves, this.asked, this.oks]) m.clear();
+    for (const m of [this.awaiting, this.renames, this.albums, this.asks, this.longs, this.picks, this.starts, this.closed, this.pasts, this.moves, this.asked, this.oks, this.choices]) m.clear();
     this.ready = undefined;
     this.topicsOn = false;
   }
@@ -364,6 +367,7 @@ export class TelegramManager extends EventEmitter {
         void this.call(token, 'setMyCommands', {
           commands: [
             { command: 'list', description: 'The chats that run; tap one to open it' },
+            { command: 'closed', description: 'Closed chats; continue one' },
             { command: 'today', description: 'What was done today' },
             { command: 'projects', description: 'Your projects' },
             { command: 'help', description: 'How it works' },
@@ -528,7 +532,7 @@ export class TelegramManager extends EventEmitter {
   }
 
   private key() {
-    for (const m of [this.longs, this.picks, this.starts, this.closed, this.moves] as Map<string, { at: number }>[]) for (const [k, x] of m) if (Date.now() - x.at > KEEP_MS) m.delete(k);
+    for (const m of [this.longs, this.picks, this.starts, this.closed, this.pasts, this.moves] as Map<string, { at: number }>[]) for (const [k, x] of m) if (Date.now() - x.at > KEEP_MS) m.delete(k);
     return randomBytes(6).toString('hex');
   }
 
@@ -702,6 +706,36 @@ export class TelegramManager extends EventEmitter {
     await this.edit(a.message, `${a.text}\n\n${choiceDone(how)}`, { entities: a.entities });
   }
 
+  /** A question of iAgentHub itself with its own buttons (Cross-check), under the same setting as server requests. */
+  async askChoice(r: PhoneChoice, appFocused: boolean) {
+    if (!this.mayAsk(appFocused)) return;
+    const s = this.h.list().find((x) => x.id === r.hubId);
+    const still = this.consent();
+    const text = `${visible(r.head)}\n\n${visible(r.body)}`;
+    const entry = { ...r, message: 0, text, keep: false };
+    const k = this.key();
+    this.choices.set(k, entry);
+    const rows = this.choiceRows(k, entry);
+    const id = s ? (await this.toChat(s, text, { rows, still }))?.message : await this.toMain(text, { rows, still });
+    if (!id || !still()) return void this.choices.delete(k);
+    entry.message = id;
+    // Answered while the message was on its way.
+    if (!this.choices.has(k)) void this.edit(id, `${text}\n\nIt no longer waits.`);
+  }
+
+  private choiceRows(k: string, r: PhoneChoice & { keep: boolean }): TgButton[][] {
+    const rows = r.choices.map((c, i): TgButton[] => [{ text: one(c.label, 60), callback_data: `x:${k}:${i}`, ...(c.style ? { style: c.style === 'yes' ? 'success' : 'danger' } : {}) }]);
+    return r.remember ? [...rows, [{ text: `${r.keep ? '☑' : '☐'} Remember for this chat`, callback_data: `x:${k}:keep` }]] : rows;
+  }
+
+  closeChoice(id: string, result: string) {
+    for (const [k, r] of this.choices) {
+      if (r.id !== id) continue;
+      this.choices.delete(k);
+      if (r.message) void this.edit(r.message, `${r.text}\n\n${result}`);
+    }
+  }
+
   /** A workflow Approval step, with Approve and Not approved, under the same setting as server requests. */
   async askOk(r: { runId: string; step: number; workflow: string; message: string; until: number }, appFocused: boolean) {
     if (!this.mayAsk(appFocused)) return;
@@ -764,6 +798,22 @@ export class TelegramManager extends EventEmitter {
       const ok = this.h.decide(k, c.id);
       if (!ok) void this.closeApproval(k, 'It no longer waits.');
       return answer(ok ? c.done : 'This no longer waits.');
+    }
+    if (what === 'x') {
+      const r = this.choices.get(k);
+      if (!r || r.message !== at) return gone();
+      const st = this.state();
+      if (!st.enabled || !st.approvals) return answer(off);
+      if (v === 'keep' && r.remember) {
+        r.keep = !r.keep;
+        await this.api('editMessageReplyMarkup', { message_id: at, reply_markup: { inline_keyboard: this.choiceRows(k, r) } }).catch(() => {});
+        return answer();
+      }
+      const c = /^\d$/.test(v) ? r.choices[Number(v)] : undefined;
+      if (!c) return gone();
+      const why = this.h.choose ? this.h.choose(r.id, c.id, r.keep) : 'This no longer waits.';
+      if (why) this.closeChoice(r.id, why);
+      return answer(why ? one(why, 190) : c.label.slice(0, 190));
     }
     if (what === 'w') {
       const o = this.oks.get(k);
@@ -829,6 +879,33 @@ export class TelegramManager extends EventEmitter {
       if (!up || !s) return void (await this.edit(at, 'It could not be opened again from here. Continue it in iAgentHub.'));
       await this.edit(at, 'It goes on.');
       return this.give(s, c.m, c.m.text, c.m.topic);
+    }
+    if (what === 'h') {
+      const l = this.pasts.get(k);
+      if (!l || l.message !== at) return gone();
+      if (l.busy) return answer('It is being opened.');
+      if (v !== 'go') {
+        if (!pastPress(l, v)) return gone();
+        await answer();
+        return void (await this.edit(at, pastView(l).text, { rows: this.pastRows(k, l) }));
+      }
+      const c = l.open === undefined ? undefined : l.all[l.open];
+      if (!c || !this.h.openPast) return gone();
+      l.busy = true;
+      await answer();
+      await this.edit(at, `${pastLabel(c)}\n\nOpening it again…`);
+      try {
+        const r = await this.h.openPast(c.key);
+        const s = this.h.list().find((x) => x.id === r.id && x.alive);
+        if (!s) throw new Error('it did not start. Continue it in iAgentHub.');
+        this.pasts.delete(k);
+        const said = await this.toChat(s, r.ready ? 'This chat goes on, with all that was said in it. Write here.' : 'This chat is open again, but it asks something first. Look in iAgentHub.');
+        const to = this.link(said?.topic);
+        return void (await this.edit(at, `${pastLabel(c)}\n\nIt is open again.`, { rows: to ? [[{ text: 'Open it', url: to }]] : undefined }));
+      } catch (e) {
+        l.busy = false;
+        return void (await this.edit(at, `${pastLabel(c)}\n\nIt could not be opened: ${(e as Error).message}`, { rows: this.pastRows(k, l) }));
+      }
     }
     if (what === 'm') {
       const o = this.moves.get(k);
@@ -994,6 +1071,8 @@ export class TelegramManager extends EventEmitter {
       await this.back(m, `🎤 ${cutAt(visible(m.text), MAX_TEXT - 10)[0]}`);
     }
     if (!m.text && !m.files.length) return;
+    const old = this.h.past && !m.files.length && (!chat || /^\//.test(m.text)) ? pastWord(m.text) : undefined;
+    if (old && (await this.sendPast(m, old))) return;
     if (!chat) return this.fromMain(m);
     if (await this.move(chat, m)) return;
     const s = this.h.list().find((x) => x.id === chat);
@@ -1275,13 +1354,35 @@ export class TelegramManager extends EventEmitter {
 
   private async sendList(m: Said) {
     const all = inOrder(this.h);
-    if (!all.length) return void (await this.back(m, 'No chat is running. Say "new chat, project <name>: your text" to start one.'));
+    if (!all.length) return void (await this.back(m, 'No chat is running. Say "new chat, project <name>: your text" to start one, or "closed" to continue an earlier one.'));
     const stop = this.working(m.topic);
     const rows = await this.openRows(all.slice(0, 50)).finally(stop);
     const need = all.filter((s) => s.status === 'waiting').length;
     const work = all.filter((s) => s.status === 'working' || s.status === 'starting').length;
     const head = `${all.length === 1 ? '1 chat runs' : `${all.length} chats run`}: ${need} need${need === 1 ? 's' : ''} you, ${work} work${work === 1 ? 's' : ''}, ${all.length - need - work} ready.`;
     await this.back(m, rows.length ? `${head}\n🔴 needs you  🟡 works  🟢 ready. Tap one to open it.${all.length > 50 ? `\nThe other ${all.length - 50} are in iAgentHub.` : ''}` : `${head}\n\n${all.slice(0, 50).map((s) => `${statusMark(s)} ${fullName(this.h, s)}`).join('\n')}`, { rows, reply: false });
+  }
+
+  private pastRows(k: string, l: PastList): TgButton[][] {
+    const view = pastView(l);
+    const b = (x: { label: string; v: string; main?: boolean }): TgButton => ({ text: one(x.label, 90), callback_data: `h:${k}:${x.v}`, ...(x.main ? { style: 'primary' as const } : {}) });
+    return [...view.items.map((x) => [b(x)]), ...(view.buttons.length ? [view.buttons.map(b)] : [])];
+  }
+
+  /** False: nothing fits and it may have been meant for the main conversation. */
+  private async sendPast(m: Said, w: { find: string; sure: boolean }): Promise<boolean> {
+    const stop = this.working(m.topic);
+    const all = findPast(await this.h.past!().catch(() => []), w.find);
+    stop();
+    if (!all.length) {
+      if (w.sure) await this.back(m, w.find ? `No closed chat fits "${one(w.find, 60)}". Send "closed" to see all.` : 'There is no closed chat.');
+      return w.sure;
+    }
+    const k = this.key();
+    const l: PastList = { all, find: w.find, page: 0 };
+    const id = await this.back(m, pastView(l).text, { rows: this.pastRows(k, l), reply: false });
+    if (id) this.pasts.set(k, { ...l, m, message: id, at: Date.now() });
+    return true;
   }
 
   private async sendProjects(m: Said) {

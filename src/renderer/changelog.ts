@@ -1,6 +1,23 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.7.0',
+    date: '30 Dec 2026',
+    items: [
+      'iAgentHub in the browser, on a Linux server: the whole app at your own address or only inside your own network, also on a server without a screen and on a phone. Set it up on the server with iagenthub --web-setup. Signing in always takes a user name, a password and a passkey',
+      'Closed chats on Telegram and Discord: write "closed", or "closed" and a part of the name, see what a chat was about and continue it with one button',
+      'Cross-check: choose who checks, in Settings → Claude, Codex and Gemini, or for one chat (right-click it → Cross-check by): Claude, Codex, Gemini, a certain model or an own LLM',
+      'Cross-check asks you before it starts when the checker has used 80% of its limit (you can change that): go on, take a smaller model, another agent or an own LLM. Without an answer in 5 minutes the agent with the most of its limit left checks. When a checker gets stuck or reaches its limit in the middle, another one takes over',
+      'Telegram and Discord: Push anyway and the choice of who checks come with buttons, when approving is turned on there',
+      'Own LLM: servers and providers with the OpenAI API work too (/v1/chat/completions). Test finds out which API a server has, and iAgentHub translates; the key stays in iAgentHub and is not given to the chat',
+      'Codex asks by itself about a smaller model near its limit: iAgentHub no longer types a message into that question',
+      'A draft of several numbered lines in a terminal is no longer taken for a question with answers',
+      'A message for a chat on another computer that could not be sent is kept apart, with Send again, and no longer mixes with what you type next',
+      'Closing a question of a chat that runs on another computer always means no, also for changes in iMonitoring',
+      'Messages to a chat that another chat opened go on after iAgentHub was closed; when you paused them, the sender is told',
+    ],
+  },
+  {
     version: '1.6.121',
     date: '29 Dec 2026',
     items: [

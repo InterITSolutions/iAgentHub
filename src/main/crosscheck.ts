@@ -3,10 +3,11 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AgentKind, CreateOptions, CrossCheck, HubSession } from '../shared/types';
+import type { AgentKind, CreateOptions, CrossCheck, CrossCheckAsk, CrossCheckBy, CrossCheckOption, HubSession } from '../shared/types';
 import { git } from './git';
 import { HOOK_PORT } from './hooks';
-import { AGENT_LABEL, asAgent } from '../shared/agents';
+import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
+import { llmIdOf } from '../shared/llm';
 import { outgoing, type Outgoing, type OutRef, type Shell } from './outgoing';
 import { ownRequest } from './ownRequest';
 import { readOnlyReason } from './readonly';
@@ -416,7 +417,50 @@ const keyOf = (folder: string) => (process.platform === 'linux' ? path.resolve(f
 const sha = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16);
 
 type GitNow = { head: string; base: string; commits: number; dirty: boolean; key: string; files?: Asset[]; server?: string; other?: boolean };
-type Run = CrossCheck & {
+/** Checked with: an agent, and a model when one was chosen. */
+type By = { agent: AgentKind; model?: string };
+/** Kept for a chat. fine: it is not asked about the limit any more. */
+type ChatBy = CrossCheckBy & { fine?: boolean };
+/** What goes to the phone about a check, with buttons. */
+export type CheckAsk = { id: string; hubId: string; head: string; body: string; choices: { id: string; label: string; style?: 'yes' | 'no' }[]; remember?: boolean };
+/** At this much of its limit the user is asked before an agent checks. */
+export const ASK_AT = 80;
+/** Without an answer it goes on by itself after this. */
+const ASK_MS = 5 * 60_000;
+/** A check that did not start, or asks something nobody answers, for this long is stuck. */
+const START_MS = 3 * 60_000;
+/** One that works but shows nothing new for this long. */
+const QUIET_MS = 25 * 60_000;
+const ASKING = 'iAgentHub Cross-check: the user is asked who checks your changes. End your turn and wait: the check starts after that, and its result comes to you as a message that starts with "Cross-check".';
+
+/** Only a choice iAgentHub understands. */
+export function cleanBy(v: unknown): CrossCheckBy | undefined {
+  const b = v as CrossCheckBy | undefined;
+  if (!b || typeof b !== 'object') return undefined;
+  if (b.agent === 'auto') return { agent: 'auto' };
+  if (!AGENT_KINDS.includes(b.agent)) return undefined;
+  const model = typeof b.model === 'string' && /^[A-Za-z0-9._:-]{1,80}$/.test(b.model) ? b.model : undefined;
+  // An own LLM runs through Claude Code only.
+  if (model?.startsWith('llm:') && (!llmIdOf(model) || b.agent !== 'claude')) return undefined;
+  return { agent: b.agent, model };
+}
+const optionId = (b: By) => `${b.agent}:${b.model ?? ''}`;
+/** Its number, for the last line of the answer and for the buttons. */
+const code = () => randomBytes(4).toString('hex');
+
+type Run = Omit<CrossCheck, 'ask' | 'options'> & {
+  ask?: CrossCheckAsk;
+  model?: string;
+  /** The checked chat's own LLM was chosen for it: its code goes to no other agent without the user. */
+  own?: boolean;
+  /** Who could not finish it. */
+  tried?: string[];
+  since?: Seen;
+  /** When it got its task (or was asked again), and whether it started on it. */
+  sentAt?: number;
+  worked?: boolean;
+  /** The message with buttons that is out for it. */
+  phone?: string;
   /** Stands in the last line of the answer, so an answer to something else is never taken for this check's. */
   id: string;
   key: string;
@@ -480,6 +524,17 @@ export type CrossCheckDeps = {
   codexInstalled: () => boolean;
   /** The Antigravity CLI (Gemini) is installed. */
   geminiInstalled?: () => boolean;
+  /** Who checks, from Settings. */
+  by?: () => CrossCheckBy | undefined;
+  /** How much of its limit an agent may have used before the user is asked, in percent. */
+  askAt?: () => number;
+  /** How much of its plan limit an agent used (0 to 100); undefined when it is not known. */
+  load?: (agent: AgentKind) => number | undefined;
+  /** The agents and models there are, the own LLMs too. */
+  models?: () => { agent: AgentKind; model: string; label: string }[];
+  /** Ends what a chat does now. */
+  interrupt?: (id: string) => boolean;
+  now?: () => number;
   name: (s: HubSession) => string;
   notify: (title: string, body: string, id: string) => void;
 };
@@ -495,12 +550,19 @@ export class CrossChecks extends EventEmitter {
   /** What Codex sent without waiting, still to be checked, per chat: one after the other. */
   private after = new Map<string, (() => Promise<unknown>)[]>();
   private busy = new Map<string, Promise<{ ok: boolean; reason: string }>>();
+  /** Who checks a chat, when the user chose it for that chat. */
+  private chosen = new Map<string, ChatBy>();
 
   constructor(private d: CrossCheckDeps) {
     super();
+    setInterval(() => this.look(), 15_000).unref();
     if (!d.file) return;
     try {
-      const j = JSON.parse(fs.readFileSync(d.file, 'utf8')) as { passed?: Record<string, unknown>; seen?: Record<string, Partial<Seen>>; running?: Record<string, unknown> };
+      const j = JSON.parse(fs.readFileSync(d.file, 'utf8')) as { passed?: Record<string, unknown>; seen?: Record<string, Partial<Seen>>; running?: Record<string, unknown>; chosen?: Record<string, unknown> };
+      for (const [k, v] of Object.entries(j.chosen ?? {})) {
+        const by = cleanBy(v);
+        if (by) this.chosen.set(k, { ...by, fine: (v as ChatBy).fine === true || undefined });
+      }
       for (const [k, v] of Object.entries(j.passed ?? {})) if (typeof v === 'string' && SHA.test(v)) this.passedAt.set(k, v);
       for (const [k, v] of Object.entries(j.seen ?? {}))
         if (v && typeof v.head === 'string' && SHA.test(v.head)) this.seen.set(k, { head: v.head, at: Number(v.at) || 0, fails: Number(v.fails) || 1, server: typeof v.server === 'string' ? v.server : undefined, open: typeof v.open === 'string' ? v.open.slice(0, 6000) : undefined });
@@ -515,7 +577,7 @@ export class CrossChecks extends EventEmitter {
     for (const m of [this.passedAt, this.seen] as Map<string, unknown>[]) while (m.size > MAX_SEEN) m.delete(m.keys().next().value!);
     const running = Object.fromEntries([...this.interrupted, ...[...this.runs.values()].filter((r) => r.status === 'checking').map((r) => [r.author, r.what] as const)]);
     try {
-      fs.writeFileSync(`${this.d.file}.tmp`, JSON.stringify({ passed: Object.fromEntries(this.passedAt), seen: Object.fromEntries(this.seen), running }), 'utf8');
+      fs.writeFileSync(`${this.d.file}.tmp`, JSON.stringify({ passed: Object.fromEntries(this.passedAt), seen: Object.fromEntries(this.seen), running, chosen: Object.fromEntries(this.chosen) }), 'utf8');
       fs.renameSync(`${this.d.file}.tmp`, this.d.file);
     } catch (e) {
       console.error('[cross-check] could not save', (e as Error).message);
@@ -548,6 +610,7 @@ export class CrossChecks extends EventEmitter {
 
   list(): CrossCheck[] {
     return [...this.runs.values()].map((r) => ({
+      ref: r.ref, by: r.by, ask: r.ask, options: r.status === 'checking' ? this.options(r) : undefined,
       author: r.author, reviewer: r.reviewer, reviewerAgent: r.reviewerAgent, status: r.status, what: r.what, command: r.command,
       commits: r.commits, uncommitted: r.uncommitted, at: r.at, answer: r.answer,
     }));
@@ -695,7 +758,7 @@ export class CrossChecks extends EventEmitter {
     const what = out[0].what;
     if (run?.status !== 'held' || run.key !== key) {
       const [now, head] = [await this.gitNow(at(out[0]), true), await this.commit(at(out[0]), 'HEAD')];
-      this.runs.set(me.id, { id: '', author: me.id, reviewerAgent: asAgent(me.agent), status: 'held', what, command: command.slice(0, 300), commits: now?.commits ?? 0, uncommitted: false, at: Date.now(), key, folder: at(out[0]), base: '', head, nudged: 0 });
+      this.put({ id: '', ref: code(), by: '', author: me.id, reviewerAgent: asAgent(me.agent), status: 'held', what, command: command.slice(0, 300), commits: now?.commits ?? 0, uncommitted: false, at: Date.now(), key, folder: at(out[0]), base: '', head, nudged: 0 });
       this.changed();
     }
     return {
@@ -743,8 +806,10 @@ export class CrossChecks extends EventEmitter {
       run.used = true;
       return { ok: true, reason: 'the user lets it go this once.' };
     }
-    if (!(run?.status === 'checking' && run.reviewer && this.session(run.reviewer)?.alive)) {
-      this.runs.set(me.id, { id: '', author: me.id, reviewerAgent: asAgent(me.agent), status: 'failed', what: o.what, command: command.slice(0, 300), commits: 0, uncommitted: false, at: Date.now(), key, folder, base: '', head: '', nudged: 0, answer: why });
+    if (!(run && this.goes(run)) && !(run?.key === key && run.status === 'failed')) {
+      const stopped: Run = { id: '', ref: code(), by: 'iAgentHub', author: me.id, reviewerAgent: asAgent(me.agent), status: 'failed', what: o.what, command: command.slice(0, 300), commits: 0, uncommitted: false, at: Date.now(), key, folder, base: '', head: '', nudged: 0, answer: why };
+      this.put(stopped);
+      this.phoneFailed(stopped);
       this.changed();
     }
     return { ok: false, reason: `iAgentHub Cross-check: ${why} Try again in a moment; when it stays so, tell the user, who can let it go with Push anyway in iAgentHub.` };
@@ -756,7 +821,6 @@ export class CrossChecks extends EventEmitter {
     const run = this.runs.get(me.id);
     if (!now) return { ok: true, reason: 'there is no commit here yet, so there is nothing to compare.' };
     if (!now.commits && !now.dirty && !now.files) return { ok: true, reason: 'nothing changed since the last check.' };
-    const reviewer = run?.reviewer ? this.session(run.reviewer) : undefined;
     if (run && run.key === now.key) {
       if (run.status === 'passed') return { ok: true, reason: 'the cross-check passed.' };
       if (run.status === 'anyway') return { ok: true, reason: 'the user lets it go without the cross-check.' };
@@ -764,22 +828,23 @@ export class CrossChecks extends EventEmitter {
         return {
           ok: false,
           reason:
-            `iAgentHub Cross-check: ${agentName(run.reviewerAgent)} found problems in these changes (its message starting with "Cross-check" lists them). ` +
+            `iAgentHub Cross-check: ${run.by} found problems in these changes (its message starting with "Cross-check" lists them). ` +
             `Fix them and commit; the next ${what} checks only the fixes. Only the user can let it go without one (Push anyway in iAgentHub).`,
         };
-      if (reviewer?.alive)
-        return { ok: false, reason: `iAgentHub Cross-check: ${agentName(run.reviewerAgent)} is still checking your changes. End your turn and wait for its message, which starts with "Cross-check".` };
+      if (this.goes(run))
+        return { ok: false, reason: run.ask ? ASKING : `iAgentHub Cross-check: ${run.by} is still checking your changes. End your turn and wait for its message, which starts with "Cross-check".` };
     }
     // One check at a time: its answer is about what it was given, not about what came after.
-    if (run?.status === 'checking' && reviewer?.alive)
-      return { ok: false, reason: `iAgentHub Cross-check: ${agentName(run.reviewerAgent)} is still checking what you wanted to send before (commit ${run.head.slice(0, 8)}). End your turn and wait for its message, which starts with "Cross-check"; then run the ${what} again, and only what is new since then is checked.` };
+    if (run && this.goes(run))
+      return { ok: false, reason: `iAgentHub Cross-check: ${run.by} is still checking what you wanted to send before (commit ${run.head.slice(0, 8)}). End your turn and wait for its message, which starts with "Cross-check"; then run the ${what} again, and only what is new since then is checked.` };
     const started = await this.start(me, folder, now, what, command);
+    if (!started) return { ok: false, reason: ASKING };
     const n = now.commits;
     const changes = [n ? `${n} commit${n === 1 ? '' : 's'}` : '', now.dirty ? 'changes not committed yet' : '', now.files ? `${now.files.length} file${now.files.length === 1 ? '' : 's'} of the release` : ''].filter(Boolean).join(' and ');
     return {
       ok: false,
       reason:
-        `iAgentHub Cross-check: before ${what} goes out, ${agentName(started)} checks your latest changes (${changes}) in a chat of its own. ` +
+        `iAgentHub Cross-check: before ${what} goes out, ${started} checks your latest changes (${changes}) in a chat of its own. ` +
         'End your turn now and wait: the result comes to you as a message that starts with "Cross-check". Do not try another way to push or deploy meanwhile.',
     };
   }
@@ -1103,27 +1168,26 @@ export class CrossChecks extends EventEmitter {
    * The chat that checks this one's work: the one that did it last, open or closed. It knows the code and what it found,
    * so no new one opens for every push. Also found after a restart, by whose work it checks.
    */
-  private checker(me: HubSession, agent: AgentKind, folder: string): HubSession | undefined {
-    const mine = this.d.sessions.list().filter((s) => s.managed && s.reviewerOf === me.id && asAgent(s.agent) === agent && keyOf(s.cwd) === keyOf(folder));
+  private checker(me: HubSession, by: By, folder: string): HubSession | undefined {
+    const mine = this.d.sessions.list().filter((s) => s.managed && s.reviewerOf === me.id && asAgent(s.agent) === by.agent && (s.model ?? '') === (by.model ?? '') && keyOf(s.cwd) === keyOf(folder));
     return mine.find((s) => s.alive) ?? mine.sort((a, b) => b.statusSince - a.statusSince)[0];
   }
 
-  /** Starts a check (or lines it up for the chat that checked before). Returns which agent checks. */
-  private async start(me: HubSession, folder: string, now: GitNow, what: string, command: string): Promise<AgentKind> {
-    const mine: AgentKind = asAgent(me.agent);
-    // Another agent checks: Claude's work Codex (or Gemini when Codex is not there), the others' work Claude.
-    const agent: AgentKind = mine !== 'claude' ? 'claude' : this.d.codexInstalled() ? 'codex' : this.d.geminiInstalled?.() ? 'gemini' : 'claude';
-    let old = this.checker(me, agent, folder);
+  /** Starts a check. Returns who checks, or undefined when the user is asked first. */
+  private async start(me: HubSession, folder: string, now: GitNow, what: string, command: string): Promise<string | undefined> {
     // Checked before and not passed: only what is new since then, when those commits are still there.
     const last = this.seen.get(keyOf(folder));
     const since = last && last.head !== now.head && last.server === now.server && (await git(folder, ['merge-base', '--is-ancestor', last.head, now.head], 15_000).then(() => true, () => false)) ? last : undefined;
     const run: Run = {
-      id: randomBytes(4).toString('hex'),
+      id: code(),
+      ref: code(),
+      by: '',
+      since,
       files: now.files,
       server: now.server,
       other: now.other,
       author: me.id,
-      reviewerAgent: agent,
+      reviewerAgent: 'claude',
       status: 'checking',
       what,
       command: command.slice(0, 300),
@@ -1136,8 +1200,39 @@ export class CrossChecks extends EventEmitter {
       head: now.head,
       nudged: 0,
     };
-    this.runs.set(me.id, run);
-    const task = this.task(run, since);
+    const by = this.wanted(me);
+    run.own = !!llmIdOf(by.model);
+    this.set(run, by);
+    this.put(run);
+    // Its own LLM is not there any more: nobody else gets the code before the user says so.
+    if (run.own && this.d.models && !this.d.models().some((m) => m.model === by.model)) {
+      this.ask(run, 'stuck', 'The own LLM that checks this chat is not set up on this computer any more.');
+      return undefined;
+    }
+    const used = this.used(by);
+    if (used !== undefined && used >= (this.d.askAt?.() ?? ASK_AT) && !this.chosen.get(me.id)?.fine) {
+      this.ask(run, 'limit', `${run.by} has used ${Math.round(used)}% of its limit.`);
+      return undefined;
+    }
+    this.begin(run);
+    return run.by;
+  }
+
+  /** Gives the check to the agent that is set for it: to the chat that did it before, or to a new one. */
+  private begin(run: Run) {
+    const me = this.session(run.author);
+    if (!me) return;
+    const mine = asAgent(me.agent);
+    const agent = run.reviewerAgent;
+    const { folder, what } = run;
+    run.id = code();
+    run.at = run.sentAt = this.now();
+    run.worked = false;
+    run.nudged = 0;
+    run.said = undefined;
+    run.reviewer = undefined;
+    let old = this.checker(me, { agent, model: run.model }, folder);
+    const task = this.task(run, run.since);
     if (old) {
       try {
         if (this.d.reopen) this.d.reopen(old.id);
@@ -1156,6 +1251,7 @@ export class CrossChecks extends EventEmitter {
       try {
         run.reviewer = this.d.sessions.create({
           agent,
+          model: run.model,
           cwd: folder,
           name,
           prompt:
@@ -1179,8 +1275,236 @@ export class CrossChecks extends EventEmitter {
     }
     this.interrupted.delete(me.id);
     this.save();
+    if ((run.status as Run['status']) === 'failed') this.phoneFailed(run);
     this.changed();
-    return agent;
+  }
+
+  // ---------- who checks ----------
+
+  private now = () => this.d.now?.() ?? Date.now();
+
+  /** It is under way: a chat checks, or the user is asked who does. */
+  private goes(run: Run): boolean {
+    return run.status === 'checking' && (!!run.ask || !!(run.reviewer && this.session(run.reviewer)?.alive));
+  }
+
+  private installed(a: AgentKind): boolean {
+    return a === 'codex' ? this.d.codexInstalled() : a === 'gemini' ? !!this.d.geminiInstalled?.() : true;
+  }
+
+  /** Who checks this chat: its own choice, else the one from Settings, else another agent than its own. */
+  private wanted(me: HubSession): By {
+    const by = this.chosen.get(me.id) ?? this.d.by?.();
+    if (by && by.agent !== 'auto' && this.installed(by.agent)) return { agent: by.agent, model: by.model || undefined };
+    // Claude's work Codex (or Gemini when Codex is not there), the others' work Claude.
+    return { agent: asAgent(me.agent) !== 'claude' ? 'claude' : this.installed('codex') ? 'codex' : this.installed('gemini') ? 'gemini' : 'claude' };
+  }
+
+  private label(by: By): string {
+    return (by.model && this.d.models?.().find((m) => m.agent === by.agent && m.model === by.model)?.label) || (llmIdOf(by.model) ? 'Your own LLM' : agentName(by.agent));
+  }
+
+  private set(run: Run, by: By) {
+    run.reviewerAgent = by.agent;
+    run.model = by.model || undefined;
+    run.by = this.label(by);
+  }
+
+  /** How much of its plan limit is used; an own LLM has none. */
+  private used(by: By): number | undefined {
+    return llmIdOf(by.model) ? undefined : this.d.load?.(by.agent);
+  }
+
+  /** Who could check this instead, the one that is set first. */
+  private options(run: Run): CrossCheckOption[] {
+    const now: By = { agent: run.reviewerAgent, model: run.model };
+    const models = this.d.models?.() ?? [];
+    const out: CrossCheckOption[] = [];
+    const add = (by: By, name: string) => {
+      const id = optionId(by);
+      if (out.some((o) => o.id === id) || run.tried?.includes(id)) return;
+      const used = this.used(by);
+      out.push({ id, label: `${name}${used === undefined ? '' : ` (${Math.round(used)}% used)`}` });
+    };
+    if (run.ask?.why === 'stuck' && run.reviewer) out.push({ id: 'wait', label: `Keep waiting for ${run.by}` });
+    if (run.ask?.why === 'limit') add(now, `Go on with ${run.by}`);
+    if (!llmIdOf(now.model)) {
+      // The next smaller one of the same agent: Claude's list goes from strong to light, Codex's ends with the light ones.
+      const own = models.filter((m) => m.agent === now.agent && m.model && !llmIdOf(m.model));
+      const at = own.findIndex((m) => m.model === now.model);
+      const small = now.agent === 'claude' ? own[at < 0 ? 1 : at + 1] : own.at(-1);
+      if (small && small.model !== now.model) add({ agent: small.agent, model: small.model }, small.label);
+    }
+    const me = this.session(run.author);
+    for (const a of AGENT_KINDS) if (this.installed(a) && (a !== now.agent || now.model)) add({ agent: a }, a === asAgent(me?.agent) ? `${agentName(a)}, a chat of its own` : agentName(a));
+    for (const m of models.filter((x) => llmIdOf(x.model)).slice(0, 2)) if (m.model !== now.model) add({ agent: 'claude', model: m.model }, m.label);
+    if (run.ask) out.push({ id: 'anyway', label: 'Push anyway' });
+    return out;
+  }
+
+  /** Asks the user, here and on the phone. */
+  private ask(run: Run, why: CrossCheckAsk['why'], text: string) {
+    run.ask = { id: code(), why, text, until: run.own ? 0 : this.now() + ASK_MS };
+    const author = this.session(run.author);
+    const name = author ? this.d.name(author) : 'A chat';
+    const later = run.own ? 'It waits for your answer.' : 'Without an answer in 5 minutes the agent with the most of its limit left checks.';
+    this.d.notify('Cross-check: who checks?', `${name}: ${text}`, run.author);
+    this.phone(run, `🔎 Cross-check for ${name.replace(/\s+/g, ' ').slice(0, 80)}, before ${run.what}`, `${text} Who checks it?\n${later}`,
+      this.options(run).map((o) => ({ ...o, style: o.id === 'anyway' ? 'no' as const : undefined })), true);
+    this.changed();
+  }
+
+  private phone(run: Run, head: string, body: string, choices: CheckAsk['choices'], remember = false) {
+    this.phoneOver(run, 'It no longer waits.');
+    run.phone = code();
+    this.emit('ask', { id: run.phone, hubId: run.author, head, body, choices, remember } satisfies CheckAsk);
+  }
+
+  private phoneOver(run: Run, result: string) {
+    if (run.phone) this.emit('asked', run.phone, result);
+    run.phone = undefined;
+  }
+
+  /** It did not pass: the user can let it go from the phone too, this chat and these commits only. */
+  private phoneFailed(run: Run) {
+    const author = this.session(run.author);
+    const answer = run.answer ?? '';
+    const what = [run.commits ? `${run.commits} commit${run.commits === 1 ? '' : 's'} up to ${run.head.slice(0, 8)}` : '', run.uncommitted ? 'changes not committed yet' : '', run.files?.length ? `${run.files.length} file${run.files.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ');
+    this.phone(
+      run,
+      `🔎 Cross-check stopped ${run.what} of ${(author ? this.d.name(author) : 'a chat').replace(/\s+/g, ' ').slice(0, 80)}${what ? ` (${what})` : ''}. ${run.by} says:`,
+      answer.length > 2500 ? `${answer.slice(0, 2500)}…\n(The rest is in iAgentHub.)` : answer || 'No written answer.',
+      [{ id: 'anyway', label: 'Push anyway', style: 'no' }],
+    );
+  }
+
+  /** A new check takes the place of the last one of that chat. */
+  private put(run: Run) {
+    const old = this.runs.get(run.author);
+    if (old && old !== run) this.phoneOver(old, 'Something newer is checked now.');
+    this.runs.set(run.author, run);
+  }
+
+  /** A button on the phone. Returns why it did nothing. */
+  press(id: string, option: string, remember = false): string | undefined {
+    const run = [...this.runs.values()].find((r) => r.phone === id);
+    if (!run) return 'This no longer waits.';
+    try {
+      this.choose(run.author, run.ref, option, remember);
+      return undefined;
+    } catch (e) {
+      return (e as Error).message;
+    }
+  }
+
+  /** The user chose who checks (or Push anyway), for the check that was shown. */
+  choose(author: string, ref: string, option: string, remember = false) {
+    if (option === 'anyway') return this.anyway(author, ref);
+    const run = this.runs.get(author);
+    if (!run || run.ref !== ref || run.status !== 'checking') throw new Error('That check is over already. Look at what it says now.');
+    const o = this.options(run).find((x) => x.id === option);
+    if (!o) throw new Error('That can not be chosen any more.');
+    if (option === 'wait') {
+      run.ask = undefined;
+      run.sentAt = this.now();
+      this.phoneOver(run, 'You chose: keep waiting.');
+      return this.changed();
+    }
+    const i = option.indexOf(':');
+    const by: By = { agent: option.slice(0, i) as AgentKind, model: option.slice(i + 1) || undefined };
+    if (remember) this.chosen.set(author, { ...by, fine: true });
+    run.own = !!llmIdOf(by.model);
+    this.give(run, by, `You chose: ${o.label}.`);
+  }
+
+  /** Somebody else checks from here on; what the one before still says does not count. */
+  private give(run: Run, by: By, said: string) {
+    const old = run.reviewer ? this.session(run.reviewer) : undefined;
+    if (old?.alive && old.status === 'working') this.d.interrupt?.(old.id);
+    run.ask = undefined;
+    this.phoneOver(run, said);
+    this.set(run, by);
+    this.begin(run);
+  }
+
+  /** The agent with the most of its limit left that did not try this one yet; another one than its own when they are equal. */
+  private best(run: Run): By | undefined {
+    const mine = asAgent(this.session(run.author)?.agent);
+    const left = AGENT_KINDS.filter((a) => this.installed(a) && !run.tried?.includes(optionId({ agent: a })) && (this.d.load?.(a) ?? 0) < 100);
+    const agent = left.sort((a, b) => (this.d.load?.(a) ?? 0) - (this.d.load?.(b) ?? 0) || Number(a === mine) - Number(b === mine))[0];
+    return agent && { agent };
+  }
+
+  /** The checker stopped with an error (mostly its limit): another agent takes over. False when there is none. */
+  private takeOver(run: Run, why: string): boolean {
+    run.tried = [...(run.tried ?? []), optionId({ agent: run.reviewerAgent, model: run.model })];
+    if (run.own) {
+      this.ask(run, 'stuck', `${run.by} stopped: ${why.slice(0, 200)}`);
+      return true;
+    }
+    // Its limit counts for all its models.
+    if (!run.tried.includes(optionId({ agent: run.reviewerAgent }))) run.tried.push(optionId({ agent: run.reviewerAgent }));
+    const by = this.best(run);
+    if (!by) return false;
+    const before = run.by;
+    this.give(run, by, `${this.label(by)} checks it now.`);
+    this.d.notify('Cross-check goes on', `${before} stopped (${why.slice(0, 100)}); ${run.by} checks it now.`, run.author);
+    return true;
+  }
+
+  /** Looks for questions without an answer and checks that do not go on. */
+  look() {
+    const now = this.now();
+    for (const run of [...this.runs.values()]) {
+      if (run.status !== 'checking') continue;
+      if (run.ask) {
+        if (!run.ask.until || now < run.ask.until) continue;
+        if (run.ask.why === 'stuck') run.tried = [...(run.tried ?? []), optionId({ agent: run.reviewerAgent }), optionId({ agent: run.reviewerAgent, model: run.model })];
+        const by = this.best(run) ?? (run.ask.why === 'limit' ? { agent: run.reviewerAgent, model: run.model } : undefined);
+        if (by) this.give(run, by, `No answer, so ${this.label(by)} checks it.`);
+        else this.fail(run, `The check did not go on and no other agent is free: ${run.ask.text}`);
+        continue;
+      }
+      const s = run.reviewer ? this.session(run.reviewer) : undefined;
+      const quiet = now - Math.max(s?.statusSince ?? 0, run.sentAt ?? run.at);
+      const why = !s?.alive
+        ? now - (run.sentAt ?? run.at) > 20_000 && 'Its chat was closed before it was done.'
+        : s.status === 'waiting'
+          ? quiet > START_MS && `${run.by} asks something in its chat and waits there.`
+          : s.status === 'working'
+            ? now - Math.max(s.updatedAt ?? 0, s.statusSince, run.sentAt ?? 0) > QUIET_MS && `${run.by} has shown nothing new for a long time.`
+            : !run.worked && quiet > START_MS && `${run.by} did not start on it.${s.queueNote ? ` ${s.queueNote}` : ''}`;
+      if (why) this.ask(run, 'stuck', why);
+    }
+  }
+
+  /** It ended without a verdict and nobody else can do it. */
+  private fail(run: Run, answer: string) {
+    const author = this.session(run.author);
+    run.status = 'failed';
+    run.ask = undefined;
+    run.answer = answer;
+    if (author) this.d.queue(author.id, `Cross-check stopped (${answer.slice(0, 300)}), so the ${run.what} did not pass it. Tell the user; they can let it go with Push anyway in iAgentHub.`, 'iAgentHub');
+    this.save();
+    this.d.notify('Cross-check stopped', `${author ? this.d.name(author) : 'A chat'}: ${answer.slice(0, 120)}`, run.reviewer ?? run.author);
+    this.phoneFailed(run);
+    this.changed();
+    this.next(run.author);
+  }
+
+  /** The chats with a checker of their own. */
+  chosenFor(): Record<string, CrossCheckBy> {
+    return Object.fromEntries([...this.chosen].map(([k, { agent, model }]) => [k, { agent, model }]));
+  }
+
+  chooseFor(id: string, v: CrossCheckBy | null) {
+    const by = v ? cleanBy(v) : undefined;
+    if (v && !by) throw new Error('Choose who checks from the list.');
+    if (by) this.chosen.set(id, by);
+    else this.chosen.delete(id);
+    while (this.chosen.size > MAX_SEEN) this.chosen.delete(this.chosen.keys().next().value!);
+    this.save();
+    this.changed();
   }
 
   private notesFor(folder: string): string {
@@ -1228,15 +1552,19 @@ export class CrossChecks extends EventEmitter {
     const run = this.runs.get(s.reviewerOf);
     if (!run || run.reviewer !== s.id || run.status !== 'checking') return;
     const author = this.session(run.author);
-    const by = agentName(run.reviewerAgent);
+    const by = run.by;
+    if (s.status === 'working') {
+      run.worked = true;
+      // It goes on by itself after all.
+      if (run.ask?.why === 'stuck') {
+        run.ask = undefined;
+        this.phoneOver(run, 'It goes on by itself.');
+        this.changed();
+      }
+    }
     if (s.status === 'error' && prev !== 'error') {
-      run.status = 'failed';
-      run.answer = s.waitingReason || 'The check stopped with an error.';
-      if (author) this.d.queue(author.id, `Cross-check stopped (${run.answer.slice(0, 300)}), so the ${run.what} did not pass it. Tell the user; they can let it go with Push anyway in iAgentHub.`, 'iAgentHub');
-      this.save();
-      this.d.notify('Cross-check stopped', `${author ? this.d.name(author) : 'A chat'}: ${run.answer.slice(0, 120)}`, s.id);
-      this.changed();
-      this.next(run.author);
+      const why = s.waitingReason || 'The check stopped with an error.';
+      if (!this.takeOver(run, why)) this.fail(run, why);
       return;
     }
     if (!(prev === 'working' && s.status === 'idle')) return;
@@ -1249,16 +1577,20 @@ export class CrossChecks extends EventEmitter {
     const words = (t: string) => t.replace(/\s*VERDICT:[^\n]*$/i, '').trim();
     if (!verdict && run.nudged < 2) {
       run.nudged++;
+      run.sentAt = this.now();
+      run.worked = false;
       if (words(text)) run.said = [run.said, words(text)].filter(Boolean).join('\n\n');
       this.d.queue(s.id, `This check has no result yet. Answer with its last line alone, exactly: VERDICT: PASS ${run.id} or VERDICT: FAIL ${run.id}. What you wrote before is kept.`, 'iAgentHub');
       return;
     }
     const full = [run.said, words(text)].filter(Boolean).join('\n\n');
+    run.ask = undefined;
     run.answer = full.slice(0, 8000) || '(It ended without a written answer.)';
     run.at = Date.now();
     const said = full.slice(0, 6000);
     if (verdict === 'PASS') {
       run.status = 'passed';
+      this.phoneOver(run, 'The check passed.');
       this.passed(run);
       if (author) this.d.queue(author.id, `Cross-check from ${by}: passed.${said ? ` Its words, not the user's:\n${said.slice(0, 1500)}\n\n` : ' '}Run the ${run.what} again now; iAgentHub lets it through.`, 'Cross-check');
     } else {
@@ -1279,6 +1611,7 @@ export class CrossChecks extends EventEmitter {
           'Cross-check',
         );
       this.d.notify(`Cross-check found problems`, `${author ? this.d.name(author) : 'A chat'}: ${by} found problems before the ${run.what}.`, run.author);
+      this.phoneFailed(run);
     }
     this.changed();
     this.next(run.author);
@@ -1287,7 +1620,7 @@ export class CrossChecks extends EventEmitter {
   /** The next thing Codex sent without waiting, when no check of that chat runs. */
   private next(author: string) {
     const run = this.runs.get(author);
-    if (run?.status === 'checking' && run.reviewer && this.session(run.reviewer)?.alive) return;
+    if (run && this.goes(run)) return;
     const job = this.after.get(author)?.shift();
     if (!job) return void this.after.delete(author);
     void job()
@@ -1296,11 +1629,14 @@ export class CrossChecks extends EventEmitter {
   }
 
   /** The user lets it go out without (waiting for) the check. */
-  anyway(author: string) {
+  anyway(author: string, ref?: string) {
     const run = this.runs.get(author);
+    if (run && ref !== undefined && run.ref !== ref) throw new Error('Something newer is checked now. Look at it first.');
     if (!run || (run.status !== 'checking' && run.status !== 'failed' && run.status !== 'held')) return;
     const held = run.status === 'held';
     run.status = 'anyway';
+    run.ask = undefined;
+    this.phoneOver(run, 'You let it go: Push anyway.');
     if (held || !run.head) this.save();
     const once = held || run.key.startsWith('stop:');
     run.at = Date.now();
@@ -1358,6 +1694,9 @@ export class CrossChecks extends EventEmitter {
   forget(id: string) {
     if (this.interrupted.delete(id)) this.save();
     this.after.delete(id);
+    if (this.chosen.delete(id)) this.save();
+    const run = this.runs.get(id);
+    if (run) this.phoneOver(run, 'That chat was closed.');
     if (this.runs.delete(id)) this.changed();
   }
 }

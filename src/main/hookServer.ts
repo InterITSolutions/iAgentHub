@@ -35,6 +35,8 @@ export type HookHandlers = {
   onMonitoring?: (c: AccessCall & { method?: string }) => Promise<{ status: number; text: string }>;
   /** An agent reading or adding the project's notes (/notes, /notes/delete), or reading its other chats (/notes/chats, /notes/chat). */
   onNotes?: (c: AccessCall & { method: string }) => Promise<{ status: number; text: string }>;
+  /** A chat with an own LLM that has only OpenAI's API (/llm/<id>/...): answers by itself. */
+  onLlm?: (req: http.IncomingMessage, res: http.ServerResponse, route: string) => Promise<void>;
   /** Claude Code's status line report; the answer is the text it shows. */
   onStatusLine?: (body: string) => string;
 };
@@ -68,6 +70,14 @@ export function startHookServer(h: HookHandlers): Promise<{ ok: boolean; error?:
       const isNotes = route === '/notes' || route === '/notes/delete' || route === '/notes/chats' || route === '/notes/projects' || route === '/notes/chat';
       // Browsers send an Origin header; Claude's curl does not. A web page must never reach these.
       const fromPage = !!req.headers.origin;
+      if (route.startsWith('/llm/') && h.onLlm && ALLOWED_HOSTS.has(req.headers.host ?? '') && !fromPage) {
+        h.onLlm(req, res, route).catch((e: Error) => {
+          console.error('[llm]', e.message);
+          if (!res.headersSent) res.writeHead(500);
+          res.end();
+        });
+        return;
+      }
       if (
         !ALLOWED_HOSTS.has(req.headers.host ?? '') ||
         fromPage ||

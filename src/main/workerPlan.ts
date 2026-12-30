@@ -71,7 +71,9 @@ export function windowsOperation(action: 'install' | 'remove', exe: string, sid:
 export function linuxUnit(exe: string, uid: string, backend: string) {
   checkIdentity('linux', uid);
   if (!path.posix.isAbsolute(exe) || /[\x00-\x1f]/.test(exe)) throw new Error('Use an installed executable.');
-  const store: Record<string, string> = { gnome_libsecret: 'gnome-libsecret', kwallet: 'kwallet', kwallet5: 'kwallet5', kwallet6: 'kwallet6' };
+  const store: Record<string, string> = { gnome_libsecret: 'gnome-libsecret', kwallet: 'kwallet', kwallet5: 'kwallet5', kwallet6: 'kwallet6',
+    // A server without a key store: iAgentHub seals with its own key file (web/vault.ts), never with Chromium's fixed key.
+    vault: 'basic' };
   if (!Object.hasOwn(store, backend)) throw new Error(keyStoreError);
   const quoted = '"' + exe.replace(/["\\]/g, '\\$&').replaceAll('%', '%%').replaceAll('$', '$$$$') + '"';
   return [

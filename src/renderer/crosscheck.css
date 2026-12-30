@@ -19,3 +19,38 @@
 .badge.role-ro { color: var(--waiting, #e0af68); }
 .role-library-title { display: flex; align-items: center; gap: 8px; margin-top: 18px; }
 .role-library-title .btn { margin-left: auto; }
+
+.xc-select {
+  max-width: 230px;
+  height: 26px;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--ink-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+/* The question of who checks takes a row of its own. */
+.xc-bar:has(.xc-choices) { flex-wrap: wrap; }
+.xc-bar > .xc-choices {
+  flex: 0 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.xc-keep,
+.group-menu-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.group-menu-check {
+  justify-content: space-between;
+  padding: 5px 10px;
+}
+.group-menu-check .xc-select {
+  max-width: 128px;
+}

@@ -36,6 +36,10 @@ const MAX_LOOKS = 6;
 const WAIT_MS = 4 * 60_000;
 const IDLE_MS = 30 * 60_000;
 
+const OPENING = 'You are the main conversation of iAgentHub on the phone of its user';
+/** Its own conversations are not chats of the user. */
+export const isPhoneMain = (firstPrompt?: string) => !!firstPrompt?.startsWith(OPENING);
+
 const RULES =
   'You are the main conversation of iAgentHub on the phone of its user (Telegram or Discord). The user has many chats with coding agents (Claude, Codex, Gemini) in several projects, and talks to you about all of them. ' +
   'You do no work in projects yourself and you have no tools here: every command and file is refused, so do not try. iAgentHub does these for you when you write them as lines of your answer:\n' +

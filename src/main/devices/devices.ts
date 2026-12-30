@@ -8,7 +8,7 @@ import fsp from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { safeStorage } from 'electron';
+import { safeStorage } from '../keystore';
 import { chatFolder, chatInput, chatView, localPath, message, type ChatHost } from './remoteChats';
 import { asPaste } from '../../shared/paste';
 import type { AccessRequest, AgentKind, DevicePeer, DevicesState, HubSession, RemoteChat, RemoteChatAction, RemoteChatStart, RemoteChatView, RemoteWrap, TeamWrapView, SyncOptions } from '../../shared/types';
@@ -140,8 +140,10 @@ export interface AskThere {
   title: string;
   message: string;
   detail: string;
+  /** The last one is "no": closing the question counts as that. */
   buttons: string[];
   checkboxLabel?: string;
+  checkboxChecked?: boolean;
 }
 export type ControlChat = { id: string; name: string; agent: AgentKind; status: HubSession['status']; cwd: string; atShell: boolean; /** It asks something that is answered only there. */ locked?: boolean };
 /** Where the chats of another computer show: each is allowed there on its own. */
@@ -1569,10 +1571,12 @@ export class DeviceManager extends EventEmitter {
         const clip = (v: unknown, n: number) => String(v ?? '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').slice(0, n);
         const buttons = Array.isArray(a.buttons) ? (a.buttons as unknown[]).slice(0, 3).map((b) => clip(b, 40)).filter(Boolean) : [];
         if (buttons.length < 2) throw new Error('Bad question.');
-        return this.askHook(this.peer(peerId)?.name ?? 'the other computer', chat.name, {
+        const r = await this.askHook(this.peer(peerId)?.name ?? 'the other computer', chat.name, {
           title: clip(a.title, 80), message: clip(a.message, 600), detail: clip(a.detail, 4000), buttons,
-          checkboxLabel: a.checkboxLabel ? clip(a.checkboxLabel, 120) : undefined,
+          checkboxLabel: a.checkboxLabel ? clip(a.checkboxLabel, 120) : undefined, checkboxChecked: a.checkboxChecked === true,
         });
+        // Says that a box ticked from the start was shown so; earlier versions did not know that.
+        return { ...r, ticked: true };
       }
       case 'control-write':
       case 'control-say': {
@@ -2166,9 +2170,9 @@ export class DeviceManager extends EventEmitter {
     this.askedThere.add(chatId);
     this.pushChat(chatId);
     try {
-      const r = await this.request<{ response?: unknown; checkboxChecked?: unknown }>(l, 'chat-ask', { chat: chatId, ...q }, timeout);
+      const r = await this.request<{ response?: unknown; checkboxChecked?: unknown; ticked?: unknown }>(l, 'chat-ask', { chat: chatId, ...q }, timeout);
       const response = Number(r?.response);
-      return { response: Number.isInteger(response) ? response : -1, checkboxChecked: r?.checkboxChecked === true };
+      return { response: Number.isInteger(response) ? response : -1, checkboxChecked: r?.checkboxChecked === true || (q.checkboxChecked === true && r?.ticked !== true) };
     } finally {
       this.askedThere.delete(chatId);
       this.pushChat(chatId);

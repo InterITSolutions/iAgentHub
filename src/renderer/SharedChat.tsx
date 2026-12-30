@@ -4,6 +4,7 @@ import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
 import { errorText, hub, isMac } from './api';
 import { useDictationEnds } from './Dictation';
 import { useUnsent } from './unsent';
+import { UnsentFailed } from './UnsentFailed';
 import './sharedchat.css';
 
 /** Who a message that was not sent yet is for, by shared chat and the chat it was written in. */
@@ -53,14 +54,16 @@ export function SharedChatBar({
   const toggle = (a: AgentKind) => setTo((t) => (t.includes(a) ? (t.length > 1 ? t.filter((x) => x !== a) : t) : [...t, a]));
   const everyone = inChat.length > 1 && chosen.length === inChat.length;
   const names = (l: AgentKind[]) => l.map((a) => AGENT_LABEL[a]).join(l.length > 2 ? ', ' : ' and ');
+  const say = (t: string) => hub.chatSay(chat.id, everyone ? 'all' : chosen, t);
   const send = async () => {
     if (!chosen.length) return;
     // Not sent: the text is in the box again, for the same agents.
     recipients.set(key, to);
-    await message.send((t) => hub.chatSay(chat.id, everyone ? 'all' : chosen, t)).catch((e) => onError(errorText(e)));
+    await message.send(say).catch((e) => onError(errorText(e)));
   };
   return (
     <div className="shared-chat">
+      <UnsentFailed message={message} how={say} />
       <div className="shared-chat-top">
         <span className="shared-chat-who">
           Shared chat with{' '}

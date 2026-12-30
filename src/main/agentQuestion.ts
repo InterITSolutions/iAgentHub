@@ -21,8 +21,11 @@ const EMPTY = /^[\s│┃─━╭╮╰╯└┘┌┐├┤▀▄█▌▏_-]*
 const HINT = /\b(?:enter|esc|ctrl|tab|shift|shortcuts|tokens|context)\b|[↑↓⏎]|\d%/i;
 
 /** What can stand right below an input: nothing, its border, the next answer of a list, or its keys. Anything else can be more of a draft. */
-function endsInput(next: string | undefined): boolean {
-  return next === undefined || /^\s*(?:[│┃]\s*[│┃]?\s*)?$/.test(next) || /^\s*[╭╰└┌├]?[─━▀▄]{3,}/.test(next) || /^[\s│┃]*[1-9][.)]\s/.test(next) ||
+function endsInput(next: string | undefined, choice?: string): boolean {
+  // A numbered row is the next answer only below an answer of the same list; below anything else it can be a draft ("1. first do this").
+  const n = /^[\s│┃]*([1-9])[.)]\s/.exec(next ?? '')?.[1];
+  if (n) return !!choice && Number(n) === Number(choice) + 1;
+  return next === undefined || /^\s*(?:[│┃]\s*[│┃]?\s*)?$/.test(next) || /^\s*[╭╰└┌├]?[─━▀▄]{3,}/.test(next) ||
     /\b(?:enter|esc|tab|ctrl[+-]\w|shift[+-]tab) (?:to|for|again)\b|\? for shortcuts|[↑↓⏎⏵]/i.test(next);
 }
 
@@ -120,7 +123,7 @@ function typedInto(lines: string[], text: string, choice?: string): { lines: str
   // The number belongs to the list only when it stood there before; otherwise it is the draft of someone.
   if (!p || later(p.r1) || INPUT.exec(lines[p.r0].slice(0, p.c0))?.[1] !== choice) return undefined;
   // A row right below it can be the rest of a draft.
-  if (!endsInput(lines[p.r1 + 1])) return undefined;
+  if (!endsInput(lines[p.r1 + 1], choice)) return undefined;
   return { lines: without(lines, p), first: p.r0, last: p.r1 };
 }
 
@@ -242,10 +245,11 @@ export class AgentQuestionScreen {
   /** The input at the bottom has no text: at most a hint. */
   empty(): boolean {
     const at = this.lines.findLastIndex((l) => HAS_INPUT.test(l));
-    if (at < 0 || this.lines.slice(at).some((l) => PASTED.test(l)) || !endsInput(this.lines[at + 1])) return false;
+    if (at < 0 || this.lines.slice(at).some((l) => PASTED.test(l))) return false;
     const head = /^[\s│┃]*[❯›▶▸➜>]\s*(?:[1-9][.)](?=\s))?/.exec(this.lines[at])![0];
     // A number alone is only a list when its answer stands behind it.
     const list = /[.)]$/.test(head) && this.lines[at].slice(head.length).trim();
+    if (!endsInput(this.lines[at + 1], list ? /([1-9])[.)]$/.exec(head)?.[1] : undefined)) return false;
     const from = list ? head.length : /^[\s│┃]*./.exec(this.lines[at])![0].length;
     return (/^\s*[│┃]/.test(this.lines[at]) ? /^\s*[│┃]?\s*$/ : /^\s*$/).test(this.solid[at].slice(from));
   }

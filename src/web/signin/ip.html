@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Open by domain name · iAgentHub</title>
+    <link rel="stylesheet" href="./signin.css" />
+  </head>
+  <body>
+    <main class="card" aria-labelledby="ip-title">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect x="2.5" y="2.5" width="23" height="23" rx="6" stroke="currentColor" stroke-width="2" />
+          <path d="M8.5 11.5 12 14l-3.5 2.5M14.5 17h5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span class="brand-name">iAgentHub</span>
+      </div>
+
+      <h1 id="ip-title">Open iAgentHub by its domain name</h1>
+      <div class="warn-box">
+        Signing in requires a passkey. Browsers only allow passkeys on a domain name with <strong>https</strong>, never on a bare IP address.
+      </div>
+      <ol class="ways">
+        <li>
+          <strong>Through your domain (recommended)</strong>
+          <p>Put a reverse proxy with TLS in front of the server and open the <code>https://</code> address you configured in <code>iagenthub --web-setup</code>.</p>
+        </li>
+        <li>
+          <strong>Through an SSH tunnel</strong>
+          <p>Forward the port from your computer to the server, for example <code>ssh -L 47880:127.0.0.1:47880 user@server</code>, and open <code>http://localhost:47880</code>.</p>
+        </li>
+      </ol>
+      <p class="foot">This browser rule protects passkeys and cannot be weakened.</p>
+    </main>
+  </body>
+</html>

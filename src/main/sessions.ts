@@ -100,6 +100,8 @@ interface Entry {
   codexUnpack?: { id: string; size: number };
   /** Waiting on a question Codex shows in the terminal (approval, folder trust). */
   codexAsk?: boolean;
+  /** It asks whether to use a smaller model: no work follows its answer. */
+  codexModelAsk?: boolean;
   /** Messages Codex got in this run, as its conversation file shows them. */
   codexPrompts?: number;
   /** Messages Claude got in this run, as its UserPromptSubmit hook tells them. */
@@ -1865,6 +1867,37 @@ export class SessionManager extends EventEmitter {
   }
 
   /**
+   * Near its limit Codex asks whether to go on with a smaller model, and tells nobody: a message typed then would choose
+   * an answer. In a Cross-check its model stays; in any other chat the user is asked. False while it still asks.
+   */
+  private async codexFree(e: Entry, proc: pty.IPty): Promise<boolean> {
+    if (e.meta.status !== 'idle' || !e.size || e.size.cols > 500 || e.size.rows > 200) return true;
+    // Nothing of it in what came last: no need to read the screen.
+    if (!/keep\s*current\s*model/i.test(stripAnsi(e.buffer.slice(-20_000)))) return true;
+    const typed = e.typed;
+    const screen = new AgentQuestionScreen(e.size.cols, e.size.rows, undefined, () => {});
+    try {
+      screen.write(e.buffer);
+      for (let i = 0; i < 30 && !screen.settled; i++) await new Promise((r) => setTimeout(r, 100));
+      if (!screen.settled || e.typed !== typed || e.proc !== proc) return false;
+      const q = screen.question();
+      const keep = q ? q.choices.findIndex((c) => /^keep current model$/i.test(c.trim())) + 1 : 0;
+      if (!q || !keep) return true;
+      if (!e.meta.reviewerOf) {
+        e.codexAsk = true;
+        e.codexModelAsk = true;
+        this.setStatus(e, 'waiting', { waitingReason: 'Asking you a question' });
+        return false;
+      }
+      e.typed = (e.typed ?? 0) + 1;
+      proc.write(String(keep));
+      return false;
+    } finally {
+      screen.dispose();
+    }
+  }
+
+  /**
    * Codex on Windows takes a paste in key by key, and an Enter that comes while it still does becomes a new line, so a
    * long message stayed in its input. Enter waits until its screen has been quiet for a moment, and is pressed again
    * when Codex did not start on it. If it still does not start, the text counts as typed and not sent: it is not typed
@@ -1873,6 +1906,7 @@ export class SessionManager extends EventEmitter {
   private async sayCodex(e: Entry, proc: pty.IPty, text: string, allowed: () => boolean, again: boolean): Promise<boolean> {
     const typed = e.typed;
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    if (!(await this.codexFree(e, proc)) || e.typed !== typed || !allowed()) return false;
     const id = e.meta.id;
     const from = e.offset;
     const before = e.codexPrompts ?? 0;
@@ -2077,7 +2111,8 @@ export class SessionManager extends EventEmitter {
     if (e.codexAsk && (data.includes('\r') || /^[yYnNaA12]$/.test(data) || data === '\x1b')) {
       e.codexAsk = false;
       e.codexMute = Date.now() + 3000;
-      const backToIdle = data === '\x1b' || /^[nN]$/.test(data) || /trust|sign in/i.test(e.meta.waitingReason ?? '');
+      const backToIdle = data === '\x1b' || !!e.codexModelAsk || /^[nN]$/.test(data) || /trust|sign in/i.test(e.meta.waitingReason ?? '');
+      e.codexModelAsk = false;
       if (e.meta.status === 'waiting') this.setStatus(e, backToIdle ? 'idle' : 'working', { waitingReason: undefined, activity: backToIdle ? undefined : e.meta.activity });
     }
     // Answering a question Gemini showed on screen.

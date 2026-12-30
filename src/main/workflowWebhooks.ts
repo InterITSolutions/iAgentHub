@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
-import { safeStorage } from 'electron';
+import { safeStorage } from './keystore';
 import { defaultWebhooks, type WebhookSettings, type WebhookState } from '../shared/workflowTriggers';
 import type { RunTrigger } from './workflowRunner';
 

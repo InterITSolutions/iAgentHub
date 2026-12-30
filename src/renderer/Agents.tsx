@@ -1,3 +1,4 @@
+import { AUTO, CheckerSelect } from './CrossCheck';
 import { useEffect, useRef, useState } from 'react';
 import type { AgentKind, CodexState, Prefs, ToolState } from '../shared/types';
 import { errorText, hub } from './api';
@@ -394,8 +395,7 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
         <div className="set-text">
           <div className="set-title">Check each other before anything goes out</div>
           <div className="set-desc">
-            Before an agent pushes to Git, makes a release or deploys, another agent checks its latest changes: Codex checks Claude's (Gemini when Codex is not
-            installed, Claude when neither is), and Claude checks Codex's and Gemini's. The check opens as a chat named Cross-check under the one it checks, only reads, and what it finds
+            Before an agent pushes to Git, makes a release or deploys, another agent checks its latest changes. The check opens as a chat named Cross-check under the one it checks, only reads, and what it finds
             goes back to the agent that wrote the code. The same chat is used for every check of that work, and after a fix it looks only at the fix. Only commands that really push, release or
             deploy are held. In a team the workers report to the manager, and only the manager sends the work out. You can let one go with Push anyway.
           </div>
@@ -404,6 +404,41 @@ export function AgentsPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
           <Toggle checked={!!prefs.crossCheck} onChange={(v) => onPrefs({ crossCheck: v })} label="Cross-check" />
         </div>
       </div>
+      {prefs.crossCheck && (
+        <>
+          <div className="set-row">
+            <div className="set-text">
+              <div className="set-title">Who checks</div>
+              <div className="set-desc">
+                Auto: Codex checks Claude's work (Gemini when Codex is not installed, Claude when neither is), and Claude checks Codex's and Gemini's. Another agent mostly finds more than a second chat of the same one.
+                With an own LLM the code goes to no other agent unless you say so. One chat can have a checker of its own: right-click it, then Cross-check by.
+              </div>
+            </div>
+            <div className="set-ctl">
+              <CheckerSelect value={prefs.crossCheckBy?.agent === 'auto' ? undefined : prefs.crossCheckBy} first={AUTO} label="Who checks" onChange={(by) => onPrefs({ crossCheckBy: by ?? { agent: 'auto' } })} />
+            </div>
+          </div>
+          <div className="set-row">
+            <div className="set-text">
+              <div className="set-title">Ask me when the checker is near its limit</div>
+              <div className="set-desc">
+                Before a check starts, when the agent used this much of its 5-hour or weekly limit, you choose: go on, a smaller model, another agent or an own LLM. The question also comes to Telegram and Discord when approving is on there.
+                Without an answer in 5 minutes the agent with the most of its limit left checks, and when one stops in the middle, another takes over.
+              </div>
+            </div>
+            <div className="set-ctl">
+              <select className="xc-select" aria-label="Ask when this much of the limit is used" value={prefs.crossCheckLimit ?? 80} onChange={(e) => onPrefs({ crossCheckLimit: Number(e.target.value) })}>
+                {[50, 60, 70, 80, 90, 95].map((n) => (
+                  <option key={n} value={n}>
+                    At {n}%
+                  </option>
+                ))}
+                <option value={100}>Only when it is used up</option>
+              </select>
+            </div>
+          </div>
+        </>
+      )}
       <ul className="set-list">
         <li>Claude and Gemini are stopped by iAgentHub until the check passes. Codex has no such hook: it is told to ask iAgentHub first, and if it pushes without asking, the check runs right after and you get a notice.</li>
         <li>Chats that are already open learn about it the next time they start; until then Claude and Gemini are still stopped, and Codex is checked after it pushes.</li>

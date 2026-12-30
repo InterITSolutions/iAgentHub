@@ -8,7 +8,7 @@ import { WorkflowStore } from './workflowStore';
 import { WorkflowRunner } from './workflowRunner';
 import { WorkflowTriggerManager } from './workflowTriggers';
 import type { WebhookSettings, WorkflowTriggers } from '../shared/workflowTriggers';
-import type { Workflow, RemoteChatAction, RemoteChatStart, AccessState, CreateOptions, DataChunk, HooksState, HubSession, NewChatOptions, Prefs, ResumeOptions, SoundKind } from '../shared/types';
+import type { CrossCheckBy, Workflow, RemoteChatAction, RemoteChatStart, AccessState, CreateOptions, DataChunk, HooksState, HubSession, NewChatOptions, Prefs, ResumeOptions, SoundKind } from '../shared/types';
 import { git, gitCommit, gitDiff, gitInit, gitPush, gitState } from './git';
 import { gitCommitDetails, gitCommitDiff, gitHistory } from './gitHistory';
 import { checkFolder, makeFolder } from './newFolder';
@@ -28,12 +28,13 @@ function readFileFor(p: string): FileContent {
 }
 import { startHookServer, type AccessCall, type Guarded, type HookPayload, type HookHandlers } from './hookServer';
 import { AccessManager, guardToolUse } from './access';
-import { CrossChecks } from './crosscheck';
+import { CrossChecks, ASK_AT, cleanBy, type CheckAsk } from './crosscheck';
 import { cronCreateGuard, dueMessage, listForChat, parsePlan, schedulesPrompt, withoutContext } from './agentschedules';
 import { claude, GoogleManager, mailWithSignature } from './google';
 import { MicrosoftManager, codexMailPrompt, microsoftGuard } from './microsoft';
 import { Autopilot } from './autopilot';
-import { confirmRoute, routeAgent, RouterAvailability, type RouterResult } from './agentRouter';
+import { bridge } from './openaiBridge';
+import { confirmRoute, limitUsed, routeAgent, RouterAvailability, type RouterResult } from './agentRouter';
 import { RouterHistoryStore } from './routerHistory';
 import { chatAgent, cleanRouterPrefs } from '../shared/router';
 import { UndoStore } from './undo';
@@ -53,8 +54,8 @@ import { registerStats } from './stats';
 import { PromptStore } from './prompts';
 import { RoleStore, cleanRole } from './roles';
 import { TelegramManager } from './telegram';
-import type { NewChatAsk, PhoneHandlers } from './phones';
-import { PhoneMain } from './phoneMain';
+import type { NewChatAsk, PastChat, PhoneHandlers } from './phones';
+import { isPhoneMain, PhoneMain } from './phoneMain';
 import { DiscordManager } from './discord';
 import { Dictation } from './dictation';
 import { SPEECH_SERVICE_EMAIL } from '../shared/speechService';
@@ -98,6 +99,7 @@ import { askDesktop, installQuestions, routeAccess } from './workerApprovals';
 import { worker, engine } from './workerRuntime';
 import * as runtime from './workerRuntime';
 import * as service from './workerService';
+import { openVault, runWebCommand, startWeb, webCommand, webFiles } from './web/run';
 import { Link, routeIpc, type Handlers } from './workerLink';
 
 let client: Link | undefined;
@@ -777,6 +779,8 @@ function cleanPrefs(patch: Partial<Prefs>, allowed: (keyof Prefs)[]): Partial<Pr
   if ('restoreMode' in c && !['ask', 'auto', 'off'].includes(String(c.restoreMode))) delete c.restoreMode;
   if ('geminiApprovals' in c && !['ask', 'read', 'all'].includes(String(c.geminiApprovals))) delete c.geminiApprovals;
   if ('limitHandover' in c && !['off', 'auto', 'claude', 'codex', 'gemini'].includes(String(c.limitHandover)) && !llmIdOf(String(c.limitHandover))) delete c.limitHandover;
+  if ('crossCheckBy' in c) c.crossCheckBy = cleanBy(c.crossCheckBy);
+  if ('crossCheckLimit' in c && !(Number.isInteger(c.crossCheckLimit) && Number(c.crossCheckLimit) >= 10 && Number(c.crossCheckLimit) <= 100)) delete c.crossCheckLimit;
   if ('notifyWhen' in c && !['chat', 'away'].includes(String(c.notifyWhen))) delete c.notifyWhen;
   if ('notifyEvents' in c) {
     const s = c.notifyEvents as Record<string, unknown> | undefined;
@@ -1024,7 +1028,10 @@ registerMediaScheme();
 const QUIT_FOR_UPDATE = '--quit-for-update';
 const quitForUpdate = process.argv.includes(QUIT_FOR_UPDATE);
 
-if ((!worker && !app.requestSingleInstanceLock({ quitForUpdate })) || quitForUpdate) {
+if (webCommand) {
+  // A command in the terminal of a server, next to the copy that runs: no window, no chats.
+  void app.whenReady().then(runWebCommand).then((code) => app.exit(code), () => app.exit(1));
+} else if ((!worker && !app.requestSingleInstanceLock({ quitForUpdate })) || quitForUpdate) {
   app.quit();
 } else {
   app.on('second-instance', (_e, argv, data) => {
@@ -1150,6 +1157,7 @@ async function attachWindow() {
 }
 
 async function init() {
+  openVault();
   if (!worker && service.installed()) return attachWindow();
   const key = worker ? await service.workerKey() : undefined;
   const hooks: HookHandlers = { onEvent: () => {} };
@@ -1284,6 +1292,7 @@ async function init() {
       return true;
     },
     waits: (id) => imonAsks.has(id) || access.isPending(id),
+    choose: (id, option, remember) => (crossChecks ? crossChecks.press(id, option, remember) : 'This no longer waits.'),
     answerOk: (runId, step, yes) => {
       try {
         runner.answerOk(runId, step, yes);
@@ -1306,19 +1315,29 @@ async function init() {
     },
     answerQuestion: (id, question, choice) => manager.answerQuestion(id, question, choice, () => !remoteApproval(id)),
     stop: (id) => !controlId(id) && manager.interrupt(id),
-    reopen: async (id) => {
-      const s = manager.list().find((x) => x.id === id && x.managed);
-      if (!s) return false;
-      if (!s.alive) manager.restart(id, 140, 38);
-      for (let i = 0; i < 120; i++) {
-        const now = manager.list().find((x) => x.id === id);
-        if (!now?.alive) return false;
-        if (now.status === 'idle' && !manager.atShell(id)) return true;
-        // It asks something first (whether the folder is trusted, a sign-in): the user answers that, the text waits.
-        if (now.status === 'waiting' || now.status === 'error') return false;
-        await new Promise((r) => setTimeout(r, 500));
-      }
-      return false;
+    reopen: reopenChat,
+    past: async () => {
+      const all = manager.list();
+      const known = new Set(all.map((s) => String(s.claudeSessionId).toLowerCase()));
+      const project = (cwd: string) => (inFolder(cwd, noProjectDir()) ? undefined : path.basename(cwd));
+      const old = await listHistory();
+      const mine: PastChat[] = all.filter((s) => s.managed && !s.alive && !s.phoneMain && !s.reviewerOf)
+        .map((s) => ({ key: s.id, name: displayName(s), project: project(s.cwd), agent: asAgent(s.agent), at: s.updatedAt, about: s.lastPrompt, last: s.lastAssistant ?? s.summary }));
+      // Removed from the list, or from a terminal: the conversation is still there.
+      const others: PastChat[] = old.filter((h) => !known.has(h.sessionId.toLowerCase()) && !isPhoneMain(h.firstPrompt) && !convList.isHidden(h.agent, h.sessionId, h.mtime))
+        .map((h) => ({ key: `h:${h.sessionId}`, name: h.title || h.firstPrompt || path.basename(h.cwd), project: project(h.cwd), agent: asAgent(h.agent), at: h.mtime, about: h.lastPrompt, last: h.summary }));
+      return [...mine, ...others].sort((a, b) => b.at - a.at);
+    },
+    openPast: async (key) => {
+      let id = key;
+      if (key.startsWith('h:')) {
+        const h = (await listHistory()).find((x) => x.sessionId === key.slice(2));
+        if (!h) throw new Error('it is not there any more.');
+        if (manager.list().some((s) => !s.managed && s.alive && s.claudeSessionId === h.sessionId)) throw new Error('it is open in a terminal.');
+        id = manager.resume({ agent: h.agent, claudeSessionId: h.sessionId, cwd: h.cwd, cols: 140, rows: 38 });
+      } else if (!manager.list().some((s) => s.id === key && s.managed)) throw new Error('it is not there any more.');
+      const ready = await reopenChat(id);
+      return { id, ready };
     },
     startIn: (folder, agent, task, files) => phoneStart(folder, agent, task, files),
     giveFiles: async (id, files) => {
@@ -1707,9 +1726,15 @@ async function init() {
     geminiInstalled: () => geminiInstalled,
     ask: (a, openerId) => askOpenChat(a, openerId),
     reopen: (id) => reopenForMessage(id),
+    goesOn: (id) => autopilot.pause(id, false),
   });
   crossChecks = new CrossChecks({
     enabled: () => !!prefs.data.crossCheck,
+    by: () => prefs.data.crossCheckBy,
+    askAt: () => prefs.data.crossCheckLimit ?? ASK_AT,
+    load: (agent) => limitUsed(usage.state(), agent),
+    models: () => teams.models(),
+    interrupt: (id) => manager.interrupt(id),
     sessions: manager,
     reopen: (id) => reopenForMessage(id),
     file: path.join(hubDir, 'crosscheck.json'),
@@ -1741,6 +1766,15 @@ async function init() {
       n.on('close', () => liveNotifications.delete(n));
       n.show();
     },
+  });
+  // Letting work out without a check, or choosing who checks, is a decision of the user like a server approval: same setting, same rules.
+  crossChecks.on('ask', (a: CheckAsk) => {
+    void telegram.askChoice(a, anyFocused());
+    void discord.askChoice(a, anyFocused());
+  });
+  crossChecks.on('asked', (id: string, result: string) => {
+    telegram.closeChoice(id, result);
+    discord.closeChoice(id, result);
   });
   crossChecks.on('changed', (c) => {
     devices.chatsChanged();
@@ -1843,7 +1877,7 @@ async function init() {
           reason: /create_draft$/i.test(tool) ? 'iAgentHub: this saves a Gmail draft with your signature.' : 'iAgentHub: this sends an email with your signature. Check the recipients, subject and text first.',
           updatedInput: mail,
         };
-      const g = guardToolUse(p, [...service.protectedWorkerFiles(), ...access.protectedFiles(), ...(imon?.protectedFiles() ?? []), ...['telegram.json', 'discord.json'].map((f) => path.join(storage.hubDataDir, f)), triggerFile, triggerFile + '.tmp'], [
+      const g = guardToolUse(p, [...service.protectedWorkerFiles(), ...webFiles(), ...access.protectedFiles(), ...(imon?.protectedFiles() ?? []), ...['telegram.json', 'discord.json'].map((f) => path.join(storage.hubDataDir, f)), triggerFile, triggerFile + '.tmp'], [
         ...['prefs.json', 'phone-main.json', 'teams.json', 'chats.json', 'conversations.json', 'workflows.json', 'schedules.json', 'roles.json'].map((f) => path.join(storage.hubDataDir, f)),
         localRuns, localTriggers,
       ]);
@@ -1888,6 +1922,7 @@ async function init() {
     }),
     onSchedules: (c) => handleSchedules(c),
     onNotes: (c) => handleNotes(c),
+    onLlm: (req, res, route) => bridge(req, res, route, (id) => llms.bridgeTarget(id)),
     onReview: async (c) => {
       const v = c.headers['x-iagenthub-review'];
       const token = String((Array.isArray(v) ? v[0] : v) ?? '').trim();
@@ -2015,6 +2050,16 @@ async function init() {
       if (accessWaiting.size || guardAsks.size) waitingOnDesktop('An iAgentHub request');
     });
     hooks.ready = true;
+    try {
+      const web = await startWeb(engine!, (line) => console.log(line));
+      if (web) {
+        runtime.listenWeb(web.desktop);
+        app.once('will-quit', () => void web.stop());
+      }
+    } catch (e) {
+      // Chats, schedules and the phone go on without the page.
+      console.error('[web] not started:', (e as Error).message);
+    }
     if (takeReopen()) reopenAll();
     service.recordStart();
     return;
@@ -2327,7 +2372,7 @@ function wireMainComputer() {
       type: 'question', title: q.title, message: q.message,
       detail: `${q.detail}\n\nThis chat runs on ${from}; you started it from here ("${chatName}").`,
       buttons: q.buttons, defaultId: cancel, cancelId: cancel, noLink: true,
-      ...(q.checkboxLabel ? { checkboxLabel: q.checkboxLabel } : {}),
+      ...(q.checkboxLabel ? { checkboxLabel: q.checkboxLabel, checkboxChecked: q.checkboxChecked === true } : {}),
     }, () => true, 30 * 60_000);
   };
   devices.control = {
@@ -3111,6 +3156,22 @@ function askMonitoringChange(a: MonitoringChangeAsk): Promise<MonitoringChoice> 
   });
 }
 
+/** Opens a closed chat of this computer; false when it did not come up, or asks something first. */
+async function reopenChat(id: string): Promise<boolean> {
+  const s = manager.list().find((x) => x.id === id && x.managed);
+  if (!s) return false;
+  if (!s.alive) manager.restart(id, 140, 38);
+  for (let i = 0; i < 120; i++) {
+    const now = manager.list().find((x) => x.id === id);
+    if (!now?.alive) return false;
+    if (now.status === 'idle' && !manager.atShell(id)) return true;
+    // It asks something first (whether the folder is trusted, a sign-in): the user answers that, the text waits.
+    if (now.status === 'waiting' || now.status === 'error') return false;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return false;
+}
+
 /** One chat asks to open another: the user decides. Several questions wait their turn. */
 let askChain: Promise<unknown> = Promise.resolve();
 
@@ -3132,11 +3193,15 @@ function waitingOnDesktop(kind: string) {
 async function askForChat(chatId: string, options: Electron.MessageBoxOptions, current: () => boolean, servers = false, timeout?: number) {
   if (devices?.startedBy(chatId, servers)) {
     try {
+      // There, closing the question answers its last button, so "no" goes last.
+      const labels = options.buttons ?? ['OK', 'No'];
+      const no = options.cancelId ?? 1;
+      const order = [...labels.keys()].filter((i) => i !== no).concat(no);
       const r = await devices.askStarter(chatId, {
         title: options.title ?? '', message: options.message, detail: options.detail ?? '',
-        buttons: options.buttons ?? ['OK', 'No'], checkboxLabel: options.checkboxLabel,
+        buttons: order.map((i) => labels[i]), checkboxLabel: options.checkboxLabel, checkboxChecked: options.checkboxChecked,
       });
-      return current() && r.response >= 0 ? r : { response: options.cancelId ?? 1, checkboxChecked: false };
+      return current() && order[r.response] !== undefined ? { ...r, response: order[r.response] } : { response: no, checkboxChecked: false };
     } catch (e) {
       // Not allowed there (any more), gone, or an older version: asked here.
       console.error('[devices] could not ask on the computer that started the chat', e);
@@ -3673,17 +3738,20 @@ function registerIpc() {
     });
   }
   const ipcMain = routeIpc(nativeIpc, engine, client);
-  ipcMain.handle('hub:info', () => ({
+  const info = () => ({
     platform: process.platform,
     home: os.homedir(),
     version: app.getVersion(),
     lastCwd: uiPrefs().lastCwd,
     projectsRoot: (windowPrefs ?? fullPrefs()).projectsRoot,
     gpu: gpuHardware(),
-  }));
+  });
+  ipcMain.handle('hub:info', info);
+  // A window asks its own process; a browser has only this one.
+  engine?.set('hub:info', info);
   ipcMain.handle('hub:prefs', () => fullPrefs());
   ipcMain.handle('hub:setPrefs', (_e, patch: Partial<Prefs>) => {
-    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'notifyEvents', 'notifyWhen', 'sounds', 'fontSize', 'restoreMode', 'restoreContinue', 'setupSeen', 'defaultAgent', 'checkUpdates', 'phoneMain', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'limitHandover', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'openAtLogin', 'background', 'autoStart', 'routerPreferences'];
+    const allowed: (keyof Prefs)[] = ['projectsRoot', 'notifications', 'notifyEvents', 'notifyWhen', 'sounds', 'fontSize', 'restoreMode', 'restoreContinue', 'setupSeen', 'defaultAgent', 'checkUpdates', 'phoneMain', 'accessAgents', 'collapsedGroups', 'claudeChrome', 'claudeTrust', 'geminiApprovals', 'limitHandover', 'terminalGpu', 'overviewIntro', 'activeOnly', 'crossCheck', 'crossCheckBy', 'crossCheckLimit', 'openAtLogin', 'background', 'autoStart', 'routerPreferences'];
     const clean = cleanPrefs(patch ?? {}, allowed);
     if (worker) delete clean.openAtLogin;
     prefs.set(clean);
@@ -4016,6 +4084,9 @@ function registerIpc() {
   ipcMain.handle('hub:mergeBranch', (_e, id: string) => mergeBranch(inst(id)));
   ipcMain.handle('hub:removeCopy', (_e, id: string, force: boolean) => removeCopy(inst(id), !!force));
   ipcMain.handle('hub:codexLogin', () => codexLogin(log));
+  // A window signs in on its own; for a browser this process does it, with a code (openPage.ts).
+  engine?.set('hub:codexLogin', () => codexLogin(log));
+  engine?.set('hub:githubLogin', () => githubLogin(log));
   ipcMain.handle('hub:github', () => github());
   ipcMain.handle('hub:githubLogin', () => githubLogin(log));
   ipcMain.handle('hub:githubLogout', () => githubLogout());
@@ -4327,14 +4398,14 @@ function registerIpc() {
       { agent: 'claude', root: PROJECTS_DIR },
       { agent: 'codex', root: path.join(CODEX_HOME, 'sessions') },
     ],
-  }));
+  }), send);
   ipcMain.handle('hub:daily', (_e, day: string) => dailyOf(String(day)));
   ipcMain.handle('hub:dailyText', async (_e, day: string) => dailyText(await dailyOf(String(day))));
   ipcMain.handle('hub:llms', () => llms.all());
   ipcMain.handle('hub:llmSave', (_e, input: OwnLlmInput) => llms.save((input ?? {}) as OwnLlmInput));
   ipcMain.handle('hub:llmRemove', (_e, id: string) => llms.remove(String(id ?? '')));
-  ipcMain.handle('hub:llmTest', (_e, input: { id?: string; baseUrl: string; model?: string; key?: string }) =>
-    llms.test({ id: typeof input?.id === 'string' ? input.id : undefined, baseUrl: String(input?.baseUrl ?? ''), model: typeof input?.model === 'string' ? input.model : undefined, key: typeof input?.key === 'string' ? input.key : undefined }),
+  ipcMain.handle('hub:llmTest', (_e, input: { id?: string; baseUrl: string; model?: string; key?: string; api?: string }) =>
+    llms.test({ id: typeof input?.id === 'string' ? input.id : undefined, baseUrl: String(input?.baseUrl ?? ''), model: typeof input?.model === 'string' ? input.model : undefined, key: typeof input?.key === 'string' ? input.key : undefined, api: input?.api === 'openai' || input?.api === 'anthropic' ? input.api : undefined }),
   );
   ipcMain.handle('hub:groups', () => groups.all());
   ipcMain.handle('hub:setGroupInfo', (_e, name: string, patch: unknown) => groups.set(String(name ?? ''), patch));
@@ -4414,7 +4485,14 @@ function registerIpc() {
   // The list of servers as last read (for their names); nothing is read again.
   ipcMain.handle('hub:accessNow', () => access.state(true));
   ipcMain.handle('hub:crossChecks', () => crossChecks?.list() ?? []);
-  ipcMain.handle('hub:crossCheckAnyway', (_e, author: string) => crossChecks?.anyway(String(author)));
+  ipcMain.handle('hub:crossCheckAnyway', (_e, author: string, ref?: string) => crossChecks?.anyway(String(author), ref === undefined ? undefined : String(ref)));
+  ipcMain.handle('hub:crossCheckChoose', (_e, author: string, ref: string, option: string, remember?: boolean) => crossChecks?.choose(String(author), String(ref), String(option), remember === true));
+  ipcMain.handle('hub:crossCheckChats', () => crossChecks?.chosenFor() ?? {});
+  ipcMain.handle('hub:setCrossCheckChat', (_e, id: string, by: CrossCheckBy | null) => {
+    if (!manager.list().some((s) => s.id === id && s.managed)) throw new Error('That chat is not there any more.');
+    crossChecks?.chooseFor(id, by);
+    return crossChecks?.chosenFor() ?? {};
+  });
 
   ipcMain.on('hub:selected', (e, id: string | null) => {
     selectedId = id;

@@ -1,4 +1,5 @@
-import { app, safeStorage } from 'electron';
+import { app } from 'electron';
+import { safeStorage } from './keystore';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
@@ -27,6 +28,8 @@ type Registration = {
   registered: boolean;
   login: boolean;
   hidden: boolean;
+  /** Set up on a server: the key file takes the place of the key store. */
+  vault?: boolean;
 };
 
 function read<T>(file: string) {
@@ -133,7 +136,7 @@ export async function install(login: boolean, hidden: boolean) {
   const sealed = safeStorage.encryptString(secret);
   if (safeStorage.decryptString(sealed) !== secret) throw new Error(keyStoreError);
   const cache = 'worker-session-' + randomBytes(16).toString('hex');
-  const r: Registration = { identity: id, cache, home: os.homedir(), sealed: sealed.toString('base64'), linger: false, registered: false, login, hidden };
+  const r: Registration = { ...(backend === 'vault' ? { vault: true } : {}), identity: id, cache, home: os.homedir(), sealed: sealed.toString('base64'), linger: false, registered: false, login, hidden };
   if (!windows) {
     for (const bin of ['xvfb-run', 'Xvfb', 'xauth']) {
       if (!fs.existsSync('/usr/bin/' + bin)) throw new Error('Install Xvfb and xauth first.');
@@ -201,6 +204,19 @@ export async function uninstall() {
   fs.rmSync(enrollment());
   return { login: entry.login, hidden: entry.hidden };
 }
+
+/** Whether the service was set up with the key file; asked before any key is opened. */
+export function usesVault(): boolean {
+  try {
+    return process.platform === 'linux' && read<Registration>(enrollment()).vault === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Linux only: with new settings of the web access. */
+export const restartJob = () => ctl('restart', unitName);
+export const stopJob = () => ctl('stop', unitName);
 
 export async function startJob() {
   const id = await identity();

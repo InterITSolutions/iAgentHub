@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { safeStorage } from 'electron';
+import { safeStorage } from './keystore';
 import { heard } from '../shared/heard';
 import type { DictationCheckStep, DictationRun, DictationSettings, DictationState, DictationStats } from '../shared/types';
 

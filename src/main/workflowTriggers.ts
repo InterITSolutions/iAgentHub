@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { safeStorage } from 'electron';
+import { safeStorage } from './keystore';
 import { defaultTriggers, defaultWebhooks, type TriggerView, type WorkflowTriggers, type WebhookSettings } from '../shared/workflowTriggers';
 import type { WorkflowState } from '../shared/types';
 import type { IMonitoringManager } from './imonitoring';

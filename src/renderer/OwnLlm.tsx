@@ -73,8 +73,8 @@ export function OwnLlmFacts({ short }: { short?: boolean }) {
         <ul>
           <li>How well it works depends on the model. It has to use tools, which Test checks; small models (7–14B) answer, but hardly change code well. Models made for code and tools work best, for example Qwen3-Coder, Devstral, DeepSeek or GLM.</li>
           <li>Claude Code sends long instructions: give the model a context of 64k tokens or more (Ollama: set OLLAMA_CONTEXT_LENGTH, for example to 65536).</li>
-          <li>The server has to speak Anthropic's Messages API. Ollama 0.14 or later, LM Studio, vLLM and llama.cpp do; for a server with only the OpenAI API, put LiteLLM in front of it.</li>
-          <li>Over the internet only https. The key is kept encrypted on this computer and never sent to your other computers; Claude Code gets it as a variable of its terminal, so commands it runs could read it.</li>
+          <li>The server needs one of two APIs: Anthropic's Messages API (Ollama 0.14 or later, LM Studio, vLLM, llama.cpp and some providers) or the usual OpenAI API (Chat Completions), which most providers have. iAgentHub translates the second one for Claude Code on this computer. Test finds out which one it is.</li>
+          <li>Over the internet only https. The key is kept encrypted on this computer and never sent to your other computers; Claude Code gets it as a variable of its terminal, so commands it runs could read it (not with the OpenAI API: there the key stays in iAgentHub).</li>
           <li>With an own LLM, Claude Code does not send updates, error reports or statistics to Anthropic.</li>
         </ul>
       </div>
@@ -82,7 +82,7 @@ export function OwnLlmFacts({ short }: { short?: boolean }) {
   );
 }
 
-type Draft = { id?: string; origBase?: string; name: string; baseUrl: string; model: string; smallModel: string; browser: boolean; contextTokens: string; key: string; keyTouched: boolean; hasKey: boolean };
+type Draft = { id?: string; origBase?: string; api?: 'openai' | 'anthropic'; name: string; baseUrl: string; model: string; smallModel: string; browser: boolean; contextTokens: string; key: string; keyTouched: boolean; hasKey: boolean };
 
 const blank = (): Draft => ({ name: '', baseUrl: 'http://localhost:11434', model: '', smallModel: '', browser: true, contextTokens: '65536', key: '', keyTouched: false, hasKey: false });
 
@@ -93,7 +93,7 @@ export function OwnLlmPanel() {
   return (
     <div className="setup">
       <p className="set-intro">
-        Use a model of your own, on this computer or on a server (Ollama, LM Studio, vLLM, llama.cpp, or a provider such as DeepSeek or Mistral). iAgentHub runs <b>Claude Code</b> with it in place of
+        Use a model of your own, on this computer or on a server (Ollama, LM Studio, vLLM, llama.cpp), or of a provider (OpenAI, OpenRouter, DeepSeek, Mistral and others with the OpenAI API). iAgentHub runs <b>Claude Code</b> with it in place of
         Anthropic's models, so it works wherever Claude does: in <b>New instance</b> (Model), in teams, workflows and shared chats, as a role's model, and as the agent that goes on when Claude reaches its usage limit.
       </p>
       <div className="prompt-list">
@@ -107,12 +107,13 @@ export function OwnLlmPanel() {
                   {l.name} <span className="badge">{l.model}</span>
                   <span className="badge">{Math.round((l.contextTokens ?? 65536) / 1024)}k</span>
                   {l.browser && <span className="badge">Browser</span>}
+                  {l.api === 'openai' && <span className="badge">OpenAI API</span>}
                   {l.hasKey && <span className="badge">Key</span>}
                 </div>
                 <div className="set-desc">{l.baseUrl}</div>
               </div>
               <div className="prompt-actions">
-                <button className="btn small ghost" onClick={() => setEdit({ id: l.id, origBase: l.baseUrl, name: l.name, baseUrl: l.baseUrl, model: l.model, smallModel: l.smallModel ?? '', browser: l.browser, contextTokens: String(l.contextTokens ?? 65536), key: '', keyTouched: false, hasKey: l.hasKey })}>
+                <button className="btn small ghost" onClick={() => setEdit({ id: l.id, api: l.api ?? 'anthropic', origBase: l.baseUrl, name: l.name, baseUrl: l.baseUrl, model: l.model, smallModel: l.smallModel ?? '', browser: l.browser, contextTokens: String(l.contextTokens ?? 65536), key: '', keyTouched: false, hasKey: l.hasKey })}>
                   Edit
                 </button>
                 <ConfirmButton label="Remove" confirmLabel="Remove?" danger className="small" onConfirm={() => void hub.llmRemove(l.id)} />
@@ -147,9 +148,9 @@ function LlmEditor({ d, onChange, onDone }: { d: Draft; onChange: (d: Draft) => 
     setTest(null);
     setError('');
     try {
-      const r = await hub.llmTest({ id: d.id, baseUrl: d.baseUrl, model: d.model || undefined, key: d.keyTouched ? d.key : undefined });
+      const r = await hub.llmTest({ id: d.id, baseUrl: d.baseUrl, api: d.api, model: d.model || undefined, key: d.keyTouched ? d.key : undefined });
       setTest(r);
-      if (!d.model && r.model) onChange({ ...d, model: r.model });
+      if ((!d.model && r.model) || (r.api && r.api !== d.api)) onChange({ ...d, model: d.model || r.model || '', api: r.api ?? d.api });
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -160,7 +161,7 @@ function LlmEditor({ d, onChange, onDone }: { d: Draft; onChange: (d: Draft) => 
     setSaving(true);
     setError('');
     try {
-      await hub.llmSave({ id: d.id, name: d.name, baseUrl: d.baseUrl, model: d.model, smallModel: d.smallModel || undefined, browser: d.browser, contextTokens: Number(d.contextTokens) || undefined, key: d.keyTouched ? d.key : undefined });
+      await hub.llmSave({ id: d.id, api: d.api, name: d.name, baseUrl: d.baseUrl, model: d.model, smallModel: d.smallModel || undefined, browser: d.browser, contextTokens: Number(d.contextTokens) || undefined, key: d.keyTouched ? d.key : undefined });
       onDone();
     } catch (e) {
       setError(errorText(e));
@@ -182,8 +183,16 @@ function LlmEditor({ d, onChange, onDone }: { d: Draft; onChange: (d: Draft) => 
       </label>
       <label className="field">
         <span>Server address</span>
-        <input value={d.baseUrl} spellCheck={false} onChange={(e) => set({ baseUrl: e.target.value })} placeholder="http://localhost:11434 or https://llm.example.com" />
-        <small className="muted">On this computer, for example Ollama http://localhost:11434 or LM Studio http://localhost:1234. On a server, its https address (FQDN). With or without /v1.</small>
+        <input value={d.baseUrl} spellCheck={false} onChange={(e) => set({ baseUrl: e.target.value, api: undefined })} placeholder="http://localhost:11434 or https://llm.example.com" />
+        <small className="muted">On this computer, for example Ollama http://localhost:11434 or LM Studio http://localhost:1234. On a server or at a provider, its https address, for example https://api.openai.com or https://openrouter.ai/api. With or without /v1.</small>
+      </label>
+      <label className="field">
+        <span>API</span>
+        <select value={d.api ?? ''} onChange={(e) => set({ api: (e.target.value || undefined) as Draft['api'] })}>
+          <option value="">Test finds out</option>
+          <option value="anthropic">Like Claude (Anthropic Messages API)</option>
+          <option value="openai">Like OpenAI (Chat Completions)</option>
+        </select>
       </label>
       <label className="field">
         <span>API key (optional)</span>

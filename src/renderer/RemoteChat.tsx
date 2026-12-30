@@ -3,6 +3,7 @@ import type { RemoteChat, RemoteChatAction, RemoteWrap } from '../shared/types';
 import { AgentBadge } from './Agents';
 import { dictateInto, useDictationEnds } from './Dictation';
 import { useUnsent } from './unsent';
+import { UnsentFailed } from './UnsentFailed';
 import { errorText, hub } from './api';
 import { ConfirmButton } from './ui';
 import { firstLine } from './util';
@@ -151,16 +152,19 @@ export function RemoteChatPane({ chat, top, onClose }: { chat?: RemoteChat; top?
     } finally { setBusy(false); }
   };
 
+  const say = async (text: string) => {
+    if (!chat) return;
+    await hub.remoteChatAction(chat.peerId, chat.id, 'say', text);
+    thread.add(text);
+  };
+
   const act = async (action: RemoteChatAction) => {
     if (!chat || busy) return;
     if (action === 'say') {
       setError('');
       box.current?.focus();
       await message
-        .send(async (text) => {
-          await hub.remoteChatAction(chat.peerId, chat.id, action, text);
-          thread.add(text);
-        })
+        .send(say)
         // The text is in the box again, with the reason under it.
         .catch(() => {});
       return;
@@ -255,6 +259,7 @@ export function RemoteChatPane({ chat, top, onClose }: { chat?: RemoteChat; top?
       </div>
 
       <footer className="rc-compose">
+        <UnsentFailed message={message} how={say} />
         <div className="rc-box">
           <textarea
             ref={box}

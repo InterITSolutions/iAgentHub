@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { shell } from 'electron';
+import { fromAfar, openPage } from './openPage';
 import type { CodexState, GithubState, RemoteInfo, SecretFinding, ToolState } from '../shared/types';
 import { git, gitState, resetGitCache } from './git';
 import { secretsIn } from './secrets';
@@ -142,9 +142,11 @@ export async function codexState(): Promise<CodexState> {
 export function codexLogin(log: (l: string) => void): Promise<CodexState> {
   const c = codexCommand();
   if (!c) return Promise.reject(new Error('Install Codex first.'));
+  // In a browser: with a code to type in. The usual way comes back to an address of this computer, which they can not reach.
+  const args = fromAfar() ? ['login', '--device-auth'] : ['login'];
   return new Promise((resolve, reject) => {
-    log('> codex login');
-    const p = spawn(c.file, ['login'], { windowsHide: true, shell: c.shell, env: { ...process.env, NO_COLOR: '1' } });
+    log(`> codex ${args.join(' ')}`);
+    const p = spawn(c.file, args, { windowsHide: true, shell: c.shell, env: { ...process.env, NO_COLOR: '1' } });
     let opened = false;
     let all = '';
     const onData = (b: Buffer) => {
@@ -156,7 +158,7 @@ export function codexLogin(log: (l: string) => void): Promise<CodexState> {
       if (url && !opened) {
         opened = true;
         setTimeout(() => {
-          if (p.exitCode === null) void shell.openExternal(url);
+          if (p.exitCode === null) void openPage(url);
         }, 2500);
       }
     };
@@ -283,7 +285,7 @@ export function githubLogin(log: (l: string) => void): Promise<GithubState> {
       if (code && !opened) {
         opened = true;
         log(`CODE:${code}`);
-        void shell.openExternal('https://github.com/login/device');
+        void openPage('https://github.com/login/device');
       }
       // gh may wait for Enter before it opens the browser itself.
       if (/press enter/i.test(s)) p.stdin.write('\n');

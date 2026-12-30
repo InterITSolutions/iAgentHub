@@ -1,0 +1,385 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import type http from 'node:http';
+
+/**
+ * Claude Code speaks Anthropic's Messages API. Many providers and servers have only OpenAI's Chat Completions API:
+ * this translates between the two, on this computer, under iAgentHub's local address (/llm/<id>). The provider's key
+ * stays in iAgentHub; the chat gets only a token that is good for nothing but this address.
+ */
+
+type Obj = Record<string, unknown>;
+export type BridgeTarget = { baseUrl: string; key?: string; token: string };
+
+const MAX_BODY = 64 * 1024 * 1024;
+const str = (v: unknown) => (typeof v === 'string' ? v : '');
+const list = (v: unknown): Obj[] => (Array.isArray(v) ? (v.filter((x) => x && typeof x === 'object') as Obj[]) : []);
+
+/** The address of a call: /v1 is added unless the provider's address has a version of its own (…/v1beta/openai, …/paas/v4). */
+export function openaiUrl(base: string, what: 'chat/completions' | 'models'): string {
+  const own = /\/v\d+[a-z]*(?:\/|$)/i.test(new URL(base).pathname);
+  return `${base.replace(/\/+$/, '')}${own ? '' : '/v1'}/${what}`;
+}
+
+/** OpenAI takes names of at most 64 letters, numbers, _ and -; tools of MCP servers can have longer ones. */
+function toolName(name: string): string {
+  if (/^[A-Za-z0-9_-]{1,64}$/.test(name)) return name;
+  return `${name.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 55)}_${createHash('sha256').update(name).digest('hex').slice(0, 8)}`;
+}
+
+const image = (b: Obj): Obj | undefined => {
+  const s = (b.source ?? {}) as Obj;
+  const url = s.type === 'base64' ? `data:${str(s.media_type) || 'image/png'};base64,${str(s.data)}` : str(s.url);
+  return url ? { type: 'image_url', image_url: { url } } : undefined;
+};
+
+const textOf = (content: unknown): string =>
+  typeof content === 'string' ? content : list(content).map((b) => (b.type === 'text' ? str(b.text) : b.type === 'document' ? '[A document that this model can not read.]' : '')).filter(Boolean).join('\n');
+
+/** A Messages request as a Chat Completions request, with the tool names to turn back. */
+export function toOpenai(a: Obj): { body: Obj; names: Map<string, string> } {
+  const messages: Obj[] = [];
+  const names = new Map<string, string>();
+  const system = textOf(a.system);
+  if (system) messages.push({ role: 'system', content: system });
+  for (const m of list(a.messages)) {
+    if (m.role === 'system') {
+      const t = textOf(m.content);
+      if (t) messages.push({ role: 'system', content: t });
+      continue;
+    }
+    if (typeof m.content === 'string') {
+      messages.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content });
+      continue;
+    }
+    const blocks = list(m.content);
+    if (m.role === 'assistant') {
+      const calls = blocks.filter((b) => b.type === 'tool_use').map((b) => ({ id: str(b.id), type: 'function', function: { name: toolName(str(b.name)), arguments: JSON.stringify(b.input ?? {}) } }));
+      const t = textOf(blocks);
+      // Its thinking belongs to another API and is left out.
+      if (t || calls.length) messages.push({ role: 'assistant', content: t || null, ...(calls.length ? { tool_calls: calls } : {}) });
+      continue;
+    }
+    // Answers of tools come right after the call, each a message of its own; they take only text.
+    const parts: Obj[] = [];
+    for (const b of blocks.filter((x) => x.type === 'tool_result')) {
+      const t = textOf(b.content);
+      const pics = Array.isArray(b.content) ? list(b.content).filter((x) => x.type === 'image').map(image).filter((x): x is Obj => !!x) : [];
+      messages.push({ role: 'tool', tool_call_id: str(b.tool_use_id), content: `${b.is_error ? 'Error: ' : ''}${t || (pics.length ? '(The picture follows.)' : '(no output)')}` });
+      parts.push(...pics);
+    }
+    for (const b of blocks) {
+      if (b.type === 'image') {
+        const p = image(b);
+        if (p) parts.push(p);
+      } else if (b.type !== 'tool_result') {
+        const t = textOf([b]);
+        if (t) parts.push({ type: 'text', text: t });
+      }
+    }
+    if (parts.length) messages.push({ role: 'user', content: parts.every((p) => p.type === 'text') ? parts.map((p) => p.text).join('\n') : parts });
+  }
+  // Tools with a type run on Anthropic's servers (web search); no other server has them.
+  const tools = list(a.tools).filter((t) => t.input_schema && typeof t.name === 'string').map((t) => {
+    const name = toolName(str(t.name));
+    names.set(name, str(t.name));
+    return { type: 'function', function: { name, description: str(t.description), parameters: t.input_schema } };
+  });
+  const choice = (a.tool_choice ?? {}) as Obj;
+  const body: Obj = { model: a.model, messages };
+  if (tools.length) {
+    body.tools = tools;
+    const c = choice.type === 'any' ? 'required' : choice.type === 'none' ? 'none' : choice.type === 'tool' ? { type: 'function', function: { name: toolName(str(choice.name)) } } : undefined;
+    if (c) body.tool_choice = c;
+  }
+  if (Number(a.max_tokens) > 0) body.max_tokens = a.max_tokens;
+  if (typeof a.temperature === 'number' && a.temperature !== 1) body.temperature = a.temperature;
+  if (typeof a.top_p === 'number') body.top_p = a.top_p;
+  if (Array.isArray(a.stop_sequences) && a.stop_sequences.length) body.stop = a.stop_sequences.slice(0, 4);
+  if (a.stream) {
+    body.stream = true;
+    body.stream_options = { include_usage: true };
+  }
+  return { body, names };
+}
+
+const newId = (p: string) => `${p}_${randomBytes(12).toString('hex')}`;
+
+function usageOf(u: unknown): Obj {
+  const x = (u ?? {}) as Obj;
+  const cached = Number(((x.prompt_tokens_details ?? {}) as Obj).cached_tokens) || 0;
+  return { input_tokens: Math.max(0, (Number(x.prompt_tokens) || 0) - cached), output_tokens: Number(x.completion_tokens) || 0, cache_read_input_tokens: cached, cache_creation_input_tokens: 0 };
+}
+
+const stopOf = (reason: string, calls: boolean) => (reason === 'length' ? 'max_tokens' : calls ? 'tool_use' : reason === 'content_filter' ? 'refusal' : 'end_turn');
+
+const inputOf = (args: unknown): Obj => {
+  if (args && typeof args === 'object') return args as Obj;
+  try {
+    const v = JSON.parse(str(args) || '{}') as unknown;
+    return v && typeof v === 'object' ? (v as Obj) : {};
+  } catch {
+    return {};
+  }
+};
+
+/** A whole Chat Completions answer as a Messages answer. */
+export function fromOpenai(j: Obj, model: string, names: Map<string, string>): Obj {
+  const c = list(j.choices)[0] ?? {};
+  const m = (c.message ?? {}) as Obj;
+  const content: Obj[] = [];
+  const t = textOf(m.content) || str(m.refusal);
+  if (t) content.push({ type: 'text', text: t });
+  for (const call of list(m.tool_calls)) {
+    const f = (call.function ?? {}) as Obj;
+    content.push({ type: 'tool_use', id: str(call.id) || newId('toolu'), name: names.get(str(f.name)) ?? str(f.name), input: inputOf(f.arguments) });
+  }
+  return { id: newId('msg'), type: 'message', role: 'assistant', model, content, stop_reason: stopOf(str(c.finish_reason), content.some((b) => b.type === 'tool_use')), stop_sequence: null, usage: usageOf(j.usage) };
+}
+
+/** Turns the pieces of a streamed answer into the events Claude Code expects, one block after the other. */
+export class Events {
+  private index = -1;
+  private open?: 'text' | number;
+  private calls = new Map<number, { id: string; name: string; args: string; sent: number; begun: boolean; done: boolean }>();
+  private reason = '';
+  private usage: unknown;
+  private ended = false;
+  /** Something of an answer came. */
+  any = false;
+
+  constructor(private send: (event: string, data: Obj) => void, private model: string, private names: Map<string, string>) {
+    send('message_start', { type: 'message_start', message: { id: newId('msg'), type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } } });
+  }
+
+  private close() {
+    if (this.open === undefined) return;
+    if (typeof this.open === 'number') this.calls.get(this.open)!.done = true;
+    this.send('content_block_stop', { type: 'content_block_stop', index: this.index });
+    this.open = undefined;
+  }
+
+  private start(what: 'text' | number, block: Obj) {
+    this.close();
+    this.open = what;
+    this.send('content_block_start', { type: 'content_block_start', index: ++this.index, content_block: block });
+  }
+
+  private flush(k: number) {
+    const c = this.calls.get(k)!;
+    if (!c.name) return;
+    if (!c.begun) {
+      c.begun = true;
+      this.start(k, { type: 'tool_use', id: c.id || newId('toolu'), name: this.names.get(c.name) ?? c.name, input: {} });
+    }
+    if (c.args.length > c.sent) {
+      this.send('content_block_delta', { type: 'content_block_delta', index: this.index, delta: { type: 'input_json_delta', partial_json: c.args.slice(c.sent) } });
+      c.sent = c.args.length;
+    }
+  }
+
+  chunk(j: Obj) {
+    if (j.usage) this.usage = j.usage;
+    const c = list(j.choices)[0];
+    if (!c) return;
+    this.any = true;
+    const d = (c.delta ?? {}) as Obj;
+    const t = str(d.content) || str(d.refusal);
+    if (t) {
+      if (this.open !== 'text') this.start('text', { type: 'text', text: '' });
+      this.send('content_block_delta', { type: 'content_block_delta', index: this.index, delta: { type: 'text_delta', text: t } });
+    }
+    for (const call of list(d.tool_calls)) {
+      const f = (call.function ?? {}) as Obj;
+      // Some servers send no index: a new id is a new call.
+      let k = typeof call.index === 'number' ? call.index : [...this.calls].find(([, x]) => x.id === call.id)?.[0] ?? (call.id ? this.calls.size : Math.max(0, this.calls.size - 1));
+      if (call.id && this.calls.get(k)?.id && this.calls.get(k)!.id !== call.id) k = Math.max(...this.calls.keys()) + 1;
+      const now = this.calls.get(k) ?? { id: '', name: '', args: '', sent: 0, begun: false, done: false };
+      this.calls.set(k, now);
+      now.id ||= str(call.id);
+      now.name ||= str(f.name);
+      now.args += typeof f.arguments === 'string' ? f.arguments : f.arguments ? JSON.stringify(f.arguments) : '';
+      // Only one block is open at a time: another call waits until this one is whole.
+      if (this.open === k || typeof this.open !== 'number') this.flush(k);
+    }
+    if (c.finish_reason) this.reason = str(c.finish_reason);
+  }
+
+  end() {
+    if (this.ended) return;
+    this.ended = true;
+    for (const [k, c] of this.calls) if (!c.done && this.open !== k) this.flush(k);
+    this.close();
+    const u = usageOf(this.usage);
+    this.send('message_delta', { type: 'message_delta', delta: { stop_reason: stopOf(this.reason, [...this.calls.values()].some((c) => c.begun)), stop_sequence: null }, usage: u });
+    this.send('message_stop', { type: 'message_stop' });
+  }
+
+  fail(message: string) {
+    if (this.ended) return;
+    this.ended = true;
+    this.send('error', { type: 'error', error: { type: 'api_error', message } });
+  }
+}
+
+const KIND: Record<number, string> = { 400: 'invalid_request_error', 401: 'authentication_error', 403: 'permission_error', 404: 'not_found_error', 413: 'request_too_large', 429: 'rate_limit_error', 529: 'overloaded_error' };
+
+/** What a server refuses in a request, so it is sent once more without it. False when there is nothing to change. */
+export function without(body: Obj, message: string): boolean {
+  const m = message.toLowerCase();
+  if (/max_completion_tokens/.test(m) && body.max_tokens !== undefined) {
+    body.max_completion_tokens = body.max_tokens;
+    delete body.max_tokens;
+    return true;
+  }
+  if (/max_(?:completion_|output_)?tokens|maximum.{0,30}output/.test(m) && !tooLong(m) && (body.max_tokens !== undefined || body.max_completion_tokens !== undefined)) {
+    delete body.max_tokens;
+    delete body.max_completion_tokens;
+    return true;
+  }
+  for (const k of ['stream_options', 'temperature', 'top_p', 'tool_choice', 'stop'])
+    if (body[k] !== undefined && new RegExp(`\\b${k}\\b`).test(m)) {
+      delete body[k];
+      return true;
+    }
+  return false;
+}
+
+/** The conversation is longer than the model takes: said the way Claude Code knows it, so it summarizes and goes on. */
+const tooLong = (m: string) => /context.{0,20}(?:length|window|size)|too many (?:input )?tokens|prompt is too long|input is too long/i.test(m);
+
+const messageOf = (text: string): string => {
+  try {
+    const j = JSON.parse(text) as Obj;
+    const e = (Array.isArray(j) ? (j[0] as Obj)?.error : j.error) as Obj | string | undefined;
+    return (typeof e === 'string' ? e : str(e?.message)) || str(j.message) || str(j.detail) || text;
+  } catch {
+    return text;
+  }
+};
+
+const same = (a: string, b: string) => {
+  const [x, y] = [a, b].map((s) => createHash('sha256').update(s).digest());
+  return timingSafeEqual(x, y);
+};
+
+/** What a server refused before, by its address and model, so it is not asked with it every time. */
+const learned = new Map<string, string[]>();
+
+/** Answers /llm/<id>/… for Claude Code. */
+export async function bridge(req: http.IncomingMessage, res: http.ServerResponse, route: string, target: (id: string) => BridgeTarget | undefined): Promise<void> {
+  const fail = (status: number, message: string, headers: Record<string, string> = {}) => {
+    if (res.headersSent) return void res.end();
+    res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
+    res.end(JSON.stringify({ type: 'error', error: { type: KIND[status] ?? 'api_error', message } }));
+  };
+  const m = /^\/llm\/([a-f0-9]{8})(\/.*)?$/.exec(route);
+  const t = m ? target(m[1]) : undefined;
+  const given = /^Bearer\s+(.+)$/i.exec(String(req.headers.authorization ?? ''))?.[1] ?? String(req.headers['x-api-key'] ?? '');
+  if (!m || !t || !given || !same(given, t.token)) return fail(401, 'iAgentHub: this address is only for the chats of its own LLM.');
+  if (req.method === 'HEAD' || req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return void res.end('{}');
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > MAX_BODY) return fail(413, 'The request is too large.');
+    chunks.push(c as Buffer);
+  }
+  let a: Obj;
+  try {
+    a = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Obj;
+  } catch {
+    return fail(400, 'The request is not valid JSON.');
+  }
+  if (m[2] === '/v1/messages/count_tokens') {
+    // Chat Completions has no such call: about four characters a token.
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return void res.end(JSON.stringify({ input_tokens: Math.ceil(JSON.stringify([a.system, a.messages, a.tools]).length / 4) }));
+  }
+  if (m[2] !== '/v1/messages') return fail(404, 'Not available.');
+
+  const { body, names } = toOpenai(a);
+  const model = str(a.model);
+  const memory = `${t.baseUrl}|${model}`;
+  for (const x of learned.get(memory) ?? []) without(body, x);
+  const ctl = new AbortController();
+  // Claude Code stopped the answer: the server stops too.
+  res.on('close', () => ctl.abort());
+  const clean = (s: string) => (t.key ? s.split(t.key).join('…') : s).replace(/\s+/g, ' ').slice(0, 600);
+  let r: Response;
+  try {
+    for (let i = 0; ; i++) {
+      r = await fetch(openaiUrl(t.baseUrl, 'chat/completions'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(t.key ? { authorization: `Bearer ${t.key}` } : {}) },
+        body: JSON.stringify(body),
+        signal: ctl.signal,
+        // A key never follows to another address.
+        redirect: 'error',
+      });
+      if (r.ok) break;
+      const text = messageOf(await r.text().catch(() => ''));
+      if ((r.status === 400 || r.status === 422) && i < 5 && without(body, text)) {
+        learned.set(memory, [...(learned.get(memory) ?? []), text.slice(0, 500)].slice(-6));
+        continue;
+      }
+      const after = r.headers.get('retry-after');
+      if ((r.status === 400 || r.status === 413) && tooLong(text)) return fail(400, `prompt is too long: ${clean(text)}`);
+      return fail(r.status, clean(text) || `The server answered ${r.status}.`, after ? { 'retry-after': after } : {});
+    }
+  } catch (e) {
+    if (ctl.signal.aborted) return;
+    return fail(502, `The server of this LLM can not be reached: ${clean(((e as Error).cause as Error | undefined)?.message ?? (e as Error).message)}`);
+  }
+
+  const streamed = /event-stream/i.test(r.headers.get('content-type') ?? '');
+  if (!a.stream) {
+    const j = (await r.json().catch(() => undefined)) as Obj | undefined;
+    if (!j || !Array.isArray(j.choices)) return fail(502, 'The server did not answer in the form of OpenAI\'s Chat Completions API.');
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return void res.end(JSON.stringify(fromOpenai(j, model, names)));
+  }
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+  const send = (event: string, data: Obj) => void res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const events = new Events(send, model, names);
+  // A model that thinks for long sends nothing Claude Code would see: this keeps the line open.
+  const ping = setInterval(() => send('ping', { type: 'ping' }), 10_000);
+  try {
+    if (!streamed) {
+      const j = (await r.json().catch(() => ({}))) as Obj;
+      const c = list(j.choices)[0];
+      if (c) events.chunk({ usage: j.usage, choices: [{ delta: c.message, finish_reason: c.finish_reason }] });
+    } else {
+      const decoder = new TextDecoder();
+      let rest = '';
+      const line = (l: string) => {
+        const d = /^data:\s?(.*)$/.exec(l)?.[1]?.trim();
+        if (!d || d === '[DONE]') return;
+        let j: Obj;
+        try {
+          j = JSON.parse(d) as Obj;
+        } catch {
+          return;
+        }
+        if (j.error) throw new Error(messageOf(d));
+        events.chunk(j);
+      };
+      for await (const part of r.body as unknown as AsyncIterable<Uint8Array>) {
+        rest += decoder.decode(part, { stream: true });
+        const lines = rest.split(/\r?\n/);
+        rest = lines.pop() ?? '';
+        lines.forEach(line);
+      }
+      line(rest);
+    }
+    if (events.any) events.end();
+    else events.fail('The server ended without an answer.');
+  } catch (e) {
+    if (!ctl.signal.aborted) events.fail(clean((e as Error).message));
+  } finally {
+    clearInterval(ping);
+    res.end();
+  }
+}

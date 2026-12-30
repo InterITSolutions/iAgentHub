@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sign in · iAgentHub</title>
+    <link rel="stylesheet" href="./signin.css" />
+  </head>
+  <body>
+    <main class="card" aria-labelledby="page-title">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect x="2.5" y="2.5" width="23" height="23" rx="6" stroke="currentColor" stroke-width="2" />
+          <path d="M8.5 11.5 12 14l-3.5 2.5M14.5 17h5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span class="brand-name">iAgentHub</span>
+      </div>
+
+      <div id="error" class="alert" role="alert" aria-live="assertive" hidden></div>
+      <div id="status" class="notice" role="status" aria-live="polite" hidden></div>
+
+      <!-- Step 1: User name and password -->
+      <section id="view-password" aria-labelledby="page-title">
+        <span class="step-badge">Step 1 of 2</span>
+        <h1 id="page-title" tabindex="-1">Sign in</h1>
+        <p class="lead">Enter your user name and password. You will confirm with your passkey next.</p>
+        <form id="pw-form" class="form" method="post" action="/auth/password" novalidate>
+          <div class="field">
+            <label for="user">User name</label>
+            <input
+              id="user"
+              name="username"
+              type="text"
+              autocomplete="username"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              maxlength="64"
+              required
+            />
+          </div>
+          <div class="field">
+            <label for="password">Password</label>
+            <div class="input-wrap">
+              <input
+                id="password"
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                required
+              />
+              <button
+                id="toggle-pw"
+                class="toggle-pw"
+                type="button"
+                aria-label="Show password"
+                aria-pressed="false"
+              >Show</button>
+            </div>
+          </div>
+          <div class="actions">
+            <button id="pw-submit" class="btn primary" type="submit">Continue</button>
+          </div>
+        </form>
+        <p class="foot">Every sign-in requires your password and a passkey on your device.</p>
+      </section>
+
+      <!-- Step 2a: Confirm with an existing passkey -->
+      <section id="view-passkey" aria-labelledby="pk-title" hidden>
+        <span class="step-badge">Step 2 of 2</span>
+        <h2 id="pk-title" tabindex="-1">Confirm with your passkey</h2>
+        <p class="lead">Use your device's fingerprint, face, PIN or security key to finish signing in.</p>
+        <div class="actions">
+          <button id="pk-btn" class="btn primary" type="button">Use passkey</button>
+          <button id="pk-back" class="btn ghost" type="button">Start over</button>
+        </div>
+        <p class="foot">Lost your passkey? On the server itself, run <code>iagenthub --web-passkey</code>.</p>
+      </section>
+
+      <!-- Step 2b: Add the first passkey -->
+      <section id="view-register" aria-labelledby="reg-title" hidden>
+        <span class="step-badge">Step 2 of 2</span>
+        <h2 id="reg-title" tabindex="-1">Add your first passkey</h2>
+        <p class="lead">Give this device a name so you recognize it later, then create its passkey.</p>
+        <form id="reg-form" class="form" novalidate>
+          <div class="field">
+            <label for="key-name">Passkey name</label>
+            <input
+              id="key-name"
+              name="name"
+              type="text"
+              maxlength="64"
+              autocomplete="off"
+              placeholder="e.g. Work laptop or Phone"
+              required
+            />
+            <p class="hint">After signing in, add a second device as a spare passkey.</p>
+          </div>
+          <div class="actions">
+            <button id="reg-submit" class="btn primary" type="submit">Add passkey</button>
+            <button id="reg-back" class="btn ghost" type="button">Start over</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Explanation when opened at an IP address or without https -->
+      <section id="view-ip" aria-labelledby="ip-title" hidden>
+        <h2 id="ip-title" tabindex="-1">Open iAgentHub by its domain name</h2>
+        <div id="ip-reason" class="warn-box">
+          Signing in requires a passkey. Browsers only allow passkeys on a domain name with <strong>https</strong>, never on a bare IP address.
+        </div>
+        <ol class="ways">
+          <li>
+            <strong>Through your domain (recommended)</strong>
+            <p>Put a reverse proxy with TLS in front of the server and open the <code>https://</code> address you configured in <code>iagenthub --web-setup</code>.</p>
+          </li>
+          <li>
+            <strong>Through an SSH tunnel</strong>
+            <p>Forward the port from your computer to the server, for example <code>ssh -L 47880:127.0.0.1:47880 user@server</code>, and open <code>http://localhost:47880</code>.</p>
+          </li>
+        </ol>
+        <p class="foot">This browser rule protects passkeys and cannot be weakened.</p>
+      </section>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

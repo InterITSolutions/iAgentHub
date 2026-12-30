@@ -9,7 +9,11 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 const reconnect = '--worker-reconnect';
 export const worker = process.argv.includes(workerFlag);
 export const engine: Handlers | undefined = worker ? new Map() : undefined;
-export let desktop: Link | undefined;
+type Desktop = Pick<Link, 'event' | 'call' | 'closed'>;
+/** What shows iAgentHub now: the window of this computer, the browsers, or both. */
+export let desktop: Desktop | undefined;
+let link: Link | undefined;
+let browsers: Desktop | undefined;
 export let focused = false;
 let ready = false;
 let changing = false;
@@ -31,17 +35,37 @@ export function listen(hooks: HookHandlers, key: Buffer, onDetach: () => void) {
   engine!.set('desktop:focus', (value) => { focused = value === true; });
   engine!.set('desktop:stop', () => { setTimeout(() => app.quit(), 100); });
   hooks.desktop = desktopAcceptor(app.getVersion(), key, (channel) => {
-    if (desktop || channel.isClosed) return channel.close();
-    desktop = new Link(channel, engine!, () => {
-      desktop = undefined;
+    if (link || channel.isClosed) return channel.close();
+    link = new Link(channel, engine!, () => {
+      link = undefined;
+      desktop = browsers;
       focused = ready = false;
       onDetach();
     });
+    desktop = browsers ? both(link, browsers) : link;
   });
 }
 
+/** Everything shows in both; a question goes to the window of this computer when it is there, else to the browsers. */
+function both(window: Link, web: Desktop): Desktop {
+  return {
+    get closed() { return window.closed && web.closed; },
+    event(name, ...args) {
+      window.event(name, ...args);
+      web.event(name, ...args);
+    },
+    call: (name, ...args) => (ready && !window.closed ? window : web).call(name, ...args),
+  };
+}
+
+/** The browsers take the place of the window, or stand next to it (web/host.ts). */
+export function listenWeb(web: Desktop) {
+  browsers = web;
+  desktop = link ? both(link, web) : web;
+}
+
 export function attached() {
-  return ready && !!desktop && !desktop.closed;
+  return (ready && !!link && !link.closed) || (!!browsers && !browsers.closed);
 }
 
 export let restarting = false;

@@ -4,7 +4,8 @@ import { remoteHop } from './teamRules';
 import crypto from 'node:crypto';
 import dns from 'node:dns';
 import net from 'node:net';
-import { safeStorage, shell } from 'electron';
+import { shell } from 'electron';
+import { safeStorage } from './keystore';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -2448,6 +2449,8 @@ export function guardToolUse(p: Record<string, unknown>, protectedFiles: string[
   else if (['Read', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob'].includes(tool)) text = [input.file_path, input.path, input.pattern, input.notebook_path, ...(Array.isArray(input.paths) ? input.paths : [])].filter((x) => typeof x === 'string' && x).join(' ');
   else return unclear;
   if (!text) return unclear;
+  if ((tool === 'Bash' || tool === 'PowerShell') && /--web-(?:setup|passkey|off)\b/i.test(text) && /iagenthub/i.test(text))
+    return { decision: 'ask', reason: 'iAgentHub: this can change who may sign in to iAgentHub in the browser. Allow it only if you asked for that.' };
   const cwd = typeof p.cwd === 'string' ? p.cwd : '';
   const reads = ['Read', 'Grep', 'Glob'].includes(tool);
   const hit = touches(tool, input, cwd, reads ? protectedFiles : [...protectedFiles, ...writeProtected]);

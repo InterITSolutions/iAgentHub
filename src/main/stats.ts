@@ -257,17 +257,22 @@ type WorkerMessage = { progress: StatsProgress } | { rows: StatsRow[] } | { erro
 export function registerStats(
   register: (channel: string, handler: (event: Electron.IpcMainInvokeEvent) => Promise<StatsRow[]>) => void,
   options: () => ScanOptions,
+  /** In the background part no window called: every window and browser hears how far it is. */
+  broadcast: (channel: string, progress: StatsProgress) => void,
 ) {
-  const pending = new Map<string, { promise: Promise<StatsRow[]>; senders: Set<Electron.WebContents>; progress?: StatsProgress }>();
+  type Sender = Pick<Electron.WebContents, 'send' | 'isDestroyed'>;
+  const everybody: Sender = { isDestroyed: () => false, send: (channel, progress) => broadcast(channel, progress as StatsProgress) };
+  const pending = new Map<string, { promise: Promise<StatsRow[]>; senders: Set<Sender>; progress?: StatsProgress }>();
   register('hub:statistics', (event) => {
     const settings = options();
+    const sender: Sender = event?.sender ?? everybody;
     const existing = pending.get(settings.cache);
     if (existing) {
-      existing.senders.add(event.sender);
-      if (existing.progress) event.sender.send('hub:statisticsProgress', existing.progress);
+      existing.senders.add(sender);
+      if (existing.progress) sender.send('hub:statisticsProgress', existing.progress);
       return existing.promise;
     }
-    const senders = new Set([event.sender]);
+    const senders = new Set<Sender>([sender]);
     const promise = new Promise<StatsRow[]>((resolve, reject) => {
       const worker = new Worker(path.join(__dirname, 'stats.js'), { workerData: settings });
       worker.on('message', (message: WorkerMessage) => {

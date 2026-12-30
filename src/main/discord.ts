@@ -2,16 +2,15 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { safeStorage } from 'electron';
 import { visible } from '../shared/visible';
 import type { AccessChoice, AccessRequest, AgentKind, DiscordState, HubSession } from '../shared/types';
 import { AGENT_LABEL, asAgent } from '../shared/agents';
 import {
-  PHONE_CHOICES, Lines, choiceDone, cutAt, inOrder, likely, mainWord, one, parseNewChat, pickChat, plain, questionOf, safeName, statusMark,
-  staged, LOCKED, NOT_SENT, NOT_TYPED, type PhoneHandlers, type PhoneKind,
+  PHONE_CHOICES, Lines, choiceDone, cutAt, inOrder, likely, mainWord, one, findPast, parseNewChat, pastLabel, pastPress, pastView, pastWord, type PastList, pickChat, plain, questionOf, safeName, statusMark,
+  staged, LOCKED, NOT_SENT, NOT_TYPED, type PhoneChoice, type PhoneHandlers, type PhoneKind,
 } from './phones';
 import type { MainAnswer } from './phoneMain';
-import { secureStore } from './keystore';
+import { safeStorage, secureStore } from './keystore';
 import { DiscordError, DiscordGateway, discordCall, discordFile, type DiscordFile } from './discordApi';
 
 interface Saved {
@@ -64,7 +63,7 @@ const HELP =
   '**This is where you talk to iAgentHub.**\n' +
   'Each project has a channel and each chat a thread in it. Write or speak in a thread and it goes to that chat; no numbers, no commands.\n' +
   '- Write in the channel of a project: a new chat starts there with that task. Begin with *Codex,* or *Gemini,* to choose the agent.\n' +
-  '- Here: **status** shows what runs, **today** what was done, **projects** your projects, *new chat, Codex, project Shop: …* starts one anywhere. A part of a name finds a chat. Ask anything about your chats and projects, or say what to tell one of them: nothing goes to a chat before you press the button.\n' +
+  '- Here: **status** shows what runs, **today** what was done, **projects** your projects, **closed** the closed chats to continue one (*closed shop* finds one), *new chat, Codex, project Shop: …* starts one anywhere. A part of a name finds a chat. Ask anything about your chats and projects, or say what to tell one of them: nothing goes to a chat before you press the button.\n' +
   '- In a thread: **stop** ends what the chat is doing.\n' +
   'Files and pictures you send go to the chat too. Do not write passwords here.';
 
@@ -102,7 +101,10 @@ export class DiscordManager extends EventEmitter {
   private picks = new Map<string, { m: Message; text: string; chats: string[]; message: string; at: number }>();
   private starts = new Map<string, { m: Message; task: string; folder?: string; agent?: AgentKind; message: string; at: number }>();
   private closed = new Map<string, { chat: string; m: Message; text: string; files: string[]; message: string; at: number }>();
+  /** Lists of closed chats. */
+  private pasts = new Map<string, PastList & { m: Message; message: string; at: number }>();
   private asked = new Map<string, { channel: string; message: string; text: string }>();
+  private choices = new Map<string, PhoneChoice & { channel: string; message: string; text: string; keep: boolean }>();
   private oks = new Map<string, { runId: string; step: number; channel: string; message: string; text: string }>();
   private setting?: Promise<void>;
 
@@ -235,6 +237,7 @@ export class DiscordManager extends EventEmitter {
       this.picks.clear();
       this.starts.clear();
       this.closed.clear();
+      this.pasts.clear();
       this.asks.clear();
     }
     if (patch.events) this.data.events = { ...DEFAULT_EVENTS, ...(this.data.events ?? {}), ...patch.events };
@@ -286,7 +289,7 @@ export class DiscordManager extends EventEmitter {
     this.up = false;
     for (const a of this.awaiting.values()) clearInterval(a.typing);
     for (const x of this.marks.values()) clearTimeout(x);
-    for (const m of [this.awaiting, this.marks, this.starts, this.asks, this.longs, this.picks, this.closed, this.asked, this.oks]) m.clear();
+    for (const m of [this.awaiting, this.marks, this.starts, this.asks, this.longs, this.picks, this.closed, this.pasts, this.asked, this.oks, this.choices]) m.clear();
   }
 
   private connect() {
@@ -441,6 +444,7 @@ export class DiscordManager extends EventEmitter {
         this.asks.clear();
         this.asked.clear();
         this.oks.clear();
+        this.choices.clear();
         return this.save();
       }
       if (!this.data.guildId) {
@@ -676,7 +680,7 @@ export class DiscordManager extends EventEmitter {
   }
 
   private key() {
-    for (const m of [this.longs, this.picks, this.starts, this.closed] as Map<string, { at: number }>[]) for (const [k, x] of m) if (Date.now() - x.at > KEEP_MS) m.delete(k);
+    for (const m of [this.longs, this.picks, this.starts, this.closed, this.pasts] as Map<string, { at: number }>[]) for (const [k, x] of m) if (Date.now() - x.at > KEEP_MS) m.delete(k);
     return randomBytes(8).toString('hex');
   }
 
@@ -845,6 +849,36 @@ export class DiscordManager extends EventEmitter {
     await this.edit(a.channel, a.message, `${a.text}\n**${choiceDone(how)}**`);
   }
 
+  /** A question of iAgentHub itself with its own buttons (Cross-check), under the same setting as server requests. */
+  async askChoice(r: PhoneChoice, appFocused: boolean) {
+    if (!this.mayAsk(appFocused)) return;
+    const still = this.consent();
+    const channel = await this.placeFor(r.hubId);
+    if (!channel || !still()) return;
+    const head = `**${flat(r.head, 400)}**\n`;
+    const text = `${head}${box(cutAt(r.body, MAX_APPROVAL - head.length - 60)[0])}`;
+    const entry = { ...r, channel, message: '', text, keep: false };
+    const k = this.key();
+    this.choices.set(k, entry);
+    const id = await this.post(channel, `${text}\n<@${this.data.ownerId}>`, { ping: true, still, rows: this.choiceRows(k, entry) });
+    if (!id || !still()) return void this.choices.delete(k);
+    entry.message = id;
+    if (!this.choices.has(k)) void this.edit(channel, id, `${text}\nIt no longer waits.`);
+  }
+
+  private choiceRows(k: string, r: PhoneChoice & { keep: boolean }): Row[] {
+    const list = r.choices.map((c, i) => ({ label: c.label, id: `x:${k}:${i}`, style: c.style === 'yes' ? 3 : c.style === 'no' ? 4 : 2 }));
+    return this.rows(r.remember ? [...list, { label: `${r.keep ? '☑' : '☐'} Remember for this chat`, id: `x:${k}:keep`, style: 2 }] : list);
+  }
+
+  closeChoice(id: string, result: string) {
+    for (const [k, r] of this.choices) {
+      if (r.id !== id) continue;
+      this.choices.delete(k);
+      if (r.message) void this.edit(r.channel, r.message, `${r.text}\n**${flat(result, 200)}**`);
+    }
+  }
+
   async askOk(r: { runId: string; step: number; workflow: string; message: string; until: number }, appFocused: boolean) {
     if (!this.mayAsk(appFocused) || !this.data.mainId) return;
     const still = this.consent();
@@ -906,6 +940,22 @@ export class DiscordManager extends EventEmitter {
       const ok = this.h.decide(k, c.id);
       await answer(6);
       if (!ok) await this.closeApproval(k, 'It no longer waits.');
+      return;
+    }
+    if (what === 'x') {
+      const r = this.choices.get(k);
+      if (!r || r.message !== at) return void (await gone());
+      const st = this.state();
+      if (!st.enabled || !st.approvals) return void (await say('Turned off in iAgentHub → Settings → Discord.'));
+      if (v === 'keep' && r.remember) {
+        r.keep = !r.keep;
+        return void (await answer(7, { components: this.choiceRows(k, r) }));
+      }
+      const c = /^\d$/.test(v) ? r.choices[Number(v)] : undefined;
+      if (!c) return void (await gone());
+      const why = this.h.choose ? this.h.choose(r.id, c.id, r.keep) : 'This no longer waits.';
+      await answer(6);
+      if (why) this.closeChoice(r.id, why);
       return;
     }
     if (what === 'w') {
@@ -972,6 +1022,35 @@ export class DiscordManager extends EventEmitter {
       const channel = hit[1].channel;
       this.quiet(hit[0]);
       return void (await this.post(channel, this.h.stop(hit[0]) ? 'Stopped. It waits for you.' : 'It could not be stopped from here.'));
+    }
+    if (what === 'h') {
+      const l = this.pasts.get(k);
+      const channel = i.channel_id;
+      if (!l || l.message !== at || !channel) return void (await gone());
+      if (l.busy) return void (await say('It is being opened.'));
+      if (v !== 'go') {
+        if (!pastPress(l, v)) return void (await gone());
+        await answer(6);
+        return void (await this.edit(channel, at, this.pastText(l), this.pastRows(k, l)));
+      }
+      const c = l.open === undefined ? undefined : l.all[l.open];
+      if (!c || !this.h.openPast) return void (await gone());
+      l.busy = true;
+      await answer(6);
+      const name = flat(pastLabel(c), 200);
+      await this.edit(channel, at, `${name}\n\nOpening it again…`);
+      try {
+        const r = await this.h.openPast(c.key);
+        const s = this.h.list().find((x) => x.id === r.id && x.alive);
+        if (!s) throw new Error('it did not start. Continue it in iAgentHub.');
+        this.pasts.delete(k);
+        const thread = await this.inLine(s.id, () => this.threadOf(s)).catch(() => undefined);
+        if (thread) await this.post(thread, r.ready ? 'This chat goes on, with all that was said in it. Write here.' : 'This chat is open again, but it asks something first. Look in iAgentHub.');
+        return void (await this.edit(channel, at, `${name}\n\nIt is open again${thread ? `: <#${thread}>` : '.'}`));
+      } catch (e) {
+        l.busy = false;
+        return void (await this.edit(channel, at, `${name}\n\nIt could not be opened: ${flat((e as Error).message, 400)}`, this.pastRows(k, l)));
+      }
     }
     if (what === 'c') {
       const c = this.closed.get(k);
@@ -1049,6 +1128,10 @@ export class DiscordManager extends EventEmitter {
       m = { ...m, content: text, attachments: m.attachments?.filter((a) => a !== voice) };
     }
     if (!text && !m.attachments?.length) return;
+    if (main) {
+      const old = this.h.past && !m.attachments?.length ? pastWord(text) : undefined;
+      if (old && (await this.sendPast(m, old))) return;
+    }
     if (chat) {
       const s = this.h.list().find((x) => x.id === chat);
       if (s?.alive) return this.give(s, m, text, m.channel_id);
@@ -1279,6 +1362,34 @@ export class DiscordManager extends EventEmitter {
     }
     if (alive.length > 50) lines.push(`… and ${alive.length - 50} more in iAgentHub`);
     await this.long(m.channel_id, lines.join('\n'));
+  }
+
+  /** Buttons are small here, so the chats stand in the text with a number. */
+  private pastText(l: PastList): string {
+    const view = pastView(l);
+    return [l.open === undefined ? view.text : view.text.split('\n\n').map((x) => flat(x, 900)).join('\n\n'), view.items.map((x) => `**${Number(x.v.slice(1)) + 1}.** ${flat(x.label, 150)}`).join('\n')].filter(Boolean).join('\n\n').slice(0, 2000);
+  }
+
+  private pastRows(k: string, l: PastList): Row[] {
+    const view = pastView(l);
+    return [
+      ...this.rows(view.items.map((x) => ({ label: String(Number(x.v.slice(1)) + 1), id: `h:${k}:${x.v}` }))),
+      ...this.rows(view.buttons.map((x) => ({ label: x.label, id: `h:${k}:${x.v}`, ...(x.main ? { style: 1 } : {}) }))),
+    ];
+  }
+
+  /** False: nothing fits and it may have been meant for the main conversation. */
+  private async sendPast(m: Message, w: { find: string; sure: boolean }): Promise<boolean> {
+    const all = findPast(await this.h.past!().catch(() => []), w.find);
+    if (!all.length) {
+      if (w.sure) await this.post(m.channel_id, w.find ? `No closed chat fits "${flat(w.find, 60)}". Send **closed** to see all.` : 'There is no closed chat.', { reply: m.id });
+      return w.sure;
+    }
+    const k = this.key();
+    const l: PastList = { all, find: w.find, page: 0 };
+    const id = await this.post(m.channel_id, this.pastText(l), { reply: m.id, rows: this.pastRows(k, l) });
+    if (id) this.pasts.set(k, { ...l, m, message: id, at: Date.now() });
+    return true;
   }
 
   private async sendProjects(m: Message) {

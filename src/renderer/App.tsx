@@ -6,7 +6,7 @@ import { AutoModal, TeamBar, TeamPlanModal, WrapUpModal } from './TeamPlan';
 import { ShareAccountsBar } from './Devices';
 import { SharedChatBar } from './SharedChat';
 import { SubAgentsPanel, SubAgentStrip } from './SubAgents';
-import { CrossCheckBar, useCrossChecks } from './CrossCheck';
+import { ChatChecker, CrossCheckBar, useCrossChecks } from './CrossCheck';
 import { RoleBar } from './Roles';
 import { llmModel, OwnLlmBar, useLlms } from './OwnLlm';
 import { asPaste } from '../shared/paste';
@@ -340,8 +340,11 @@ function GroupMenu({
   onMove,
   onMark,
   onSelect,
+  onCheckError,
 }: {
   s: HubSession;
+  /** Set when the chat's work can be checked: errors of that choice go there. */
+  onCheckError?: (m: string) => void;
   x: number;
   y: number;
   groups: string[];
@@ -384,7 +387,7 @@ function GroupMenu({
     if (v) onPick(v);
   };
   return (
-    <div ref={ref} className="group-menu" style={{ left: Math.min(x, window.innerWidth - 250), top: Math.max(8, Math.min(y, window.innerHeight - 90 - (others.length + 10) * 32)) }} role="menu">
+    <div ref={ref} className="group-menu" style={{ left: Math.min(x, window.innerWidth - 250), top: Math.max(8, Math.min(y, window.innerHeight - 90 - (others.length + 12) * 32)) }} role="menu">
       <div className="group-menu-title truncate">{displayName(s)}</div>
       {onNewFrom && (
         <button className="group-menu-item" role="menuitem" onClick={onNewFrom} title="A new chat in the same folder, shown under this one, that knows what was said here">
@@ -400,6 +403,7 @@ function GroupMenu({
       <button className="group-menu-item" role="menuitem" onClick={onSelect} title={`Select several chats to close, remove or delete them together. Also with ${MOD}+click or Shift+click.`}>
         Select chats…
       </button>
+      {onCheckError && <ChatChecker id={s.id} onError={onCheckError} />}
       {onMove && (
         <button className="group-menu-item" role="menuitem" onClick={onMove} disabled={working} title={working ? 'Wait until it is done' : 'A new chat goes on in a project with what was said'}>
           Move to a project…
@@ -1948,6 +1952,7 @@ export function App({ secondary = false, startId }: { secondary?: boolean; start
               x={groupMenu.x}
               y={groupMenu.y}
               groups={groupNames}
+              onCheckError={prefs?.crossCheck && groupMenu.s.managed && !groupMenu.s.reviewerOf && groupMenu.s.team?.role !== 'worker' && !(groupMenu.s.openedBy && !groupMenu.s.openedBy.byUser) ? setToast : undefined}
               onClose={() => setGroupMenu(null)}
               onNewFrom={
                 groupMenu.s.managed

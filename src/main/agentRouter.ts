@@ -40,6 +40,9 @@ function limitLoad(usage: UsageState, agent: AgentKind, now: number) {
   return highest;
 }
 
+/** How much of its fullest plan limit an agent used; undefined when it is not known. */
+export const limitUsed = (usage: UsageState, agent: AgentKind, now = Date.now()) => limitLoad(usage, agent, now)?.used;
+
 function previousResults(history: RouterHistory, agent: AgentKind): number {
   const counts = history[agent];
   if (!counts) return 0.5;

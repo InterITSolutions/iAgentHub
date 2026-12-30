@@ -8,6 +8,7 @@ export const MAX_OPENED = 8;
 const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,39}$/u;
 /** How long "open more without asking" lasts. */
 const ALLOW_MS = 30 * 60_000;
+const HELD_SINCE_CLOSED = 'Paused since iAgentHub was closed.';
 
 /** What every instance that may open chats is told. */
 export function openChatsPrompt(): string {
@@ -87,6 +88,8 @@ export type OpenChatsDeps = {
   geminiInstalled?: () => boolean;
   /** Asks the user whether to open it: 'yes', 'yes and do not ask again for a while', or 'no'. */
   ask: (a: Ask, openerId: string) => Promise<'yes' | 'always' | 'no'>;
+  /** Its messages were held only because iAgentHub was closed: they go on. */
+  goesOn?: (id: string) => void;
   /** Opens a closed instance again with its own conversation (throws when it can not be opened). */
   reopen?: (id: string) => void;
 };
@@ -161,6 +164,7 @@ export class OpenChats {
           now: s.status === 'working' ? s.activity : undefined,
           waitsFor: s.status === 'waiting' ? s.waitingReason : undefined,
           messagesLinedUp: s.queue?.length ?? 0,
+          messagesHeld: s.queue?.length && s.queuePaused ? `${s.queueNote || 'The user paused its messages.'} It gets none until the user resumes them.` : undefined,
           lastAnswer: (s.lastAssistant || '').slice(0, 1500) || undefined,
         })),
       );
@@ -197,7 +201,16 @@ export class OpenChats {
       again = `${w.openedBy!.name} was closed; iAgentHub opened it again with its whole conversation. `;
     }
     this.d.queue(w.id, text.slice(0, 20_000), labelOf(me));
-    const n = this.d.sessions.list().find((s) => s.id === w.id)?.queue?.length ?? 1;
+    const look = () => this.d.sessions.list().find((s) => s.id === w.id);
+    let now = look();
+    // Held since iAgentHub was closed. What only other chats lined up goes on now; a message of the user waits for them.
+    if (now?.queuePaused && now.queueNote === HELD_SINCE_CLOSED && now.queue?.every((q) => q.from)) {
+      this.d.goesOn?.(w.id);
+      now = look();
+    }
+    const n = now?.queue?.length ?? 1;
+    if (now?.queuePaused)
+      return { status: 200, text: `${again}Lined up for ${w.openedBy!.name}, but its messages are held: ${now.queueNote || 'the user paused them.'} It gets none until the user resumes them (Queue → Resume on that chat), so tell the user. Messages lined up for it: ${n}.` };
     return { status: 200, text: again + (n > 1 ? `Lined up for ${w.openedBy!.name} after ${n - 1} other message${n > 2 ? 's' : ''}.` : `Lined up for ${w.openedBy!.name}; it gets it when it is ready.`) };
   }
 

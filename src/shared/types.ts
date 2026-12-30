@@ -241,6 +241,8 @@ export interface OwnLlm {
   name: string;
   /** Without /v1: Claude Code adds /v1/messages itself. */
   baseUrl: string;
+  /** openai: the server has only OpenAI's Chat Completions API; iAgentHub translates. Missing: Anthropic's Messages API. */
+  api?: 'openai';
   model: string;
   /** For Claude Code's small tasks (titles, summaries); the main model when empty. */
   smallModel?: string;
@@ -254,6 +256,7 @@ export interface OwnLlm {
 
 export interface OwnLlmInput {
   id?: string;
+  api?: 'openai' | 'anthropic';
   name: string;
   baseUrl: string;
   model: string;
@@ -267,6 +270,8 @@ export interface OwnLlmInput {
 /** What Test found out about a server. */
 export interface OwnLlmTest {
   ok: boolean;
+  /** The API it answers through. */
+  api?: 'openai' | 'anthropic';
   /** Models the server lists. */
   models: string[];
   /** It answers through Anthropic's Messages API. */
@@ -669,6 +674,10 @@ export interface Prefs {
   extraWindows?: SavedWindow[];
   /** Before an agent pushes or deploys, the other agent checks its latest changes. */
   crossCheck?: boolean;
+  /** Who does the Cross-check when the chat has no choice of its own. Missing: Auto. */
+  crossCheckBy?: CrossCheckBy;
+  /** Ask before a check when this much of the checker's plan limit is used, in percent (100: never). Missing: 80. */
+  crossCheckLimit?: number;
   /** Telegram and Discord: an agent answers what is written in the main topic or channel. On when missing. */
   phoneMain?: boolean;
   /** iAgentHub starts when the user signs in to the computer. */
@@ -678,7 +687,34 @@ export interface Prefs {
 }
 
 /** Cross-check: the other agent checking a chat's changes before they go out. */
+/** Who does the Cross-check: Auto (another agent than the one that wrote it), or one agent, with a model of its own if chosen ("llm:<id>": an own LLM). */
+export interface CrossCheckBy {
+  agent: 'auto' | AgentKind;
+  model?: string;
+}
+
+/** What iAgentHub asks about a check: the checker is near its limit, or the check does not go on. */
+export interface CrossCheckAsk {
+  id: string;
+  why: 'limit' | 'stuck';
+  text: string;
+  /** Without an answer until then iAgentHub chooses itself; 0: it waits. */
+  until: number;
+}
+
+export interface CrossCheckOption {
+  id: string;
+  label: string;
+}
+
 export interface CrossCheck {
+  /** Changes with every new check of the chat, so an answer is never taken for another one. */
+  ref: string;
+  /** Who checks, with the model when one was chosen. */
+  by: string;
+  ask?: CrossCheckAsk;
+  /** While it checks: who else could, and Push anyway. */
+  options?: CrossCheckOption[];
   /** The chat whose changes are checked. */
   author: string;
   /** The chat that checks them. */
@@ -1772,7 +1808,7 @@ export interface HubApi extends TriggerApi {
   llms(): Promise<OwnLlm[]>;
   llmSave(input: OwnLlmInput): Promise<OwnLlm>;
   llmRemove(id: string): Promise<void>;
-  llmTest(input: { id?: string; baseUrl: string; model?: string; key?: string }): Promise<OwnLlmTest>;
+  llmTest(input: { id?: string; baseUrl: string; model?: string; key?: string; api?: 'openai' | 'anthropic' }): Promise<OwnLlmTest>;
   onLlms(cb: (l: OwnLlm[]) => void): () => void;
   groups(): Promise<Record<string, GroupInfo>>;
   /** Group colours, notes and tasks changed by a sync from another computer. */
@@ -2149,5 +2185,11 @@ export interface HubApi extends TriggerApi {
   crossChecks(): Promise<CrossCheck[]>;
   onCrossChecks(cb: (c: CrossCheck[]) => void): () => void;
   /** Lets a chat's push or deploy go out without (waiting for) its check. */
-  crossCheckAnyway(author: string): Promise<void>;
+  /** ref: the check that was shown; another one is not let go by it. */
+  crossCheckAnyway(author: string, ref?: string): Promise<void>;
+  /** Answers what a check asks, or lets another agent do it. remember: do so for this chat from now on. */
+  crossCheckChoose(author: string, ref: string, option: string, remember?: boolean): Promise<void>;
+  /** The chats with a checker of their own. */
+  crossCheckChats(): Promise<Record<string, CrossCheckBy>>;
+  setCrossCheckChat(id: string, by: CrossCheckBy | null): Promise<Record<string, CrossCheckBy>>;
 }

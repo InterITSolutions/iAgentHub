@@ -316,7 +316,10 @@ const api: HubApi = {
   accessNow: () => ipcRenderer.invoke('hub:accessNow'),
   crossChecks: () => ipcRenderer.invoke('hub:crossChecks'),
   onCrossChecks: (cb) => listen('hub:crossChecks', cb),
-  crossCheckAnyway: (author) => ipcRenderer.invoke('hub:crossCheckAnyway', author),
+  crossCheckAnyway: (author, ref) => ipcRenderer.invoke('hub:crossCheckAnyway', author, ref),
+  crossCheckChoose: (author, ref, option, remember) => ipcRenderer.invoke('hub:crossCheckChoose', author, ref, option, remember),
+  crossCheckChats: () => ipcRenderer.invoke('hub:crossCheckChats'),
+  setCrossCheckChat: (id, by) => ipcRenderer.invoke('hub:setCrossCheckChat', id, by),
 };
 
 contextBridge.exposeInMainWorld('hub', api);

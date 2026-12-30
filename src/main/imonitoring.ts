@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
-import { safeStorage } from 'electron';
+import { safeStorage } from './keystore';
 import { AGENT_KINDS, AGENT_NAME, asAgent } from '../shared/agents';
 import type { AgentKind, IMonitoringConnection, IMonitoringLogItem, IMonitoringState, IMonitoringWatch } from '../shared/types';
 

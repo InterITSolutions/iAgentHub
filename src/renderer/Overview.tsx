@@ -6,6 +6,7 @@ import { Modal } from './Modals';
 import { useCrossChecks } from './CrossCheck';
 import { dictateInto, finishDictating, useDictating, useDictationEnds, useDictationState } from './Dictation';
 import { useUnsent } from './unsent';
+import { UnsentFailed } from './UnsentFailed';
 import { TerminalPane } from './TerminalPane';
 import { displayName, firstLine } from './util';
 import { visible } from '../shared/visible';
@@ -1326,6 +1327,8 @@ function HoloSend({ s, message, setNote, held, onSent }: { s: HubSession; messag
   };
   const label = speaking === 'recording' ? 'Stop dictating' : speaking === 'starting' ? 'Opening the microphone…' : speaking === 'working' ? 'Writing it…' : 'Dictate';
   return (
+    <>
+    <UnsentFailed message={message} how={(t) => hub.queueAdd(s.id, { text: t })} />
     <form
       className="ov-send"
       onSubmit={(e) => {
@@ -1366,6 +1369,7 @@ function HoloSend({ s, message, setNote, held, onSent }: { s: HubSession; messag
         {sending ? 'Sending…' : 'Send'}
       </button>
     </form>
+    </>
   );
 }
 
@@ -1583,10 +1587,15 @@ function Hud({ now, sessions, onSelect }: { now: number; sessions: HubSession[];
                   {a ? displayName(a) : 'A chat'}
                 </button>
                 <span className={c.status === 'failed' ? 'bad' : 'dim'}>
-                  {c.status === 'failed' ? `Problems found before ${c.what}; being fixed` : `${AGENT_LABEL[asAgent(c.reviewerAgent)]} checks it before ${c.what}`}
+                  {c.status === 'failed' ? `Problems found before ${c.what}; being fixed` : c.ask ? c.ask.text : `${c.by || AGENT_LABEL[asAgent(c.reviewerAgent)]} checks it before ${c.what}`}
                 </span>
                 <span className="hud-actions">
-                  <button type="button" onClick={() => void hub.crossCheckAnyway(c.author)}>
+                  {c.ask && (c.options ?? []).filter((o) => o.id !== 'anyway').map((o) => (
+                    <button key={o.id} type="button" onClick={() => void hub.crossCheckChoose(c.author, c.ref, o.id).catch(() => {})}>
+                      {o.label}
+                    </button>
+                  ))}
+                  <button type="button" onClick={() => void hub.crossCheckAnyway(c.author, c.ref).catch(() => {})}>
                     Push anyway
                   </button>
                 </span>

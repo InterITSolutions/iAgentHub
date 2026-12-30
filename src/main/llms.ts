@@ -1,16 +1,18 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { safeStorage } from 'electron';
+import { safeStorage } from './keystore';
 import type { OwnLlm, OwnLlmInput, OwnLlmTest } from '../shared/types';
 import { llmIdOf, LLM_PREFIX } from '../shared/llm';
+import { fromOpenai, openaiUrl, toOpenai, without, type BridgeTarget } from './openaiBridge';
+import { HOOK_PORT } from './hooks';
 
 export { llmIdOf, LLM_PREFIX };
 
 /**
  * Your own LLM: a model on a server of your own (Ollama, LM Studio, vLLM, llama.cpp …) or of a provider, used by
- * Claude Code in place of Anthropic's models. Claude Code speaks Anthropic's Messages API (POST /v1/messages), so
- * the server has to offer that API; a server with only the OpenAI API needs a proxy that translates (LiteLLM).
+ * Claude Code in place of Anthropic's models. Claude Code speaks Anthropic's Messages API (POST /v1/messages); for a
+ * server with only OpenAI's Chat Completions API iAgentHub translates (openaiBridge.ts).
  * Kept in <hub data>/llms.json; the key only encrypted by the system key store, never sent to other computers.
  */
 
@@ -25,7 +27,7 @@ const cleanContext = (v: unknown) => {
   return Number.isFinite(n) && n > 0 ? Math.min(MAX_CONTEXT, Math.max(MIN_CONTEXT, n)) : undefined;
 };
 
-type Saved = OwnLlm & { key?: string };
+type Saved = OwnLlm & { key?: string; /** What its chats show to iAgentHub's translator; it opens nothing else. */ token?: string };
 
 /** A host where plain http stays on this computer or in the local network. */
 function isLocalHost(host: string): boolean {
@@ -85,7 +87,7 @@ export class LlmStore {
 
   /** As the window sees them: without the key, only whether one is kept. */
   all(): OwnLlm[] {
-    return this.list.map(({ key, ...l }) => ({ ...l, hasKey: !!key }));
+    return this.list.map(({ key, token: _token, ...l }) => ({ ...l, hasKey: !!key }));
   }
 
   get(id: string): OwnLlm | undefined {
@@ -119,6 +121,8 @@ export class LlmStore {
       id: have?.id ?? randomBytes(4).toString('hex'),
       name,
       baseUrl,
+      api: input.api === 'openai' ? 'openai' : input.api === 'anthropic' ? undefined : have?.api,
+      token: have?.token,
       model,
       smallModel: smallModel || undefined,
       browser: !!input.browser,
@@ -156,10 +160,15 @@ export class LlmStore {
     const l = this.list.find((x) => x.id === id);
     if (!l) throw new Error('This chat uses an own LLM that is not set up on this computer: add it in Settings → Own LLM (with the same name), or start the chat with Claude.');
     const small = l.smallModel || l.model;
+    const bridged = l.api === 'openai';
+    if (bridged && !l.token) {
+      l.token = randomBytes(24).toString('hex');
+      this.persist();
+    }
     return {
-      ANTHROPIC_BASE_URL: l.baseUrl,
+      ANTHROPIC_BASE_URL: bridged ? `http://127.0.0.1:${HOOK_PORT}/llm/${l.id}` : l.baseUrl,
       // Claude Code sends it as "Authorization: Bearer"; a server without a key ignores it, but it must not be empty.
-      ANTHROPIC_AUTH_TOKEN: this.key(id) ?? 'no-key',
+      ANTHROPIC_AUTH_TOKEN: bridged ? l.token! : this.key(id) ?? 'no-key',
       ANTHROPIC_MODEL: l.model,
       ANTHROPIC_DEFAULT_OPUS_MODEL: l.model,
       ANTHROPIC_DEFAULT_SONNET_MODEL: l.model,
@@ -170,6 +179,12 @@ export class LlmStore {
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(l.contextTokens ?? DEFAULT_CONTEXT),
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     };
+  }
+
+  /** Where the translator sends what a chat of this LLM asks. */
+  bridgeTarget(id: string): BridgeTarget | undefined {
+    const l = this.list.find((x) => x.id === id);
+    return l?.api === 'openai' && l.token ? { baseUrl: l.baseUrl, key: this.key(id), token: l.token } : undefined;
   }
 
   /**
@@ -206,14 +221,14 @@ export class LlmStore {
     const key = this.key(l.id);
     const headers: Record<string, string> = key ? { authorization: `Bearer ${key}`, 'x-api-key': key } : {};
     try {
-      await fetch(base + '/v1/models', { method: 'GET', headers, signal: AbortSignal.timeout(ms), redirect: 'error' });
+      await fetch(l.api === 'openai' ? openaiUrl(base, 'models') : base + '/v1/models', { method: 'GET', headers, signal: AbortSignal.timeout(ms), redirect: 'error' });
       return true;
     } catch {
       return false;
     }
   }
 
-  async test(input: { id?: string; baseUrl: string; model?: string; key?: string }): Promise<OwnLlmTest> {
+  async test(input: { id?: string; baseUrl: string; model?: string; key?: string; api?: 'openai' | 'anthropic' }): Promise<OwnLlmTest> {
     let base: string;
     try {
       base = cleanBaseUrl(input.baseUrl);
@@ -233,19 +248,19 @@ export class LlmStore {
       const ctl = new AbortController();
       const t = setTimeout(() => ctl.abort(), ms);
       try {
-        return await fetch(base + p, { ...init, headers, signal: ctl.signal, redirect: 'error' });
+        return await fetch(/^https?:/.test(p) ? p : base + p, { ...init, headers, signal: ctl.signal, redirect: 'error' });
       } finally {
         clearTimeout(t);
       }
     };
     let models: string[] = [];
     try {
-      const r = await call('/v1/models', { method: 'GET' }, 15_000);
+      const r = await call(openaiUrl(base, 'models'), { method: 'GET' }, 15_000);
       if (r.status === 401 || r.status === 403) return { ok: false, models: [], messages: false, tools: false, text: 'The server wants a valid API key.' };
       if (r.ok) {
         const j = (await r.json().catch(() => ({}))) as { data?: { id?: unknown }[]; models?: { name?: unknown; model?: unknown }[] };
         const raw = Array.isArray(j.data) ? j.data.map((m) => m.id) : Array.isArray(j.models) ? j.models.map((m) => m.model ?? m.name) : [];
-        models = raw.filter((m): m is string => typeof m === 'string' && MODEL_ID_RE.test(m)).slice(0, 200);
+        models = raw.filter((m): m is string => typeof m === 'string' && MODEL_ID_RE.test(m)).slice(0, 500);
       }
     } catch (e) {
       const why = (e as Error).name === 'AbortError' ? 'it did not answer within 15 seconds' : 'it can not be reached';
@@ -253,6 +268,7 @@ export class LlmStore {
     }
     const model = String(input.model ?? '').trim() || models[0];
     if (!model) return { ok: false, models, messages: false, tools: false, text: 'The server answers but lists no models. Enter the model name yourself and test again.' };
+    if (input.api === 'openai') return this.testOpenai(base, model, models, call);
     try {
       const r = await call(
         '/v1/messages',
@@ -267,11 +283,16 @@ export class LlmStore {
         },
         120_000,
       );
-      if (r.status === 404 || r.status === 405)
-        return { ok: false, models, messages: false, tools: false, model, text: 'The server has no Anthropic Messages API (/v1/messages), which Claude Code needs. Ollama 0.14 or later, LM Studio, vLLM and llama.cpp have it; for a server with only the OpenAI API, put LiteLLM in front of it.' };
-      if (r.status === 401 || r.status === 403) return { ok: false, models, messages: false, tools: false, model, text: 'The server wants a valid API key.' };
+      // Not Anthropic's API: most providers have OpenAI's, which iAgentHub translates.
+      if (r.status === 404 || r.status === 405) return this.testOpenai(base, model, models, call);
+      if ((r.status === 401 || r.status === 403) && !models.length) return { ok: false, models, messages: false, tools: false, model, text: 'The server wants a valid API key.' };
       if (!r.ok) {
         const body = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);
+        // Some servers do not say 404 for an address they do not know.
+        if (r.status !== 429) {
+          const other = await this.testOpenai(base, model, models, call);
+          if (other.ok) return other;
+        }
         return { ok: false, models, messages: false, tools: false, model, text: `The server answered ${r.status}${body ? `: ${body}` : ''}` };
       }
       const j = (await r.json().catch(() => ({}))) as { content?: { type?: string; name?: string }[] };
@@ -280,6 +301,7 @@ export class LlmStore {
       if (!content.length) return { ok: false, models, messages: false, tools: false, model, text: 'The server answered, but not in the form of Anthropic\'s Messages API.' };
       return {
         ok: true,
+        api: 'anthropic',
         models,
         messages: true,
         tools,
@@ -294,10 +316,49 @@ export class LlmStore {
     }
   }
 
+  /** The same test through OpenAI's Chat Completions API, translated as in a chat. */
+  private async testOpenai(base: string, model: string, models: string[], call: (p: string, init: RequestInit, ms: number) => Promise<Response>): Promise<OwnLlmTest> {
+    const no = (text: string): OwnLlmTest => ({ ok: false, models, messages: false, tools: false, model, text });
+    const { body, names } = toOpenai({
+      model,
+      max_tokens: 2000,
+      messages: [{ role: 'user', content: 'Call the tool "ping" with value 7. Do not write anything else.' }],
+      tools: [{ name: 'ping', description: 'Answers pong.', input_schema: { type: 'object', properties: { value: { type: 'number' } }, required: ['value'] } }],
+    });
+    try {
+      for (let i = 0; ; i++) {
+        const r = await call(openaiUrl(base, 'chat/completions'), { method: 'POST', body: JSON.stringify(body) }, 120_000);
+        if (r.status === 401 || r.status === 403) return no('The server wants a valid API key.');
+        if (!r.ok) {
+          const said = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);
+          if ((r.status === 400 || r.status === 422) && i < 5 && without(body, said)) continue;
+          if (r.status === 404 && !/model/i.test(said)) return no("The server has neither Anthropic's Messages API (/v1/messages) nor OpenAI's Chat Completions API (/v1/chat/completions). Check the address.");
+          return no(`The server answered ${r.status}${said ? `: ${said}` : ''}`);
+        }
+        const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+        if (!Array.isArray(j.choices)) return no("The server answered, but not in the form of OpenAI's Chat Completions API.");
+        const tools = (fromOpenai(j, model, names).content as { type: string; name?: string }[]).some((c) => c.type === 'tool_use' && c.name === 'ping');
+        return {
+          ok: true,
+          api: 'openai',
+          models,
+          messages: false,
+          tools,
+          model,
+          text: tools
+            ? `It works: ${model} answers through the OpenAI API, which iAgentHub translates for Claude Code, and uses tools, so it can work as an agent.`
+            : `${model} answers through the OpenAI API, but did not use the tool it was asked to. As an agent it would hardly read or change files: choose a model made for tools and code.`,
+        };
+      }
+    } catch (e) {
+      return no(`The test message failed: ${(e as Error).name === 'AbortError' ? 'no answer within 2 minutes (a large model may still be loading; test again)' : (e as Error).message}`);
+    }
+  }
+
   /** For your other computers: everything but the key, which stays on this computer. */
   syncItems(): { items: Record<string, unknown> } {
     const items: Record<string, unknown> = {};
-    for (const l of this.list) items[l.id] = { name: l.name, baseUrl: l.baseUrl, model: l.model, smallModel: l.smallModel, browser: l.browser, contextTokens: l.contextTokens };
+    for (const l of this.list) items[l.id] = { name: l.name, baseUrl: l.baseUrl, api: l.api, model: l.model, smallModel: l.smallModel, browser: l.browser, contextTokens: l.contextTokens };
     return { items };
   }
 
@@ -315,7 +376,7 @@ export class LlmStore {
       }
       const smallModel = typeof it.smallModel === 'string' && MODEL_ID_RE.test(it.smallModel) ? it.smallModel : undefined;
       const have = this.list.find((l) => l.id === id);
-      const item = { id, name: it.name.trim().slice(0, 40) || 'Own LLM', baseUrl, model: it.model, smallModel, browser: !!it.browser, contextTokens: cleanContext(it.contextTokens) };
+      const item = { id, name: it.name.trim().slice(0, 40) || 'Own LLM', baseUrl, api: it.api === 'openai' ? 'openai' as const : undefined, model: it.model, smallModel, browser: !!it.browser, contextTokens: cleanContext(it.contextTokens) };
       // Another computer moved it to another server: the key kept here does not go along to that one.
       if (have && originOf(have.baseUrl) !== originOf(baseUrl)) have.key = undefined;
       if (have) Object.assign(have, item);
