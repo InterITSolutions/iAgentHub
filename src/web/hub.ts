@@ -74,6 +74,15 @@ const RECONNECT_READS: [channel: string, rpc: string][] = [
   ['hub:imonitoring', 'hub:imonitoring'],
 ];
 
+/**
+ * What the page asks when it opens. Before the very first connection these wait for it, also over failed tries.
+ * Anything that changes something never waits: it would happen later, when nobody expects it any more.
+ */
+const START_READS = new Set([
+  ...RECONNECT_READS.map(([, rpc]) => rpc),
+  ...['info', 'hooks', 'history', 'snapshot', 'storage', 'tools', 'github', 'codex', 'gemini', 'google', 'microsoft', 'updates', 'codexUpdates', 'projects', 'prompts', 'restoreList', 'cutOffList', 'statistics', 'daily', 'webhooks', 'workflowTriggers'].map((n) => `hub:${n}`),
+]);
+
 /** Minimal WebSocket shape so tests can inject a fake socket cleanly. */
 export interface WebSocketLike {
   readonly readyState: number;
@@ -159,7 +168,7 @@ export function createWebHub(opts: WebHubOptions = {}): WebHubController {
 
   const pending = new Map<number, PendingCall>();
   /** Only used during the very first handshake before the initial 'open' fires. */
-  const initialQueue: { id?: number; payload: string }[] = [];
+  const initialQueue: { id?: number; name: string; payload: string }[] = [];
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
   /** Terminals that have requested a snapshot, with the last known byte end for catch-up on reconnect. */
   const terminalEnds = new Map<string, number>();
@@ -220,6 +229,20 @@ export function createWebHub(opts: WebHubOptions = {}): WebHubController {
     pending.clear();
     initialQueue.length = 0;
     for (const item of items) item.reject(err);
+  };
+
+  /** The first connection failed: what only reads goes on waiting for the next try, everything else did not happen. */
+  const dropQueuedChanges = () => {
+    const queued = initialQueue.splice(0, initialQueue.length);
+    for (const item of queued) {
+      if (START_READS.has(item.name)) {
+        initialQueue.push(item);
+        continue;
+      }
+      const p = item.id === undefined ? undefined : pending.get(item.id);
+      if (item.id !== undefined) pending.delete(item.id);
+      p?.reject(new Error('Connection lost. Please try again once it is back.'));
+    }
   };
 
   const checkSession = async (): Promise<boolean> => {
@@ -288,10 +311,10 @@ export function createWebHub(opts: WebHubOptions = {}): WebHubController {
 
     // Before the very first connection nothing went out yet, so what the page asks at its start waits for it, also when
     // the first tries fail. Once a drop occurs, calls fail immediately and never auto-retry.
-    if (!everConnected) {
+    if (!everConnected && (START_READS.has(name) || ws?.readyState === WS_CONNECTING)) {
       return new Promise<T>((resolve, reject) => {
         pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-        initialQueue.push({ id, payload: text });
+        initialQueue.push({ id, name, payload: text });
       });
     }
 
@@ -309,8 +332,8 @@ export function createWebHub(opts: WebHubOptions = {}): WebHubController {
       } catch {
         /* drop one-way event on broken line */
       }
-    } else if (!everConnected) {
-      initialQueue.push({ payload: text });
+    } else if (!everConnected && ws?.readyState === WS_CONNECTING) {
+      initialQueue.push({ name, payload: text });
     }
   };
 
@@ -435,7 +458,8 @@ export function createWebHub(opts: WebHubOptions = {}): WebHubController {
       if (ws !== socket) return;
       ws = null;
       // Open calls fail immediately and are never resent automatically; those of the start were not sent yet and wait.
-      if (everConnected || destroyed) failAllPending('Connection lost. Please try again once it is back.');
+      if (!everConnected && !destroyed) dropQueuedChanges();
+      else failAllPending('Connection lost. Please try again once it is back.');
       if (destroyed) return;
       opts.onConnectionChange?.(true);
 

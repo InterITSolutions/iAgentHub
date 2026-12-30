@@ -102,11 +102,21 @@ export function toOpenai(a: Obj): { body: Obj; names: Map<string, string> } {
   return { body, names };
 }
 
-/** A key never stands in a message, also not as it looks in an address or in JSON. */
+/**
+ * A key never stands in a message, however the server wrote it down: each of its characters as it is, after a
+ * backslash (JSON), as \u0041, as %41 (an address) or as &#65; (a page).
+ */
 export function withoutKey(s: string, key?: string): string {
   if (!key) return s;
-  for (const k of new Set([key, encodeURIComponent(key), JSON.stringify(key).slice(1, -1)])) s = s.split(k).join('…');
-  return s;
+  const named: Record<string, string> = { '&': 'amp', '<': 'lt', '>': 'gt', '"': 'quot', "'": 'apos' };
+  const any = (hex: string) => [...hex].map((c) => (/[a-f]/.test(c) ? `[${c}${c.toUpperCase()}]` : c)).join('');
+  const each = [...key].map((c) => {
+    const code = c.charCodeAt(0);
+    const hex = code.toString(16);
+    const itself = c.replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&');
+    return `(?:\\\\*${itself}|\\\\+u${any(hex.padStart(4, '0'))}|%(?:25)*${any(hex.padStart(2, '0'))}|&(?:amp;)*(?:#0*${code}|#[xX]0*${any(hex)}${named[c] ? `|${named[c]}` : ''});)`;
+  });
+  return s.replace(new RegExp(each.join(''), 'g'), '…');
 }
 
 const newId = (p: string) => `${p}_${randomBytes(12).toString('hex')}`;
@@ -253,11 +263,12 @@ export function without(body: Obj, message: string): boolean {
 /** The conversation is longer than the model takes: said the way Claude Code knows it, so it summarizes and goes on. */
 const tooLong = (m: string) => /context.{0,20}(?:length|window|size)|too many (?:input )?tokens|prompt is too long|input is too long/i.test(m);
 
-const messageOf = (text: string): string => {
+/** What a server says is wrong: the message of its error, or the text itself when it is not JSON. */
+export const messageOf = (text: string): string => {
   try {
     const j = JSON.parse(text) as Obj;
     const e = (Array.isArray(j) ? (j[0] as Obj)?.error : j.error) as Obj | string | undefined;
-    return (typeof e === 'string' ? e : str(e?.message)) || str(j.message) || str(j.detail) || text;
+    return (typeof e === 'string' ? e : str(e?.message)) || str(j.message) || str(j.detail) || 'It gave no reason that can be shown.';
   } catch {
     return text;
   }
@@ -313,7 +324,7 @@ export async function bridge(req: http.IncomingMessage, res: http.ServerResponse
   const ctl = new AbortController();
   // Claude Code stopped the answer: the server stops too.
   res.on('close', () => ctl.abort());
-  const clean = (s: string) => withoutKey(s, t.key).replace(/\s+/g, ' ').slice(0, 600);
+  const clean = (s: string) => withoutKey(s.replace(/\s+/g, ' ').slice(0, 20_000), t.key).slice(0, 600);
   let r: Response;
   try {
     for (let i = 0; ; i++) {
