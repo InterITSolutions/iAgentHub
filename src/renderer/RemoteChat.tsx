@@ -259,7 +259,7 @@ export function RemoteChatPane({ chat, top, onClose }: { chat?: RemoteChat; top?
       </div>
 
       <footer className="rc-compose">
-        <UnsentFailed message={message} how={say} />
+        <UnsentFailed message={message} />
         <div className="rc-box">
           <textarea
             ref={box}

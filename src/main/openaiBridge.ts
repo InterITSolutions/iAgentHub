@@ -102,6 +102,13 @@ export function toOpenai(a: Obj): { body: Obj; names: Map<string, string> } {
   return { body, names };
 }
 
+/** A key never stands in a message, also not as it looks in an address or in JSON. */
+export function withoutKey(s: string, key?: string): string {
+  if (!key) return s;
+  for (const k of new Set([key, encodeURIComponent(key), JSON.stringify(key).slice(1, -1)])) s = s.split(k).join('…');
+  return s;
+}
+
 const newId = (p: string) => `${p}_${randomBytes(12).toString('hex')}`;
 
 function usageOf(u: unknown): Obj {
@@ -136,14 +143,18 @@ export function fromOpenai(j: Obj, model: string, names: Map<string, string>): O
   return { id: newId('msg'), type: 'message', role: 'assistant', model, content, stop_reason: stopOf(str(c.finish_reason), content.some((b) => b.type === 'tool_use')), stop_sequence: null, usage: usageOf(j.usage) };
 }
 
-/** Turns the pieces of a streamed answer into the events Claude Code expects, one block after the other. */
+/**
+ * Turns the pieces of a streamed answer into the events Claude Code expects. Text goes on at once. The pieces of a tool
+ * call can come mixed with text and with other calls, so each call is collected and sent as a whole block at the end.
+ */
 export class Events {
   private index = -1;
-  private open?: 'text' | number;
-  private calls = new Map<number, { id: string; name: string; args: string; sent: number; begun: boolean; done: boolean }>();
+  private inText = false;
+  private calls = new Map<number, { id: string; name: string; args: string }>();
   private reason = '';
   private usage: unknown;
   private ended = false;
+  private pinged = Date.now();
   /** Something of an answer came. */
   any = false;
 
@@ -151,30 +162,16 @@ export class Events {
     send('message_start', { type: 'message_start', message: { id: newId('msg'), type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } } });
   }
 
-  private close() {
-    if (this.open === undefined) return;
-    if (typeof this.open === 'number') this.calls.get(this.open)!.done = true;
-    this.send('content_block_stop', { type: 'content_block_stop', index: this.index });
-    this.open = undefined;
-  }
-
-  private start(what: 'text' | number, block: Obj) {
-    this.close();
-    this.open = what;
+  private start(block: Obj) {
     this.send('content_block_start', { type: 'content_block_start', index: ++this.index, content_block: block });
   }
 
-  private flush(k: number) {
-    const c = this.calls.get(k)!;
-    if (!c.name) return;
-    if (!c.begun) {
-      c.begun = true;
-      this.start(k, { type: 'tool_use', id: c.id || newId('toolu'), name: this.names.get(c.name) ?? c.name, input: {} });
-    }
-    if (c.args.length > c.sent) {
-      this.send('content_block_delta', { type: 'content_block_delta', index: this.index, delta: { type: 'input_json_delta', partial_json: c.args.slice(c.sent) } });
-      c.sent = c.args.length;
-    }
+  private delta(delta: Obj) {
+    this.send('content_block_delta', { type: 'content_block_delta', index: this.index, delta });
+  }
+
+  private stop() {
+    this.send('content_block_stop', { type: 'content_block_stop', index: this.index });
   }
 
   chunk(j: Obj) {
@@ -185,21 +182,25 @@ export class Events {
     const d = (c.delta ?? {}) as Obj;
     const t = str(d.content) || str(d.refusal);
     if (t) {
-      if (this.open !== 'text') this.start('text', { type: 'text', text: '' });
-      this.send('content_block_delta', { type: 'content_block_delta', index: this.index, delta: { type: 'text_delta', text: t } });
+      if (!this.inText) this.start({ type: 'text', text: '' });
+      this.inText = true;
+      this.delta({ type: 'text_delta', text: t });
     }
     for (const call of list(d.tool_calls)) {
       const f = (call.function ?? {}) as Obj;
       // Some servers send no index: a new id is a new call.
       let k = typeof call.index === 'number' ? call.index : [...this.calls].find(([, x]) => x.id === call.id)?.[0] ?? (call.id ? this.calls.size : Math.max(0, this.calls.size - 1));
       if (call.id && this.calls.get(k)?.id && this.calls.get(k)!.id !== call.id) k = Math.max(...this.calls.keys()) + 1;
-      const now = this.calls.get(k) ?? { id: '', name: '', args: '', sent: 0, begun: false, done: false };
+      const now = this.calls.get(k) ?? { id: '', name: '', args: '' };
       this.calls.set(k, now);
       now.id ||= str(call.id);
       now.name ||= str(f.name);
       now.args += typeof f.arguments === 'string' ? f.arguments : f.arguments ? JSON.stringify(f.arguments) : '';
-      // Only one block is open at a time: another call waits until this one is whole.
-      if (this.open === k || typeof this.open !== 'number') this.flush(k);
+      // A large file takes a while: Claude Code hears that the answer still comes.
+      if (Date.now() - this.pinged > 5000) {
+        this.pinged = Date.now();
+        this.send('ping', { type: 'ping' });
+      }
     }
     if (c.finish_reason) this.reason = str(c.finish_reason);
   }
@@ -207,10 +208,15 @@ export class Events {
   end() {
     if (this.ended) return;
     this.ended = true;
-    for (const [k, c] of this.calls) if (!c.done && this.open !== k) this.flush(k);
-    this.close();
+    if (this.inText) this.stop();
+    const calls = [...this.calls].sort(([a], [b]) => a - b).map(([, c]) => c).filter((c) => c.name);
+    for (const c of calls) {
+      this.start({ type: 'tool_use', id: c.id || newId('toolu'), name: this.names.get(c.name) ?? c.name, input: {} });
+      if (c.args) this.delta({ type: 'input_json_delta', partial_json: c.args });
+      this.stop();
+    }
     const u = usageOf(this.usage);
-    this.send('message_delta', { type: 'message_delta', delta: { stop_reason: stopOf(this.reason, [...this.calls.values()].some((c) => c.begun)), stop_sequence: null }, usage: u });
+    this.send('message_delta', { type: 'message_delta', delta: { stop_reason: stopOf(this.reason, calls.length > 0), stop_sequence: null }, usage: u });
     this.send('message_stop', { type: 'message_stop' });
   }
 
@@ -307,7 +313,7 @@ export async function bridge(req: http.IncomingMessage, res: http.ServerResponse
   const ctl = new AbortController();
   // Claude Code stopped the answer: the server stops too.
   res.on('close', () => ctl.abort());
-  const clean = (s: string) => (t.key ? s.split(t.key).join('…') : s).replace(/\s+/g, ' ').slice(0, 600);
+  const clean = (s: string) => withoutKey(s, t.key).replace(/\s+/g, ' ').slice(0, 600);
   let r: Response;
   try {
     for (let i = 0; ; i++) {

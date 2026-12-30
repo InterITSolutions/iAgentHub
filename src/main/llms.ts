@@ -4,7 +4,7 @@ import path from 'node:path';
 import { safeStorage } from './keystore';
 import type { OwnLlm, OwnLlmInput, OwnLlmTest } from '../shared/types';
 import { llmIdOf, LLM_PREFIX } from '../shared/llm';
-import { fromOpenai, openaiUrl, toOpenai, without, type BridgeTarget } from './openaiBridge';
+import { fromOpenai, openaiUrl, toOpenai, without, withoutKey, type BridgeTarget } from './openaiBridge';
 import { HOOK_PORT } from './hooks';
 
 export { llmIdOf, LLM_PREFIX };
@@ -27,7 +27,7 @@ const cleanContext = (v: unknown) => {
   return Number.isFinite(n) && n > 0 ? Math.min(MAX_CONTEXT, Math.max(MIN_CONTEXT, n)) : undefined;
 };
 
-type Saved = OwnLlm & { key?: string; /** What its chats show to iAgentHub's translator; it opens nothing else. */ token?: string };
+type Saved = OwnLlm & { key?: string };
 
 /** A host where plain http stays on this computer or in the local network. */
 function isLocalHost(host: string): boolean {
@@ -71,6 +71,8 @@ const originOf = (base: string) => {
 export class LlmStore {
   private list: Saved[] = [];
   private listeners = new Set<(l: OwnLlm[]) => void>();
+  /** What a chat shows the translator: made anew at every start of iAgentHub and never written down. */
+  private tokens = new Map<string, string>();
 
   constructor(private file: string) {
     try {
@@ -87,7 +89,7 @@ export class LlmStore {
 
   /** As the window sees them: without the key, only whether one is kept. */
   all(): OwnLlm[] {
-    return this.list.map(({ key, token: _token, ...l }) => ({ ...l, hasKey: !!key }));
+    return this.list.map(({ key, ...l }) => ({ ...l, hasKey: !!key }));
   }
 
   get(id: string): OwnLlm | undefined {
@@ -122,7 +124,6 @@ export class LlmStore {
       name,
       baseUrl,
       api: input.api === 'openai' ? 'openai' : input.api === 'anthropic' ? undefined : have?.api,
-      token: have?.token,
       model,
       smallModel: smallModel || undefined,
       browser: !!input.browser,
@@ -138,6 +139,7 @@ export class LlmStore {
 
   remove(id: string) {
     this.list = this.list.filter((l) => l.id !== id);
+    this.tokens.delete(id);
     this.persist();
   }
 
@@ -161,14 +163,11 @@ export class LlmStore {
     if (!l) throw new Error('This chat uses an own LLM that is not set up on this computer: add it in Settings → Own LLM (with the same name), or start the chat with Claude.');
     const small = l.smallModel || l.model;
     const bridged = l.api === 'openai';
-    if (bridged && !l.token) {
-      l.token = randomBytes(24).toString('hex');
-      this.persist();
-    }
+    if (bridged && !this.tokens.has(l.id)) this.tokens.set(l.id, randomBytes(24).toString('hex'));
     return {
       ANTHROPIC_BASE_URL: bridged ? `http://127.0.0.1:${HOOK_PORT}/llm/${l.id}` : l.baseUrl,
       // Claude Code sends it as "Authorization: Bearer"; a server without a key ignores it, but it must not be empty.
-      ANTHROPIC_AUTH_TOKEN: bridged ? l.token! : this.key(id) ?? 'no-key',
+      ANTHROPIC_AUTH_TOKEN: bridged ? this.tokens.get(l.id)! : this.key(id) ?? 'no-key',
       ANTHROPIC_MODEL: l.model,
       ANTHROPIC_DEFAULT_OPUS_MODEL: l.model,
       ANTHROPIC_DEFAULT_SONNET_MODEL: l.model,
@@ -184,7 +183,8 @@ export class LlmStore {
   /** Where the translator sends what a chat of this LLM asks. */
   bridgeTarget(id: string): BridgeTarget | undefined {
     const l = this.list.find((x) => x.id === id);
-    return l?.api === 'openai' && l.token ? { baseUrl: l.baseUrl, key: this.key(id), token: l.token } : undefined;
+    const token = this.tokens.get(id);
+    return l?.api === 'openai' && token ? { baseUrl: l.baseUrl, key: this.key(id), token } : undefined;
   }
 
   /**
@@ -253,6 +253,8 @@ export class LlmStore {
         clearTimeout(t);
       }
     };
+    // Some servers repeat the key in what they say about it. Taken out before anything is cut off.
+    const hide = (said: string) => withoutKey(said, key).replace(/\s+/g, ' ').slice(0, 300);
     let models: string[] = [];
     try {
       const r = await call(openaiUrl(base, 'models'), { method: 'GET' }, 15_000);
@@ -268,7 +270,7 @@ export class LlmStore {
     }
     const model = String(input.model ?? '').trim() || models[0];
     if (!model) return { ok: false, models, messages: false, tools: false, text: 'The server answers but lists no models. Enter the model name yourself and test again.' };
-    if (input.api === 'openai') return this.testOpenai(base, model, models, call);
+    if (input.api === 'openai') return this.testOpenai(base, model, models, call, hide);
     try {
       const r = await call(
         '/v1/messages',
@@ -284,13 +286,13 @@ export class LlmStore {
         120_000,
       );
       // Not Anthropic's API: most providers have OpenAI's, which iAgentHub translates.
-      if (r.status === 404 || r.status === 405) return this.testOpenai(base, model, models, call);
+      if (r.status === 404 || r.status === 405) return this.testOpenai(base, model, models, call, hide);
       if ((r.status === 401 || r.status === 403) && !models.length) return { ok: false, models, messages: false, tools: false, model, text: 'The server wants a valid API key.' };
       if (!r.ok) {
-        const body = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);
+        const body = hide(await r.text().catch(() => ''));
         // Some servers do not say 404 for an address they do not know.
         if (r.status !== 429) {
-          const other = await this.testOpenai(base, model, models, call);
+          const other = await this.testOpenai(base, model, models, call, hide);
           if (other.ok) return other;
         }
         return { ok: false, models, messages: false, tools: false, model, text: `The server answered ${r.status}${body ? `: ${body}` : ''}` };
@@ -311,13 +313,13 @@ export class LlmStore {
           : `${model} answers, but did not use the tool it was asked to. As an agent it would hardly read or change files: choose a model made for tools and code (for example Qwen3-Coder, Devstral, DeepSeek, GLM).`,
       };
     } catch (e) {
-      const why = (e as Error).name === 'AbortError' ? 'no answer within 2 minutes (a large model may still be loading; test again)' : (e as Error).message;
+      const why = (e as Error).name === 'AbortError' ? 'no answer within 2 minutes (a large model may still be loading; test again)' : hide((e as Error).message);
       return { ok: false, models, messages: false, tools: false, model, text: `The test message failed: ${why}` };
     }
   }
 
   /** The same test through OpenAI's Chat Completions API, translated as in a chat. */
-  private async testOpenai(base: string, model: string, models: string[], call: (p: string, init: RequestInit, ms: number) => Promise<Response>): Promise<OwnLlmTest> {
+  private async testOpenai(base: string, model: string, models: string[], call: (p: string, init: RequestInit, ms: number) => Promise<Response>, hide: (said: string) => string): Promise<OwnLlmTest> {
     const no = (text: string): OwnLlmTest => ({ ok: false, models, messages: false, tools: false, model, text });
     const { body, names } = toOpenai({
       model,
@@ -330,7 +332,7 @@ export class LlmStore {
         const r = await call(openaiUrl(base, 'chat/completions'), { method: 'POST', body: JSON.stringify(body) }, 120_000);
         if (r.status === 401 || r.status === 403) return no('The server wants a valid API key.');
         if (!r.ok) {
-          const said = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);
+          const said = hide(await r.text().catch(() => ''));
           if ((r.status === 400 || r.status === 422) && i < 5 && without(body, said)) continue;
           if (r.status === 404 && !/model/i.test(said)) return no("The server has neither Anthropic's Messages API (/v1/messages) nor OpenAI's Chat Completions API (/v1/chat/completions). Check the address.");
           return no(`The server answered ${r.status}${said ? `: ${said}` : ''}`);
@@ -351,7 +353,7 @@ export class LlmStore {
         };
       }
     } catch (e) {
-      return no(`The test message failed: ${(e as Error).name === 'AbortError' ? 'no answer within 2 minutes (a large model may still be loading; test again)' : (e as Error).message}`);
+      return no(`The test message failed: ${(e as Error).name === 'AbortError' ? 'no answer within 2 minutes (a large model may still be loading; test again)' : hide((e as Error).message)}`);
     }
   }
 
@@ -394,7 +396,9 @@ export class LlmStore {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const tmp = `${this.file}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ llms: this.list.map((l) => ({ ...l, hasKey: undefined })) }, null, 2), 'utf8');
+      fs.writeFileSync(tmp, JSON.stringify({ llms: this.list.map((l) => ({ ...l, hasKey: undefined })) }, null, 2), { encoding: 'utf8', mode: 0o600 });
+      // A file left from before keeps its old permissions.
+      fs.chmodSync(tmp, 0o600);
       fs.renameSync(tmp, this.file);
     } catch (e) {
       console.error('[llms] save failed', e);

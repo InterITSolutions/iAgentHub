@@ -1328,7 +1328,7 @@ function HoloSend({ s, message, setNote, held, onSent }: { s: HubSession; messag
   const label = speaking === 'recording' ? 'Stop dictating' : speaking === 'starting' ? 'Opening the microphone…' : speaking === 'working' ? 'Writing it…' : 'Dictate';
   return (
     <>
-    <UnsentFailed message={message} how={(t) => hub.queueAdd(s.id, { text: t })} />
+    <UnsentFailed message={message} />
     <form
       className="ov-send"
       onSubmit={(e) => {

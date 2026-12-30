@@ -9,8 +9,18 @@ interface Unsent {
   /** Why the last one was not sent; its text is in the box again. */
   error: string;
   /** Not sent, while the next one was already being written: each stays by itself, with its own Try again. */
-  failed: string[];
+  failed: Failed[];
 }
+/** With the way it was sent: Try again goes to the same agents, also when others are chosen for the next message. */
+export interface Failed {
+  id: number;
+  text: string;
+  how: How;
+  /** Who it was for, when the box can choose. */
+  to?: string;
+}
+type How = (text: string) => Promise<unknown>;
+let next = 0;
 const NONE: Unsent = { text: '', sending: '', error: '', failed: [] };
 
 /**
@@ -33,37 +43,33 @@ const watch = (w: () => void) => {
 /**
  * Sends the text of a box, or one that did not go before (`again`). Throws when it did not go: the text is in the box
  * again, or, when something else was written there meanwhile, by itself above it. The two never become one message.
+ * One that is tried again stays by itself: the box may be for other agents by now.
  */
-async function sendOf(key: string, how: (text: string) => Promise<unknown>, again?: string): Promise<boolean> {
+async function sendOf(key: string, how: How, to?: string, again?: Failed): Promise<boolean> {
   const now = all.get(key) ?? NONE;
-  const text = again ?? now.text.trim();
-  if (!text || now.sending || (again !== undefined && !now.failed.includes(again))) return false;
-  if (again === undefined) change(key, { text: '', sending: text, error: '' });
-  else change(key, { sending: text, error: '', failed: without(now.failed, text) });
+  const text = again?.text ?? now.text.trim();
+  if (!text || now.sending || (again && !now.failed.includes(again))) return false;
+  if (!again) change(key, { text: '', sending: text, error: '' });
+  else change(key, { sending: text, error: '', failed: now.failed.filter((f) => f !== again) });
   try {
     await how(text);
     change(key, { sending: '' });
     return true;
   } catch (e) {
     const { text: newer, failed } = all.get(key) ?? NONE;
-    change(key, newer.trim() ? { sending: '', error: errorText(e), failed: [...failed, text] } : { text, sending: '', error: errorText(e) });
+    change(key, again || newer.trim() ? { sending: '', error: errorText(e), failed: [...failed, again ?? { id: ++next, text, how, to }] } : { text, sending: '', error: errorText(e) });
     throw e;
   }
 }
-
-const without = (list: string[], text: string) => {
-  const i = list.indexOf(text);
-  return i < 0 ? list : [...list.slice(0, i), ...list.slice(i + 1)];
-};
 
 export function useUnsent(key: string) {
   const now = useSyncExternalStore(watch, () => all.get(key) ?? NONE);
   const acts = useMemo(
     () => ({
       setText: (text: string) => change(key, { text, error: '' }),
-      send: (how: (text: string) => Promise<unknown>) => sendOf(key, how),
-      again: (text: string, how: (text: string) => Promise<unknown>) => sendOf(key, how, text),
-      drop: (text: string) => change(key, { failed: without((all.get(key) ?? NONE).failed, text), error: '' }),
+      send: (how: How, to?: string) => sendOf(key, how, to),
+      again: (f: Failed) => sendOf(key, f.how, f.to, f),
+      drop: (f: Failed) => change(key, { failed: (all.get(key) ?? NONE).failed.filter((x) => x !== f), error: '' }),
     }),
     [key],
   );

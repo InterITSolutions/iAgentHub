@@ -286,8 +286,9 @@ export function createWebHub(opts: WebHubOptions = {}): WebHubController {
       });
     }
 
-    // Only buffer while the very first connection is still opening; once a drop occurs, calls fail immediately and never auto-retry.
-    if (!everConnected && ws && ws.readyState === WS_CONNECTING) {
+    // Before the very first connection nothing went out yet, so what the page asks at its start waits for it, also when
+    // the first tries fail. Once a drop occurs, calls fail immediately and never auto-retry.
+    if (!everConnected) {
       return new Promise<T>((resolve, reject) => {
         pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
         initialQueue.push({ id, payload: text });
@@ -308,7 +309,7 @@ export function createWebHub(opts: WebHubOptions = {}): WebHubController {
       } catch {
         /* drop one-way event on broken line */
       }
-    } else if (!everConnected && ws && ws.readyState === WS_CONNECTING) {
+    } else if (!everConnected) {
       initialQueue.push({ payload: text });
     }
   };
@@ -433,8 +434,8 @@ export function createWebHub(opts: WebHubOptions = {}): WebHubController {
     socket.addEventListener('close', (ev) => {
       if (ws !== socket) return;
       ws = null;
-      // Open calls fail immediately and are never resent automatically.
-      failAllPending('Connection lost. Please try again once it is back.');
+      // Open calls fail immediately and are never resent automatically; those of the start were not sent yet and wait.
+      if (everConnected || destroyed) failAllPending('Connection lost. Please try again once it is back.');
       if (destroyed) return;
       opts.onConnectionChange?.(true);
 

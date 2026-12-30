@@ -59,11 +59,11 @@ export function SharedChatBar({
     if (!chosen.length) return;
     // Not sent: the text is in the box again, for the same agents.
     recipients.set(key, to);
-    await message.send(say).catch((e) => onError(errorText(e)));
+    await message.send(say, names(chosen)).catch((e) => onError(errorText(e)));
   };
   return (
     <div className="shared-chat">
-      <UnsentFailed message={message} how={say} />
+      <UnsentFailed message={message} />
       <div className="shared-chat-top">
         <span className="shared-chat-who">
           Shared chat with{' '}
