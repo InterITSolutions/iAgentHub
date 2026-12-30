@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { CodexUpdateState } from '../shared/types';
-import { codexCommand, codexState, refreshPath } from './setup';
+import { CODEX_SCRIPT, codexCommand, codexState, refreshPath } from './setup';
 
 const EVERY = 6 * 3600_000;
 
@@ -23,14 +23,25 @@ export function codexInstaller(file: string | undefined, platform = process.plat
     if (f.endsWith('.cmd') || f.includes('/npm/')) return 'npm';
     return undefined;
   }
-  if (f.includes('/homebrew/') || f.includes('/cellar/') || f.startsWith('/usr/local/bin/')) return 'brew';
+  if (f.includes('/homebrew/') || f.includes('/cellar/') || (platform !== 'linux' && f.startsWith('/usr/local/bin/'))) return 'brew';
   if (f.includes('/node_modules/') || f.includes('/.npm') || f.includes('/nvm/')) return 'npm';
+  if (platform === 'linux') {
+    if (f.includes('/linuxbrew/')) return 'brew';
+    try {
+      const real = fs.realpathSync(file);
+      if (real.includes('/node_modules/')) return 'npm';
+    } catch {
+      /* judged by its place */
+    }
+    return f.includes('/.local/bin/') ? 'openai' : undefined;
+  }
   return 'brew';
 }
 
 function updateCommand(how: CodexUpdateState['how']): { file: string; args: string[] } | null {
   const win = process.platform === 'win32';
   if (how === 'winget') return { file: 'winget', args: ['upgrade', '--id', 'OpenAI.Codex', '-e', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements'] };
+  if (how === 'openai') return { file: '/bin/bash', args: ['-c', `set -o pipefail; curl -fsSL ${CODEX_SCRIPT} | CODEX_NON_INTERACTIVE=1 bash`] };
   if (how === 'brew') return { file: 'brew', args: ['upgrade', 'codex'] };
   if (how === 'npm') return { file: win ? 'npm.cmd' : 'npm', args: ['install', '-g', '@openai/codex@latest'] };
   return null;

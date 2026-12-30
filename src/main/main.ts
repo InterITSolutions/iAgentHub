@@ -1045,6 +1045,8 @@ if (webCommand) {
   });
   app.whenReady().then(init).catch((e) => {
     if (worker) {
+      // Also for the journal of the service (journalctl), where one looks first on a server.
+      console.error('iAgentHub could not start:', (e as Error)?.stack ?? e);
       try { if (service.installed()) service.recordStart((e as Error).message); } catch { /* OS restart still applies. */ }
     } else dialog.showErrorBox('Could not start iAgentHub', (e as Error).message);
     app.exit(1);
@@ -1171,7 +1173,8 @@ async function init() {
   app.setAppUserModelId(APP_ID);
   if (worker) {
     // A corrupted engine must not keep accepting work after an uncaught exception.
-    process.once('uncaughtException', () => {
+    process.once('uncaughtException', (e) => {
+      console.error('iAgentHub stopped unexpectedly:', e?.stack ?? e);
       try { service.recordStart('The worker stopped unexpectedly. Check the app log.'); } finally { app.exit(1); }
     });
   }

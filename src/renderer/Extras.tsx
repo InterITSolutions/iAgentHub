@@ -900,7 +900,7 @@ export function useCodexUpdates(): CodexUpdateState | null {
   return u;
 }
 
-const HOW: Record<NonNullable<CodexUpdateState['how']>, string> = { winget: 'winget', brew: 'Homebrew', npm: 'npm' };
+const HOW: Record<NonNullable<CodexUpdateState['how']>, string> = { winget: 'winget', brew: 'Homebrew', npm: 'npm', openai: "OpenAI's installer" };
 
 /** Updates Codex and shows what the installer says. */
 export function CodexUpdateButton({ u, onError }: { u: CodexUpdateState; onError?: (m: string) => void }) {

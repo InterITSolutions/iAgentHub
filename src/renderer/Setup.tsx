@@ -97,6 +97,7 @@ export function SetupPanel({
                 </div>
                 <div className="set-desc">
                   {t.installed ? t.version : t.why}
+                  {!t.installed && t.hint ? ` ${t.hint}` : ""}
                 </div>
               </div>
               {!t.installed && (
@@ -107,7 +108,8 @@ export function SetupPanel({
                   title={
                     t.canInstall
                       ? ""
-                      : "winget (Windows) or Homebrew (Mac) is needed to install this"
+                      : (t.hint ??
+                        "winget (Windows) or Homebrew (Mac) is needed to install this")
                   }
                 >
                   {busy === t.key ? "Installing…" : "Install"}

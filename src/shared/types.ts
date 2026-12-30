@@ -577,6 +577,8 @@ export interface ToolState {
   installed: boolean;
   version?: string;
   canInstall: boolean;
+  /** What to do where iAgentHub can not install it itself. */
+  hint?: string;
   /** Not needed to use the app; missing it does not open the first-start setup. */
   optional?: boolean;
 }
@@ -1678,7 +1680,7 @@ export interface CodexUpdateState {
   available: boolean;
   checkedAt: number;
   /** The tool that installed it, and updates it. */
-  how?: 'winget' | 'brew' | 'npm';
+  how?: 'winget' | 'brew' | 'npm' | 'openai';
   updating?: boolean;
   error?: string;
 }

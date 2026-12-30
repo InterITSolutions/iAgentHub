@@ -9,6 +9,7 @@ import { secretsIn } from './secrets';
 import { geminiDirs, runGemini } from './gemini';
 
 const isWin = process.platform === 'win32';
+const isLinux = process.platform === 'linux';
 
 /**
  * Folders where the installers put these tools. A tool installed while the app runs is not on the
@@ -179,15 +180,26 @@ export async function tools(): Promise<ToolState[]> {
   refreshPath();
   const [claude, gitV, gh, winget, brew, codex, gemini] = await Promise.all([version('claude'), version('git'), version('gh'), hasWinget(), hasBrew(), runCodex(['--version'], 15_000), runGemini(['--version'], 15_000)]);
   const pkg = winget || brew;
+  const byHand = (name: string) => (isLinux && !pkg ? { hint: `On this computer an administrator installs it: sudo apt install ${name}` } : {});
   const codexV = codex.code === 0 ? codex.out.split('\n')[0].trim() : undefined;
   const geminiV = gemini.code === 0 ? gemini.out.split('\n')[0].trim() || 'installed' : undefined;
   return [
     { key: 'claude', label: 'Claude Code', why: 'Runs every instance. Without it nothing works.', installed: !!claude, version: claude, canInstall: true },
     { key: 'codex', label: 'Codex CLI', why: 'Optional: run OpenAI Codex in an instance instead of Claude. Sign in with your ChatGPT account.', installed: !!codexV, version: codexV, canInstall: true, optional: true },
     { key: 'gemini', label: 'Antigravity CLI (Gemini)', why: 'Optional: run Google Gemini in an instance. Sign in with your Google account (Google AI Pro or Ultra for Gemini 4 Neon).', installed: !!geminiV, version: geminiV, canInstall: true, optional: true },
-    { key: 'git', label: 'Git', why: 'Saves versions of your projects (commits) and shows what changed.', installed: !!gitV, version: gitV, canInstall: pkg },
-    { key: 'gh', label: 'GitHub CLI', why: 'Connects your GitHub account, so projects can be published privately or publicly and pushed.', installed: !!gh, version: gh, canInstall: pkg },
+    { key: 'git', label: 'Git', why: 'Saves versions of your projects (commits) and shows what changed.', installed: !!gitV, version: gitV, canInstall: pkg, ...byHand('git') },
+    { key: 'gh', label: 'GitHub CLI', why: 'Connects your GitHub account, so projects can be published privately or publicly and pushed.', installed: !!gh, version: gh, canInstall: pkg, ...byHand('gh') },
   ];
+}
+
+/** OpenAI's own installer, for a Linux without Homebrew and npm: Codex goes to ~/.local/bin, no administrator needed. */
+export const CODEX_SCRIPT = 'https://chatgpt.com/codex/install.sh';
+
+/** Runs the installer of a maker from its address. What can not be fetched is an error, not an empty script that "worked". */
+export async function script(url: string, log: (l: string) => void): Promise<void> {
+  if (!(await version('curl'))) throw new Error(isLinux ? 'curl is missing on this computer. Let an administrator run: sudo apt install curl' : 'curl is missing on this computer.');
+  // Only addresses written down in this app. Nobody is there to answer questions.
+  await stream('/bin/bash', ['-c', `set -o pipefail; curl -fsSL ${url} | CODEX_NON_INTERACTIVE=1 bash`], log);
 }
 
 /** Runs an installer and streams its output line by line. */
@@ -209,29 +221,40 @@ export function stream(file: string, args: string[], log: (l: string) => void): 
   });
 }
 
-export async function installTool(key: string, log: (l: string) => void): Promise<ToolState[]> {
+const installing = new Map<string, Promise<ToolState[]>>();
+
+/** One at a time for each tool: asked again (a reloaded page, a second browser), it waits for the one that runs. */
+export function installTool(key: string, log: (l: string) => void): Promise<ToolState[]> {
+  const now = installing.get(key) ?? install(key, log).finally(() => installing.delete(key));
+  installing.set(key, now);
+  return now;
+}
+
+async function install(key: string, log: (l: string) => void): Promise<ToolState[]> {
   const winIds: Record<string, string> = { git: 'Git.Git', gh: 'GitHub.cli' };
   if (key === 'claude') {
     if (isWin) await stream('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://claude.ai/install.ps1 | iex'], log);
-    else await stream('/bin/bash', ['-c', 'curl -fsSL https://claude.ai/install.sh | bash'], log);
+    else await script('https://claude.ai/install.sh', log);
+    refreshPath();
   } else if (key === 'codex') {
     if (isWin && (await hasWinget()))
       await stream('winget', ['install', '--id', 'OpenAI.Codex', '-e', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements'], log);
     else if (!isWin && (await hasBrew())) await stream('brew', ['install', 'codex'], log);
     else if (await version(isWin ? 'npm.cmd' : 'npm')) await stream(isWin ? 'npm.cmd' : 'npm', ['install', '-g', '@openai/codex'], log);
+    else if (isLinux) await script(CODEX_SCRIPT, log);
     else throw new Error(isWin ? 'winget is missing. Install "App Installer" from the Microsoft Store, then try again.' : 'Homebrew is missing. Install it from brew.sh, then try again.');
     refreshPath();
   } else if (key === 'gemini') {
     // Google's own installer: agy goes to %LOCALAPPDATA%\agy\bin (Windows) or ~/.local/bin, and keeps itself up to date.
     if (isWin) await stream('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://antigravity.google/cli/install.ps1 | iex'], log);
-    else await stream('/bin/bash', ['-c', 'curl -fsSL https://antigravity.google/cli/install.sh | bash'], log);
+    else await script('https://antigravity.google/cli/install.sh', log);
     refreshPath();
   } else if (winIds[key]) {
     if (isWin) {
       if (!(await hasWinget())) throw new Error('winget is missing. Install "App Installer" from the Microsoft Store, then try again.');
       await stream('winget', ['install', '--id', winIds[key], '-e', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements'], log);
     } else {
-      if (!(await hasBrew())) throw new Error('Homebrew is missing. Install it from brew.sh, then try again.');
+      if (!(await hasBrew())) throw new Error(isLinux ? `Let an administrator run: sudo apt install ${key}` : 'Homebrew is missing. Install it from brew.sh, then try again.');
       await stream('brew', ['install', key], log);
     }
   } else throw new Error(`Unknown tool: ${key}`);

@@ -294,8 +294,10 @@ On a Linux server iAgentHub runs in the background, and you open the whole app i
 
 **What you need**
 
-- The `.deb` of iAgentHub (Debian or Ubuntu, x64), and `sudo apt install xvfb xauth`.
+- The `.deb` of iAgentHub (Debian or Ubuntu, x64), and `sudo apt install xvfb xauth git`. A Proxmox container (LXC, unprivileged, with nesting) is fine too.
 - An ordinary user account of its own for iAgentHub. Whoever signs in works with the permissions of that account, and so do the agents. Root is refused.
+- Once, as an administrator: `sudo loginctl enable-linger <that user>`, so iAgentHub runs also when nobody is signed in on the server. Where the user may do this itself, the setup does it.
+- The agents you want to use: iAgentHub installs them for that user with one click (Settings → Setup). For GitHub: `sudo apt install gh`.
 - A name with https. It can be a **local name in your own network** (for example `hub.office.lan`, which your DNS server or the `hosts` file points to the server); nothing has to be on the internet. Without a name, use an SSH tunnel (below).
 
 **Set it up,** signed in on the server as that user (over SSH, not with `su`):

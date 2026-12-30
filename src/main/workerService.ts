@@ -128,6 +128,9 @@ export function protectedWorkerFiles() {
   return [enrollment(), statusFile(), ...(process.platform === 'linux' ? [unitFile()] : [])];
 }
 
+/** Says itself what to do. */
+class NotAllowed extends Error {}
+
 export async function install(login: boolean, hidden: boolean) {
   if (!state(false).supported || installed()) throw new Error('Use an installed copy without an existing worker.');
   const id = await identity();
@@ -166,19 +169,23 @@ export async function install(login: boolean, hidden: boolean) {
       fs.writeFileSync(unitFile(), r.unit!, { flag: 'wx', mode: 0o600 });
       registered = true;
       if (r.linger) {
-        await linger(id, true);
+        // Without polkit, as on many small servers, only root may do this.
+        await linger(id, true).catch(() => {
+          throw new NotAllowed(`This user may not turn on running without being signed in. Let an administrator run this once, then do the setup again:\n  sudo loginctl enable-linger ${os.userInfo().username}`);
+        });
         didLinger = true;
       }
       await ctl('daemon-reload');
       await ctl('enable', unitName);
     }
     write(enrollment(), { ...r, registered: true });
-  } catch {
+  } catch (e) {
     try {
       if (registered) await removeJob({ ...r, linger: didLinger });
       if (createdCache) fs.rmSync(cachePath(cache), { recursive: true, force: true });
       fs.rmSync(enrollment());
     } catch { throw new Error('Setup was interrupted. Use Remove worker to finish cleanup.'); }
+    if (e instanceof NotAllowed) throw e;
     throw new Error('Worker setup failed or was cancelled. Check OS permissions and the task name.');
   }
 }

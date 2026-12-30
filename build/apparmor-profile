@@ -1,0 +1,12 @@
+abi <abi/4.0>,
+include <tunables/global>
+
+# Limits nothing: it only lets the browser part of the app make its own sandbox (userns). The network has to be named
+# as well: newer kernels (7.0, for example in a Proxmox container) refuse it otherwise, also in an "unconfined" profile.
+profile "iagenthub" "/opt/iAgentHub/iagenthub" flags=(unconfined) {
+  userns,
+  network,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/iagenthub>
+}
