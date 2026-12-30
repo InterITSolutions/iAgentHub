@@ -47,6 +47,19 @@ function updateCommand(how: CodexUpdateState['how']): { file: string; args: stri
   return null;
 }
 
+/** Codex came with npm into a folder of root (Linux): this user can not replace it there. */
+export function npmNeedsRoot(file: string | undefined): boolean {
+  if (process.platform !== 'linux' || !file) return false;
+  try {
+    const parts = fs.realpathSync(file).split('/node_modules/');
+    if (parts.length < 2) return false;
+    fs.accessSync(parts[0] + '/node_modules', fs.constants.W_OK);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /** The version winget offers for Codex; winget gets new versions days after GitHub. Undefined when it can not tell. */
 function wingetOffers(): Promise<string | undefined> {
   return new Promise((resolve) => {
@@ -185,6 +198,7 @@ export class CodexUpdater extends EventEmitter {
     const how = this.st.how ?? codexInstaller(codexCommand()?.file);
     const cmd = updateCommand(how);
     if (!cmd) throw new Error('iAgentHub can not tell how Codex was installed. Update it the way you installed it.');
+    if (how === 'npm' && npmNeedsRoot(codexCommand()?.file)) throw new Error('Codex was installed for the whole computer. Let an administrator run: sudo npm install -g @openai/codex@latest');
     const open = this.d.openCodex();
     if (process.platform === 'win32' && open > 0)
       throw new Error(`Close the ${open === 1 ? 'Codex instance' : `${open} Codex instances`} first: Windows can not replace Codex while it runs. You can continue ${open === 1 ? 'it' : 'them'} after the update.`);

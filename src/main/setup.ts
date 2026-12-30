@@ -192,7 +192,7 @@ export async function tools(): Promise<ToolState[]> {
   ];
 }
 
-/** OpenAI's own installer, for a Linux without Homebrew and npm: Codex goes to ~/.local/bin, no administrator needed. */
+/** OpenAI's own installer, for a Linux without Homebrew: Codex goes to ~/.local/bin, no administrator needed. */
 export const CODEX_SCRIPT = 'https://chatgpt.com/codex/install.sh';
 
 /** Runs the installer of a maker from its address. What can not be fetched is an error, not an empty script that "worked". */
@@ -240,8 +240,9 @@ async function install(key: string, log: (l: string) => void): Promise<ToolState
     if (isWin && (await hasWinget()))
       await stream('winget', ['install', '--id', 'OpenAI.Codex', '-e', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements'], log);
     else if (!isWin && (await hasBrew())) await stream('brew', ['install', 'codex'], log);
-    else if (await version(isWin ? 'npm.cmd' : 'npm')) await stream(isWin ? 'npm.cmd' : 'npm', ['install', '-g', '@openai/codex'], log);
+    // Before npm: on Linux its global folder mostly belongs to root.
     else if (isLinux) await script(CODEX_SCRIPT, log);
+    else if (await version(isWin ? 'npm.cmd' : 'npm')) await stream(isWin ? 'npm.cmd' : 'npm', ['install', '-g', '@openai/codex'], log);
     else throw new Error(isWin ? 'winget is missing. Install "App Installer" from the Microsoft Store, then try again.' : 'Homebrew is missing. Install it from brew.sh, then try again.');
     refreshPath();
   } else if (key === 'gemini') {
