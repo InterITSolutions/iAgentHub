@@ -297,14 +297,26 @@ const messageOf = (text: string): string => {
   }
   const first = (Array.isArray(j) ? j[0] : j) as Obj | null;
   const e = first?.error as Obj | string | undefined;
-  // FastAPI (vLLM and others) lists what is wrong with each field.
-  const fields = (v: unknown) => list(v).map((x) => [list(x.loc).length || Array.isArray(x.loc) ? (x.loc as unknown[]).join('.') : '', str(x.msg) || str(x.message)].filter(Boolean).join(': ')).filter(Boolean).join('; ');
-  return (typeof e === 'string' ? e : str(e?.message) || fields(e?.message) || fields(e?.details)) || str(first?.message) || str(first?.detail) || fields(first?.detail) || fields(first?.errors) || 'It gave no reason that can be shown.';
+  const words = (v: unknown): string => (typeof v === 'string' ? v : Array.isArray(v) ? v.filter((x) => typeof x === 'string').join(', ') : '');
+  // What is wrong with each field: as a list (FastAPI, vLLM), or by the name of the field.
+  const fields = (v: unknown): string => {
+    const each = Array.isArray(v)
+      ? v.map((x) => (typeof x === 'string' ? x : [Array.isArray(x?.loc) ? x.loc.join('.') : str(x?.field) || str(x?.param), str(x?.msg) || str(x?.message)].filter(Boolean).join(': ')))
+      : v && typeof v === 'object'
+        ? Object.entries(v).map(([k, x]) => [k, words(x) || str((x as Obj | null)?.message) || str((x as Obj | null)?.msg) || (Array.isArray(x) ? fields(x) : '')]).filter(([, x]) => x).map((x) => x.join(': '))
+        : [];
+    return each.filter(Boolean).join('; ');
+  };
+  // Without any of the usual names, only lists of texts by field are taken for errors.
+  const byField = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? fields(Object.fromEntries(Object.entries(v).filter(([, x]) => Array.isArray(x)))) : '');
+  const within = (o: Obj | null | undefined) => (o && typeof o === 'object' ? str(o.message) || fields(o.message) || str(o.detail) || fields(o.detail) || fields(o.details) || fields(o.errors) || byField(o) : '');
+  return (typeof e === 'string' ? e : within(e)) || within(first) || 'It gave no reason that can be shown.';
 };
 
 /**
- * Everything a server says about a refused request, for deciding what to leave out. Never shown to anybody. What it
- * repeats of the request itself does not count: that names every field.
+ * Everything a server says about a refused request, for deciding what to leave out. Never shown to anybody. The names
+ * something is said under count too ({"errors":{"max_tokens":["not supported"]}}). What it repeats of the request
+ * itself does not: that names every field.
  */
 export function reasonOf(text: string): string {
   let j: unknown;
@@ -314,9 +326,18 @@ export function reasonOf(text: string): string {
     return text;
   }
   const out: string[] = [];
-  const walk = (v: unknown, depth: number) => {
-    if (typeof v === 'string') out.push(v);
-    else if (v && typeof v === 'object' && depth < 8) for (const [k, x] of Object.entries(v)) if (!/^(input|body|request|request_body|ctx)$/i.test(k)) walk(x, depth + 1);
+  const isRequest = (v: object) => Array.isArray((v as Obj).messages) && ((v as Obj).messages as unknown[]).some((m) => !!m && typeof m === 'object' && 'role' in m);
+  /** True when something is said there. */
+  const walk = (v: unknown, depth: number): boolean => {
+    if (typeof v === 'string') return !!v.trim() && !!out.push(v);
+    if (!v || typeof v !== 'object' || depth > 8 || isRequest(v)) return false;
+    let said = false;
+    for (const [k, x] of Object.entries(v)) {
+      if (/^(input|body|request|request_body|ctx)$/i.test(k) || !walk(x, depth + 1)) continue;
+      said = true;
+      if (!Array.isArray(v)) out.push(k);
+    }
+    return said;
   };
   walk(j, 0);
   return out.join('\n');
