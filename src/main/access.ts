@@ -1390,6 +1390,7 @@ export class AccessManager extends EventEmitter {
 
   /** find: only servers with this in their name, address or folder. */
   async list(hubId: string, agent: AgentKind = 'claude', find = ''): Promise<AccessReply> {
+    if (this.signedOut()) return { status: 503, text: this.signedOutText() };
     if (!this.entries) await this.load();
     const team = this.teamScope(hubId);
     const list = this.listFor(agent).filter((e) => !team || (team.servers.includes(e.id) && this.forTeam(e)));
@@ -1511,6 +1512,7 @@ export class AccessManager extends EventEmitter {
     opts: { command?: string; method?: string; path?: string; body?: string; timeout?: number; full?: boolean; ask?: boolean; current?: () => boolean },
     agent: AgentKind = 'claude',
   ): Promise<AccessReply> {
+    if (this.signedOut()) return { status: 503, text: this.signedOutText() };
     // A Devolutions Server is changed by others: with folder rules its list is never older than ten minutes.
     if (this.saved.source && this.saved.rules?.length && Date.now() - this.listAt > LIST_AGE_MS) this.stale = true;
     if (!this.entries || this.stale) await this.load(this.stale);

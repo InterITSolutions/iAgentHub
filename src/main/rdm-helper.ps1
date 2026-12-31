@@ -244,7 +244,7 @@ function Get-RemoteList {
   }
   $script:lastAll = $out
   # Folders, credentials and documents are left out. A list may not carry the address; it is read when the entry is used.
-  return @($out | Where-Object { $_.ConnectionType -notmatch '^(Group|Folder)$' -and ($_.Host -or $_.WebBrowserUrl -or $_.ConnectionType -notmatch 'Credential|Document|Contact|Information|Attachment|DataEntry') })
+  return @($out | Where-Object { $_.ConnectionType -notmatch '^(Group|Folder)$|^Credential' -and ($_.Host -or $_.WebBrowserUrl -or $_.ConnectionType -notmatch 'Document|Contact|Information|Attachment|DataEntry') })
 }
 
 function Get-RemoteEntry([string]$id) {
@@ -369,11 +369,12 @@ function Get-VaultId($e) {
   return [string](Find-Value $e.Raw @('RepositoryID', 'RepositoryId', 'VaultID', 'VaultId') 1)
 }
 
+# Servers and web pages. Credential entries are not servers; Get-AccountList has them.
 function Get-EntryList {
   if ($script:src) {
     return @(Get-RemoteList | ForEach-Object { @{ id = [string]$_.ID; name = [string]$_.Name; type = [string]$_.ConnectionType; group = [string]$_.Group; host = [string]$_.Host; port = [int]$_.HostPort; url = [string]$_.WebBrowserUrl; vault = (Get-VaultId $_); vaultName = [string]$_.VaultName; cred = [string](Find-Value $_.Raw @('CredentialConnectionID', 'CredentialConnectionId') 1) } })
   }
-  return @(Get-RDMSession | Where-Object { [string]$_.ConnectionType -ne 'Group' } | ForEach-Object {
+  return @(Get-RDMSession | Where-Object { [string]$_.ConnectionType -notin 'Group', 'Credential' } | ForEach-Object {
       $h = [string]$_.Host
       $p = [int]$_.HostPort
       if (-not $h -and $_.WebBrowserUrl) { try { $u = [Uri][string]$_.WebBrowserUrl; $h = $u.Host; if (-not $p) { $p = $u.Port } } catch {} }

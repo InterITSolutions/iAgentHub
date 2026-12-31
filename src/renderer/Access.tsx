@@ -580,7 +580,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
   const remote = !!st && st.source?.kind !== undefined && st.source.kind !== 'rdm';
 
   const allowed = useMemo(() => new Set(st?.allowed ?? []), [st]);
-  const all = useMemo(() => st?.entries ?? [], [st?.entries]);
+  const all = useMemo(() => (st?.entries ?? []).filter((e) => e.type !== 'Credential'), [st?.entries]);
   const byId = useMemo(() => new Map(all.map((e) => [e.id, e])), [all]);
   // Ticked servers first; the rest is found by searching or by opening a folder, so a long list never draws at once.
   const listed = useMemo(
