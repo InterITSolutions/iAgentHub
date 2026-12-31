@@ -682,7 +682,7 @@ export class TelegramManager extends EventEmitter {
       r.id,
       r.hubId,
       `🔑 Server: ${one(r.entryName, 80)} (${one(r.host, 120)})\n${what}. Asked by ${one(r.instance, 60)} (${AGENT_LABEL[asAgent(r.agent)]}).` +
-        (r.unlisted ? `\nNot on your list: allowing it also adds it to the list for ${AGENT_LABEL[asAgent(r.agent)]}.` : '') +
+        (r.unlisted && !r.inRule ? `\nNot on your list: allowing it also adds it to the list for ${AGENT_LABEL[asAgent(r.agent)]}.` : '') +
         (r.notReadOnly ? `\nThis server reads without asking, but this is not only reading: ${one(r.notReadOnly, 160)}.` : ''),
       r.detail,
       r.exact ? '' : '30 min allows any command of this chat on this server.',

@@ -60,8 +60,8 @@ export const ALLOWED: Group[] = [
   },
   {
     why: 'Servers of the user: choosing them, approving, read-only users. Approving is what the user signs in for; no password or key is ever in an answer. See refused() for installing.',
-    names: hub(`access accessNow accessSetAllowed accessSetAgents accessSetMode accessRoPlan accessRoApply accessDecide accessSetAskUnlisted accessSetSource
-      accessInspectSource accessRevoke accessAddTimeGrant accessTimeGrantSnapshots accessRemoveTimeGrant accessForgetPin accessInstall`),
+    names: hub(`access accessNow accessSetAllowed accessSetAgents accessSetMode accessRoPlan accessRoApply accessDecide accessSetAskUnlisted accessRulePreview accessSetRule accessRemoveRule accessSetSource
+      accessCancelSignIn accessInspectSource accessRevoke accessAddTimeGrant accessTimeGrantSnapshots accessRemoveTimeGrant accessForgetPin accessInstall`),
   },
   {
     why: 'Other computers of the user: pairing, syncing, taking chats over. It needs the code shown on the other computer.',

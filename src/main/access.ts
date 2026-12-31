@@ -10,7 +10,9 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AccessChoice, AccessEntry, AccessMode, AccessSource, AccessGrant, AccessLogItem, AccessMaintSnapshot, AccessPart, AccessPin, AccessRequest, AccessRoAccount, AccessRoPlan, AccessState, AccessTimeGrant, AgentKind } from '../shared/types';
+import type { AccessAccount, AccessRule, AccessRulePreview, AccessRuleRow, AccessRuleState, AccessChoice, AccessEntry, AccessMode, AccessSource, AccessGrant, AccessLogItem, AccessMaintSnapshot, AccessPart, AccessPin, AccessRequest, AccessRoAccount, AccessRoPlan, AccessState, AccessTimeGrant, AgentKind } from '../shared/types';
+import { DvlsSession, type HelperResult } from './dvlsSession';
+import { applyRules, cleanRule, type RuleHit, EVERY } from './accessRules';
 import { AGENT_KINDS, AGENT_NAME, asAgent, knownAgents } from '../shared/agents';
 import { isMailSend } from './google';
 import { isNetworkPath } from './media';
@@ -75,10 +77,12 @@ type Saved = {
   /** Agents that may ask for a server that is not ticked; the user is asked to allow it. Missing: the agents that have a ticked server. */
   askUnlisted?: AgentKind[];
   /**
-   * Optional: the servers come from a Devolutions Server or Devolutions Hub instead of Remote Desktop Manager on this
-   * computer. The application secret is sealed with the system key store. Missing: Remote Desktop Manager, as always.
+   * Optional: the servers come from a Devolutions Server instead of Remote Desktop Manager on this computer. Only its
+   * address is kept: the user signs in in the browser. Missing: Remote Desktop Manager, as always.
    */
-  source?: { kind: 'dvls' | 'hub'; url: string; key: string; secret: string };
+  source?: { kind: 'dvls'; url: string };
+  /** The servers came from a Devolutions Hub, which is no longer supported; said until the user chooses again. */
+  hubGone?: boolean;
   /**
    * Read-only accounts iAgentHub made, by server. The private key and the Proxmox token secret are sealed with the
    * system key store and this file is never synced. Another computer of the user gets them only when that is turned on
@@ -89,6 +93,8 @@ type Saved = {
   roUser?: string;
   /** A random name for this computer's key and token on servers (no computer or user name goes there). */
   roTag?: string;
+  /** Rules for whole folders: read with the account marked read-only there. Kept on this computer only. */
+  rules?: AccessRule[];
   /** Times the user approved ahead for changes (night updates). Kept on this computer only, like every approval. */
   timeGrants?: AccessTimeGrant[];
 };
@@ -108,23 +114,27 @@ export type RoWanted = { id: string; host?: string; port?: number; win?: boolean
 /** What a chat of a team that works on its own may use. */
 export type TeamScope = { name: string; servers: string[] };
 type RoDraft = Omit<AccessRoPlan, 'plan'> & { /** To remove: the account that was shown. */ fp?: string; key?: RoKey; secret?: string; computer?: string; tokenName: string; at: number };
-type RoAs = { roUser: string; roKey: string } | { roUser: string; roPass: string; roDomain: string } | { token: string };
+type RoAs = { roUser: string; roKey: string } | { roUser: string; roPass: string; roDomain: string } | { token: string } | { roCred: string; roCredName: string; roCredGroup: string; roCredTags: string; roName: string; roGroup: string };
 type Kind = 'ssh' | 'api' | 'ps';
 
 /** A Windows server: PowerShell over WinRM instead of SSH. Remote Desktop Manager keeps them as remote desktop or PowerShell entries. */
 export function isWinEntry(e: { type: string }): boolean {
   return /^RDP|PowerShell|WinRM/i.test(String(e.type ?? ''));
 }
+/** So many servers of folder rules are named in one list; more are counted by folder. */
+const LIST_MAX = 60;
+const LIST_AGE_MS = 10 * 60_000;
+const ruleName = (r: AccessRule) => `${r.vaultName ? r.vaultName + ': ' : ''}${r.vault === EVERY ? 'All vaults' : r.folder || 'All folders'}`;
 /** How long a shown plan can still be run. */
 const RO_DRAFT_MS = 15 * 60_000;
 
-/** The address of a Devolutions Server or Hub: https (http only on this computer), without user, query or anchor. */
+/** The address of a Devolutions Server: https (http only on this computer), without user, query or anchor. */
 export function cleanSourceUrl(raw: unknown): string {
   let u: URL;
   try {
     u = new URL(String(raw ?? '').trim());
   } catch {
-    throw new Error('Enter the address, for example https://dvls.example.com or https://yourname.devolutions.app.');
+    throw new Error('Enter the address, for example https://dvls.example.com.');
   }
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
   if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) throw new Error('The address has to start with https://.');
@@ -141,8 +151,6 @@ const withPort = (host: string, port: number) => `${/^[^[].*:.*:/.test(host) ? `
 const byName = new Intl.Collator(undefined, { numeric: true }).compare;
 
 type Found = { entry: AccessEntry; unlisted: boolean };
-type HelperResult = { ok: boolean; error?: string; code?: string; [k: string]: unknown };
-
 /**
  * Tests only (a test list of servers, never in a packaged app): answers in place of the helper, so a test runs nothing
  * on a server. It says which account a command would have run as.
@@ -150,7 +158,7 @@ type HelperResult = { ok: boolean; error?: string; code?: string; [k: string]: u
 function fakeAnswer(input: Record<string, unknown>): HelperResult {
   const cmd = String(input.command ?? '');
   const arg = (n: string) => cmd.match(new RegExp(`^${n}='([^']*)'`, 'm'))?.[1] ?? '';
-  let output = `test output for ${String(input.command ?? input.path ?? '')}${input.roUser ? ` as ${String(input.roUser)}` : input.token ? ' with the read-only token' : ''}`;
+  let output = `test output for ${String(input.command ?? input.path ?? '')}${input.roCred ? ` with the account ${String(input.roCredName)}` : input.roUser ? ` as ${String(input.roUser)}` : input.token ? ' with the read-only token' : ''}`;
   if (cmd === TEAM_PROBE || cmd === TEAM_WIN_PROBE) output = (JSON.parse(process.env.IAGENTHUB_TEST_SYSTEMS ?? '{}') as Record<string, string>)[String(input.id ?? '')] ?? (cmd === TEAM_PROBE ? 'Linux\nCHECKED' : 'WINDOWS\nCHECKED');
   else if (cmd === RO_PROBE) output = process.env.IAGENTHUB_TEST_RO_PROBE ?? 'Linux\n0\n/usr/sbin/pveum';
   else if (cmd === RO_VERIFY) output = process.env.IAGENTHUB_TEST_RO_VERIFY ?? `${String(input.roUser)}\n1001`;
@@ -246,6 +254,9 @@ export class AccessManager extends EventEmitter {
   private log: AccessLogItem[] = [];
   private probe: { module: boolean; poshSsh: boolean; winRm?: boolean; pwshOld?: string; dataSource: string; error?: string } = { module: false, poshSsh: false, dataSource: '' };
   private probed = false;
+  /** A credential entry was changed since the list was read. */
+  private stale = false;
+  private listAt = 0;
 
   constructor(dir: string, appDir: string) {
     super();
@@ -257,6 +268,16 @@ export class AccessManager extends EventEmitter {
       this.saved = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Saved;
     } catch {
       this.saved = {};
+    }
+    // Earlier versions kept a key or a password for a Devolutions Server or Hub: it is removed from this computer.
+    const old = this.saved.source as { kind: string; url: string } | undefined;
+    if (old && (old.kind !== 'dvls' || Object.keys(old).length > 2)) {
+      if (old.kind === 'dvls') this.saved.source = { kind: 'dvls', url: old.url };
+      else {
+        delete this.saved.source;
+        this.saved.hubGone = true;
+      }
+      this.save();
     }
     try {
       const lines = fs.readFileSync(this.logFile, 'utf8').trim().split('\n').slice(-300);
@@ -354,8 +375,11 @@ export class AccessManager extends EventEmitter {
     if (!this.entries) await this.load();
     const ids: string[] = [];
     for (const n of names) {
-      const f = this.findEntry(String(n), agent);
+      let f = this.findEntry(String(n), agent, true);
+      // Only to say why it is not taken.
+      if ('error' in f || f.unlisted) f = this.findEntry(String(n), agent);
       if ('error' in f) return { error: f.error };
+      if (!f.unlisted && !(this.saved.allowed ?? []).includes(f.entry.id)) return { error: `"${f.entry.name}" is only in a folder rule, which is for reading. A time for changes is only for servers the user ticked.` };
       if (f.unlisted) return { error: `"${f.entry.name}" is not on your list. A time for changes is only for servers the user ticked for you.` };
       if (!ids.includes(f.entry.id)) ids.push(f.entry.id);
     }
@@ -374,12 +398,12 @@ export class AccessManager extends EventEmitter {
     const vmsOf = new Map<string, { vmid: number; node: string; type: string; name: string }[]>();
     for (const r of reqs.slice(0, 100)) {
       const o = (r ?? {}) as { server?: unknown; pve?: unknown; vmid?: unknown };
-      const sf = this.findEntry(String(o.server ?? ''), agent);
+      const sf = this.findEntry(String(o.server ?? ''), agent, true);
       if ('error' in sf) return { error: `snapshots: ${sf.error}` };
       const server = sf.entry;
       if (!serverIds.includes(server.id)) return { error: `snapshots: ${server.name} is not one of "servers".` };
       if (list.some((x) => x.serverId === server.id)) return { error: `snapshots: ${server.name} is there twice.` };
-      const pf = this.findEntry(String(o.pve ?? ''), agent);
+      const pf = this.findEntry(String(o.pve ?? ''), agent, true);
       if ('error' in pf) return { error: `snapshots: ${pf.error}` };
       const pve = pf.entry;
       if (pf.unlisted) return { error: `snapshots: "${pve.name}" is not on your list.` };
@@ -721,16 +745,116 @@ export class AccessManager extends EventEmitter {
 
   /** The agents that may ask for this server. */
   agentsFor(id: string): AgentKind[] {
+    // In a folder rule and not ticked: the agents of the rule. A ticked server keeps its own choice.
+    if (!(this.saved.allowed ?? []).includes(id)) {
+      const hit = this.ruled().get(id);
+      if (hit) return cleanAgents(hit.rule.agents);
+    }
     return cleanAgents(this.saved.agents?.[id] ?? this.defaultAgents());
   }
 
   /** Whether this agent may ask for at least one server, or for one not on the list; only then does it get the key at all. */
   usable(agent: AgentKind): boolean {
-    return this.hasListed(agent) || this.askUnlisted().includes(agent);
+    return this.hasListed(agent) || this.askUnlisted().includes(agent) || (this.saved.rules ?? []).some((r) => r.agents.includes(agent));
   }
 
   private hasListed(agent: AgentKind): boolean {
     return (this.saved.allowed ?? []).some((id) => this.agentsFor(id).includes(agent));
+  }
+
+  // ---------- rules for whole folders ----------
+
+  /** Credential entries by name, folder and tags; read together with the server list. */
+  private accounts: AccessAccount[] = [];
+  private ruleCache?: { key: unknown[]; map: Map<string, RuleHit> };
+
+  /** What the rules say for every server they cover; worked out again when the list or the rules change. */
+  private ruled(): Map<string, RuleHit> {
+    const key = [this.saved.rules, this.entries, this.accounts, this.ruleSource()];
+    if (!this.ruleCache || this.ruleCache.key.some((x, i) => x !== key[i]))
+      this.ruleCache = { key, map: this.saved.rules?.length && this.entries ? applyRules(this.saved.rules, this.entries, this.accounts, this.ruleSource()) : new Map() };
+    return this.ruleCache.map;
+  }
+
+  /** The data source the list is from: a rule made for one does nothing with another. */
+  private ruleSource(): string {
+    const s = this.saved.source;
+    return s ? `${s.kind} ${s.url}` : `rdm ${this.probe.dataSource}`;
+  }
+
+  /** The rule that covers this server for this agent. */
+  private ruleFor(id: string, agent: AgentKind): RuleHit | undefined {
+    // A ticked server keeps its own settings, whatever folder it is in.
+    if ((this.saved.allowed ?? []).includes(id)) return undefined;
+    const hit = this.ruled().get(id);
+    return hit?.rule.agents.includes(agent) ? hit : undefined;
+  }
+
+  private ruleStates(): AccessRuleState[] {
+    const n = new Map<string, { total: number; found: number }>();
+    for (const h of this.ruled().values()) {
+      const c = n.get(h.rule.id) ?? { total: 0, found: 0 };
+      c.total++;
+      if (h.account) c.found++;
+      n.set(h.rule.id, c);
+    }
+    return (this.saved.rules ?? []).map((r) => ({ ...r, ...(n.get(r.id) ?? { total: 0, found: 0 }), ...(this.entries && r.source !== this.ruleSource() ? { off: true } : {}) }));
+  }
+
+  /** What a rule would do, before it is turned on: each server with the account it would be read with. */
+  async rulePreview(input: Partial<AccessRule>): Promise<AccessRulePreview> {
+    if (!this.entries) await this.load();
+    const rule: AccessRule = { ...cleanRule(input, cleanAgents(input.agents ?? [])), id: String(input.id ?? '') || 'new', at: 0, source: this.ruleSource() };
+    // With the other rules, as it will be: a rule of a deeper folder decides for its servers. Left-out ones are shown too.
+    const others = (this.saved.rules ?? []).filter((r) => r.id !== rule.id);
+    const hits = applyRules([...others, { ...rule, skip: [] }], this.entries ?? [], this.accounts, rule.source);
+    const skip = new Set(rule.skip);
+    const rows = (this.entries ?? []).flatMap((e): AccessRuleRow[] => {
+      const h = hits.get(e.id);
+      if (!h || h.rule.id !== rule.id) return [];
+      return [{ id: e.id, name: e.name, host: e.host, group: e.group, ...(h.account ? { account: h.account.name, accountGroup: h.account.group } : { why: h.why }), ...(skip.has(e.id) ? { skipped: true } : {}) }];
+    });
+    const on = rows.filter((r) => !r.skipped);
+    // Those without an account first: they are what the user has to look at.
+    rows.sort((a, b) => Number(!!a.account) - Number(!!b.account));
+    return { rows: rows.slice(0, 3000), total: on.length, found: on.filter((r) => r.account).length };
+  }
+
+  async setRule(input: Partial<AccessRule>): Promise<AccessState> {
+    if (!this.entries) await this.load();
+    if (!this.entries) throw new Error('The server list could not be read, so the rule was not saved.');
+    const was = (this.saved.rules ?? []).find((r) => r.id === input.id);
+    const rule: AccessRule = { ...cleanRule(input, cleanAgents(input.agents ?? [])), id: was?.id ?? crypto.randomUUID(), at: Date.now(), source: this.ruleSource() };
+    const same = (this.saved.rules ?? []).find((r) => r.id !== rule.id && r.source === rule.source && r.vault === rule.vault && r.folder.toLowerCase() === rule.folder.toLowerCase());
+    if (same) throw new Error('There is already a rule for this folder. Change that one.');
+    this.saved.rules = [...(this.saved.rules ?? []).filter((r) => r.id !== rule.id), rule];
+    this.save();
+    this.addLog({ instance: 'You', entryName: ruleName(rule), kind: 'access', detail: `Rule ${was ? 'changed' : 'added'}: reading commands run without asking with the account marked by the ${rule.mark.kind} "${rule.mark.value}", for ${rule.agents.map((a) => AGENT_NAME[a]).join(', ')}`, result: 'approved' });
+    this.endUncovered('the folder rule was changed');
+    this.changed();
+    return this.state();
+  }
+
+  removeRule(id: string): AccessState {
+    const gone = (this.saved.rules ?? []).find((r) => r.id === id);
+    if (gone) {
+      this.saved.rules = this.saved.rules!.filter((r) => r.id !== id);
+      this.save();
+      this.addLog({ instance: 'You', entryName: ruleName(gone), kind: 'access', detail: 'Rule removed', result: 'revoked' });
+      this.endUncovered('the folder rule was removed');
+      this.changed();
+    }
+    return this.state();
+  }
+
+  /** Approvals and waiting questions of servers that are neither ticked nor in a rule for that agent any more. */
+  private endUncovered(why: string) {
+    const off = (x: { entryId: string; agent?: AgentKind }) => !(this.saved.allowed ?? []).includes(x.entryId) && !(x.agent && this.ruleFor(x.entryId, x.agent));
+    // One the user gave for a server on no list and in no rule stays as given.
+    const ends = this.grants.filter((g) => g.byRule && off(g));
+    for (const g of ends) this.addLog({ instance: g.instance, entryName: g.entryName, kind: 'access', detail: `Approval ended because ${why}`, result: 'revoked' });
+    this.grants = this.grants.filter((g) => !ends.includes(g));
+    for (const p of this.pending.filter((x) => !x.unlisted && !this.mirrors.has(x.id) && off(x))) this.decide(p.id, 'deny');
   }
 
   /** Agents that may ask for a server that is not ticked. Until the user chooses: those that already have a ticked server. */
@@ -769,14 +893,14 @@ export class AccessManager extends EventEmitter {
     if (!(this.saved.allowed ?? []).includes(id)) throw new Error('Tick the server first.');
     (this.saved.agents ??= {})[id] = next;
     this.save();
-    const off = (hubId: string) => {
-      const a = this.agentOf(hubId);
+    const off = (hubId: string, agent?: AgentKind) => {
+      const a = agent ?? this.agentOf(hubId);
       return !!a && !next.includes(a);
     };
-    const ended = this.grants.filter((g) => g.entryId === id && off(g.hubId));
-    for (const g of ended) this.addLog({ instance: g.instance, entryName: g.entryName, kind: 'access', detail: `Approval ended because the server is no longer for ${AGENT_NAME[this.agentOf(g.hubId)!]}`, result: 'revoked' });
+    const ended = this.grants.filter((g) => g.entryId === id && off(g.hubId, g.agent));
+    for (const g of ended) this.addLog({ instance: g.instance, entryName: g.entryName, kind: 'access', detail: `Approval ended because the server is no longer for ${AGENT_NAME[(g.agent ?? this.agentOf(g.hubId))!]}`, result: 'revoked' });
     this.grants = this.grants.filter((g) => !ended.includes(g));
-    for (const p of this.pending.filter((x) => x.entryId === id && off(x.hubId))) this.decide(p.id, 'deny');
+    for (const p of this.pending.filter((x) => x.entryId === id && off(x.hubId, x.agent))) this.decide(p.id, 'deny');
     this.changed();
     return this.state();
   }
@@ -823,7 +947,9 @@ export class AccessManager extends EventEmitter {
       ...this.probe,
       winRm: isWin ? null : !!this.probe.winRm,
       source: this.sourceState(),
-      ...(full ? { entries: this.entries } : {}),
+      ...(this.signing ? { signIn: { url: this.signing.session.url, link: this.signing.link } } : {}),
+      ...(this.saved.hubGone ? { hubGone: true } : {}),
+      ...(full ? { entries: this.entries, accounts: this.accounts } : {}),
       askUnlisted: this.askUnlisted(),
       allowed: this.saved.allowed ?? [],
       agents: Object.fromEntries((this.saved.allowed ?? []).map((id) => [id, this.agentsFor(id)])),
@@ -833,6 +959,7 @@ export class AccessManager extends EventEmitter {
       ),
       roThere: Object.fromEntries((this.saved.allowed ?? []).flatMap((id) => { const x = this.roElsewhere(id); return x ? [[id, x] as const] : []; })),
       roUser: this.saved.roUser ?? RO_DEFAULT_USER,
+      rules: this.ruleStates(),
       timeGrants: (this.saved.timeGrants ?? []).filter((t) => t.end > Date.now()),
       grants: this.grants,
       pending: this.pending.map(({ waiters: _w, match: _m, ...r }) => r),
@@ -888,13 +1015,28 @@ export class AccessManager extends EventEmitter {
   }
 
   private loading: Promise<void> | null = null;
+  /** Counts the changes of where the servers come from: a reading begun before one is not used after it. */
+  private sourceNo = 0;
+
+  private newSource() {
+    this.sourceNo++;
+    this.loading = null;
+  }
 
   async load(refresh = false): Promise<AccessState> {
     // A second caller waits for the reading already under way instead of getting an empty state.
-    if (this.loading) await this.loading;
-    else if (!this.probed || refresh) {
-      this.loading = this.readRdm().finally(() => (this.loading = null));
-      await this.loading;
+    if (this.loading) {
+      // The user may choose another source meanwhile: then the reading of that one counts.
+      while (this.loading) await this.loading;
+    } else if (!this.probed || refresh) {
+      const mine: Promise<void> = this.readRdm().finally(() => {
+        if (this.loading === mine) this.loading = null;
+      });
+      this.loading = mine;
+      await mine;
+      while (this.loading) await this.loading;
+      // A server moved out of a folder rule: its approvals end too.
+      if (this.entries) this.endUncovered('no folder rule covers the server any more');
     }
     const st = this.state(true);
     this.emit('changed', st);
@@ -908,11 +1050,15 @@ export class AccessManager extends EventEmitter {
   fakeList?: string;
 
   private async readRdm() {
+    this.stale = false;
+    this.listAt = Date.now();
     if (this.fakeList) {
       this.probed = true;
       const src = this.saved.source;
-      this.probe = { module: true, poshSsh: true, winRm: true, dataSource: src ? `${src.kind === 'hub' ? 'Devolutions Hub' : 'Devolutions Server'} (${new URL(src.url).host})` : 'Test list' };
-      this.entries = (JSON.parse(fs.readFileSync(this.fakeList, 'utf8')) as AccessEntry[]).sort((a, b) => byName(a.group, b.group) || byName(a.name, b.name));
+      this.probe = { module: true, poshSsh: true, winRm: true, dataSource: src ? `Devolutions Server (${new URL(src.url).host})` : 'Test list' };
+      const all = JSON.parse(fs.readFileSync(this.fakeList, 'utf8')) as (AccessEntry & { tags?: string })[];
+      this.accounts = all.filter((e) => e.type === 'Credential').map(({ id, name, group, vault, tags }) => ({ id, name, group, vault, tags }));
+      this.entries = all.filter((e) => e.type !== 'Credential').sort((a, b) => byName(a.group, b.group) || byName(a.name, b.name));
       return;
     }
     {
@@ -920,7 +1066,15 @@ export class AccessManager extends EventEmitter {
       const pwsh = findPwsh();
       if (!pwsh) this.probe = { module: false, poshSsh: false, dataSource: '', error: 'PowerShell 7 is not installed.' };
       else {
-        const p = await this.helper({ action: 'probe' }, 60_000);
+        const no = this.sourceNo;
+        const p = await this.helper({ action: 'probe' }, this.saved.source ? 180_000 : 60_000);
+        if (no !== this.sourceNo) return;
+        // A Devolutions Server that does not answer for a moment, or not with its list: the list stays, and it is read again with the next request.
+        if (this.saved.source && p.code !== 'source-auth' && (!p.ok || (p.module && p.moduleError))) {
+          this.stale = true;
+          this.probe = { ...this.probe, module: true, error: String(p.moduleError || p.error) };
+          return;
+        }
         this.probe = p.ok
           ? {
               module: !!p.module,
@@ -934,15 +1088,23 @@ export class AccessManager extends EventEmitter {
           : { module: false, poshSsh: false, dataSource: '', error: p.error };
         // The probe also reads the server list, so loading the module (several seconds) happens once.
         this.entries = p.ok && this.probe.module && Array.isArray(p.entries) ? (p.entries as AccessEntry[]).sort((a, b) => byName(a.group, b.group) || byName(a.name, b.name)) : null;
+        this.accounts = this.entries && Array.isArray(p.accounts) ? (p.accounts as AccessAccount[]) : [];
       }
       if (!pwsh) this.entries = null;
     }
   }
 
-  setAllowed(ids: string[]): AccessState {
+  /** `read`: of the newly ticked ones, those whose reading commands run without asking from the start. */
+  setAllowed(ids: string[], read: string[] = []): AccessState {
     const known = new Set((this.entries ?? []).map((e) => e.id));
     const next = [...new Set(ids.map(String))].filter((id) => known.has(id) || (this.saved.allowed ?? []).includes(id));
+    const fresh = read.map(String).filter((id) => next.includes(id) && !(this.saved.allowed ?? []).includes(id));
     this.saved.allowed = next;
+    for (const id of fresh) (this.saved.modes ??= {})[id] = 'read';
+    if (fresh.length) {
+      const names = fresh.map((id) => this.entries?.find((e) => e.id === id)?.name ?? id);
+      this.addLog({ instance: 'You', entryName: names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', '), kind: 'access', detail: 'Added to the list; reading commands run without asking', result: 'approved' });
+    }
     // A newly ticked server starts with the default choice (for nobody when that is off for both); an unticked one forgets its own.
     const agents = (this.saved.agents ??= {});
     for (const id of next) if (!agents[id]) agents[id] = cleanAgents(this.defaultAgents());
@@ -951,9 +1113,10 @@ export class AccessManager extends EventEmitter {
     for (const id of Object.keys(this.saved.modes ?? {})) if (!next.includes(id)) delete this.saved.modes![id];
     this.save();
     // Taking an entry off the list ends its approvals too.
-    const removed = this.grants.filter((g) => !next.includes(g.entryId));
+    const stays = (g: AccessGrant) => next.includes(g.entryId) || (!!g.byRule && !!g.agent && !!this.ruleFor(g.entryId, g.agent));
+    const removed = this.grants.filter((g) => !stays(g));
     for (const g of removed) this.addLog({ instance: g.instance, entryName: g.entryName, kind: 'access', detail: 'Approval ended because the server was taken off the list', result: 'revoked' });
-    this.grants = this.grants.filter((g) => next.includes(g.entryId));
+    this.grants = this.grants.filter(stays);
     this.changed();
     return this.state();
   }
@@ -1060,7 +1223,7 @@ export class AccessManager extends EventEmitter {
       return this.state();
     }
     this.pending = this.pending.filter((x) => x.id !== requestId);
-    if (p.unlisted && choice !== 'deny' && keep && p.agent) this.addToList(p.entryId, p.agent, p.instance, p.entryName);
+    if (p.unlisted && !p.inRule && choice !== 'deny' && keep && p.agent) this.addToList(p.entryId, p.agent, p.instance, p.entryName);
     this.emit('answered', requestId, choice);
     if (choice === 'deny') {
       this.denied.set(`${p.hubId}|${p.entryId}`, Date.now() + 120_000);
@@ -1069,7 +1232,7 @@ export class AccessManager extends EventEmitter {
     } else {
       // A command that can only be allowed by itself gets a one-command approval, whatever was chosen.
       const until = choice === 'once' || p.exact ? 0 : Date.now() + DURATIONS[choice];
-      this.grants.push({ id: crypto.randomUUID(), hubId: p.hubId, instance: p.instance, entryId: p.entryId, entryName: p.entryName, until, at: Date.now(), ...(until === 0 ? { match: p.match } : {}) });
+      this.grants.push({ id: crypto.randomUUID(), hubId: p.hubId, instance: p.instance, entryId: p.entryId, entryName: p.entryName, until, at: Date.now(), ...(until === 0 ? { match: p.match } : {}), ...(p.agent ? { agent: p.agent } : {}), ...(!p.unlisted && !(this.saved.allowed ?? []).includes(p.entryId) ? { byRule: true } : {}) });
       this.addLog({
         instance: p.instance,
         entryName: p.entryName,
@@ -1100,7 +1263,7 @@ export class AccessManager extends EventEmitter {
     const allowed = (this.saved.allowed ??= []);
     if (!allowed.includes(entryId)) allowed.push(entryId);
     const agents = (this.saved.agents ??= {});
-    const was = allowed.includes(entryId) && agents[entryId] ? agents[entryId] : [];
+    const was = agents[entryId] ?? [];
     agents[entryId] = cleanAgents([...was, agent]);
     this.save();
     this.addLog({ instance, entryName, kind: 'access', detail: `Added to the list for ${AGENT_NAME[agent]} when you allowed it`, result: 'approved' });
@@ -1117,12 +1280,16 @@ export class AccessManager extends EventEmitter {
    * A server for a workflow step: the first agent whose list has it by its exact name (its approvals apply) and how it
    * is reached: PowerShell on Windows, SSH otherwise.
    */
-  async serverFor(ref: string): Promise<{ agent: AgentKind; kind: 'ssh' | 'ps' } | { error: string }> {
+  async serverFor(ref: string): Promise<{ agent: AgentKind; kind: 'ssh' | 'ps'; id: string } | { error: string }> {
     if (!this.entries) await this.load();
     const r = ref.trim().toLowerCase();
-    for (const agent of AGENT_KINDS) {
-      const e = this.listFor(agent).find((x) => x.name.toLowerCase() === r);
-      if (e) return e.type === 'WebBrowser' ? { error: `${e.name} is a web entry. Use the name of its SSH entry.` } : { agent, kind: isWinEntry(e) ? 'ps' : 'ssh' };
+    // The ticked servers of every agent first; then those of folder rules, where one name has to mean one server.
+    const ticked = new Set(this.saved.allowed ?? []);
+    for (const own of [true, false]) for (const agent of AGENT_KINDS) {
+      const same = this.listFor(agent).filter((x) => ticked.has(x.id) === own && x.name.toLowerCase() === r);
+      if (same.length > 1) return { error: `More than one server is called "${ref}". Give them different names in Remote Desktop Manager.` };
+      const e = same[0];
+      if (e) return e.type === 'WebBrowser' ? { error: `${e.name} is a web entry. Use the name of its SSH entry.` } : { agent, kind: isWinEntry(e) ? 'ps' : 'ssh', id: e.id };
     }
     return { error: `No server called "${ref}" is ticked in Settings → Server access. Tick it there, and use its exact name.` };
   }
@@ -1134,8 +1301,10 @@ export class AccessManager extends EventEmitter {
   async snapshotTarget(ref: string): Promise<WorkflowSnapTarget | { error: string }> {
     const s = await this.serverFor(ref);
     if ('error' in s) return s;
-    const server = this.listFor(s.agent).find((x) => x.name.toLowerCase() === ref.trim().toLowerCase());
-    if (!server) return { error: `No server called "${ref}" is ticked in Settings → Server access.` };
+    const f = this.findEntry(s.id, s.agent, true);
+    if ('error' in f) return f;
+    const server = f.unlisted ? undefined : f.entry;
+    if (!server || !(this.saved.allowed ?? []).includes(server.id)) return { error: `No server called "${ref}" is ticked in Settings → Server access.` };
     const r = await this.grantSnapshots([], [server.id], s.agent);
     if ('error' in r) return r;
     const x = r.list[0];
@@ -1160,7 +1329,7 @@ export class AccessManager extends EventEmitter {
       action === 'create' ? { method: 'POST', path: base, body: JSON.stringify({ snapname: name, description: 'Made by an iAgentHub workflow' }) }
         : action === 'rollback' ? { method: 'POST', path: `${base}/${name}/rollback` }
           : { method: 'DELETE', path: `${base}/${name}` };
-    const r = await this.run(hubId, label, 'api', pve.name, { ...req, ask: ask || action === 'rollback', current }, t.agent);
+    const r = await this.run(hubId, label, 'api', pve.id, { ...req, ask: ask || action === 'rollback', current }, t.agent);
     if (r.status !== 200) return r;
     const http = Number(/\[HTTP (\d+)\]/.exec(r.text)?.[1] ?? 0);
     const out = r.text.replace(/^[\s\S]*?\[HTTP \d+\]\n/, '').trim();
@@ -1179,23 +1348,32 @@ export class AccessManager extends EventEmitter {
 
   /** The servers this agent may ask for. */
   private listFor(agent: AgentKind): AccessEntry[] {
-    const allowed = new Set((this.saved.allowed ?? []).filter((id) => this.agentsFor(id).includes(agent)));
-    return (this.entries ?? []).filter((e) => allowed.has(e.id));
+    const ticked = new Set(this.saved.allowed ?? []);
+    const allowed = new Set([...ticked].filter((id) => this.agentsFor(id).includes(agent)));
+    return (this.entries ?? []).filter((e) => allowed.has(e.id) || (!ticked.has(e.id) && !!this.ruleFor(e.id, agent)));
   }
 
   /**
    * The server an agent means. On its own list a part of the name is enough. A server not on its list is found only by its
    * exact name, address or id, and the agent learns nothing about servers it did not name exactly.
+   * tickedOnly: what takes only ticked servers (times for changes, snapshots), so a server of the same name in a folder rule
+   * does not get in the way.
    */
-  private findEntry(ref: string, agent: AgentKind): Found | { error: string } {
-    const list = this.listFor(agent);
+  private findEntry(ref: string, agent: AgentKind, tickedOnly = false): Found | { error: string } {
+    const ticked = new Set(this.saved.allowed ?? []);
+    const list = this.listFor(agent).filter((e) => !tickedOnly || ticked.has(e.id));
     const r = ref.trim().toLowerCase();
+    if (this.signedOut()) return { error: this.signedOutText() };
     if (!r) return { error: 'Say which server: add the header X-Entry with its name from /access/list.' };
-    const exact = list.find((e) => e.id.toLowerCase() === r || e.name.toLowerCase() === r);
-    if (exact) return { entry: exact, unlisted: false };
+    const byId = list.find((e) => e.id.toLowerCase() === r);
+    if (byId) return { entry: byId, unlisted: false };
+    // The same name at two customers: never the first one that comes.
+    const exact = list.filter((e) => e.name.toLowerCase() === r);
+    if (exact.length === 1) return { entry: exact[0], unlisted: false };
+    if (exact.length > 1) return { error: `More than one server is called "${ref}". Ask with the id of the right one: ${exact.slice(0, 20).map((e) => `${e.id} (${e.group || 'no folder'}, ${e.host})`).join('; ')}.` };
     const part = list.filter((e) => e.name.toLowerCase().includes(r) || e.host.toLowerCase() === r);
     if (part.length === 1) return { entry: part[0], unlisted: false };
-    if (part.length > 1) return { error: `"${ref}" matches several servers: ${part.map((e) => e.name).join(', ')}. Use the full name.` };
+    if (part.length > 1) return { error: `"${ref}" matches several servers: ${part.slice(0, 30).map((e) => e.name).join(', ')}${part.length > 30 ? ` and ${part.length - 30} more` : ''}. Use the full name.` };
     const mine = new Set(list.map((e) => e.id));
     const named = (this.entries ?? []).filter((e) => !mine.has(e.id) && (e.name.toLowerCase() === r || e.id.toLowerCase() === r || e.host.toLowerCase() === r));
     const may = this.askUnlisted().includes(agent);
@@ -1210,10 +1388,12 @@ export class AccessManager extends EventEmitter {
     };
   }
 
-  async list(hubId: string, agent: AgentKind = 'claude'): Promise<AccessReply> {
+  /** find: only servers with this in their name, address or folder. */
+  async list(hubId: string, agent: AgentKind = 'claude', find = ''): Promise<AccessReply> {
     if (!this.entries) await this.load();
     const team = this.teamScope(hubId);
     const list = this.listFor(agent).filter((e) => !team || (team.servers.includes(e.id) && this.forTeam(e)));
+    if (this.signedOut()) return { status: 503, text: this.signedOutText() };
     if (!this.probe.module) return { status: 503, text: `Server access is not set up: ${this.probe.error ?? 'the Devolutions module is missing'}. The user can set it up in iAgentHub → Settings → Server access.` };
     if (team && !list.length) return { status: 200, text: `The team "${team.name}" works on its own and has no server. The user can give it one with "Works on its own" above the manager's chat.` };
     const ask = !team && this.askUnlisted().includes(agent)
@@ -1221,7 +1401,23 @@ export class AccessManager extends EventEmitter {
       : '';
     if (!list.length)
       return { status: 200, text: ask ? `No server is on your list yet.${ask}` : `The user has not allowed any server for ${AGENT_NAME[agent]} yet. They can do it in iAgentHub → Settings → Server access.` };
-    const lines = list.map((e) => {
+    // Folder rules can cover thousands of servers: past a number only the ticked ones are named, the rest by folder.
+    const q = find.trim().toLowerCase();
+    const ticked = new Set(this.saved.allowed ?? []);
+    const hits = q ? list.filter((e) => e.id.toLowerCase() === q || `${e.name} ${e.host} ${e.group}`.toLowerCase().includes(q)) : list;
+    if (!hits.length) return { status: 200, text: `No server on your list has "${find.trim()}" in its name, address or folder.${ask}` };
+    const long = hits.filter((e) => !ticked.has(e.id)).length > LIST_MAX;
+    const shown = long ? hits.filter((e, i) => ticked.has(e.id) || (q && i < LIST_MAX)) : hits;
+    let rest = '';
+    if (long) {
+      const left = new Set(shown);
+      const by = new Map<string, number>();
+      for (const e of hits) if (!left.has(e)) by.set(e.group || 'No folder', (by.get(e.group || 'No folder') ?? 0) + 1);
+      rest = `\n${hits.length - shown.length} more servers, by folder (find one: /access/list?q=<part of its name, address or folder>):\n${[...by].slice(0, 100).map(([g, n]) => `  ${g}: ${n}`).join('\n')}${by.size > 100 ? `\n  and ${by.size - 100} more folders` : ''}\n`;
+    }
+    const names = new Map<string, number>();
+    for (const e of list) names.set(e.name.toLowerCase(), (names.get(e.name.toLowerCase()) ?? 0) + 1);
+    const lines = shown.map((e) => {
       const g = this.activeGrant(hubId, e.id);
       const kind =
         e.type === 'WebBrowser'
@@ -1234,6 +1430,7 @@ export class AccessManager extends EventEmitter {
       const roText = ro
         ? `reading commands run without asking as the read-only user ${ro.user} (${ro.system === 'windows' ? 'not an administrator' : 'no root'}${ro.token ? '; the web API with a read-only token' : ''})`
         : '';
+      const rule = ro ? undefined : this.ruleFor(e.id, agent);
       const roFull = ro ? `. If a reading command needs ${ro.system === 'windows' ? 'an administrator' : 'root'}, send the header X-Account: full and the user approves it` : '';
       let state =
         mode === 'write'
@@ -1243,6 +1440,11 @@ export class AccessManager extends EventEmitter {
             : mode === 'read'
               ? 'reading commands run without asking; anything else needs approval'
               : 'needs approval';
+      if (rule && !team)
+        state = rule.account
+          ? `reading commands run without asking with its read-only account; anything else needs approval. If a reading command needs more rights, send the header X-Account: full and the user approves it`
+          : `${state} (in a folder rule, but ${rule.why})`;
+      if ((names.get(e.name.toLowerCase()) ?? 0) > 1) state += `; another server has the same name: ask for this one with its id ${e.id} (folder ${e.group || 'none'})`;
       const there = this.roElsewhere(e.id);
       if (there && !team) state += `; ${there.name} has a read-only account for it, so reading need not ask: the user can share it (iAgentHub → Settings → Server access)`;
       if (team) state = `a server of your team: every command runs without asking${ro ? `; ${roText}` : ''}`;
@@ -1254,7 +1456,7 @@ export class AccessManager extends EventEmitter {
       }
       return `- ${e.name} | ${kind} | ${state}`;
     });
-    return { status: 200, text: `${team ? 'The servers of your team; use no others:' : 'Servers you may ask for (the user approves each one):'}\n${lines.join('\n')}\n${ask}` };
+    return { status: 200, text: `${team ? 'The servers of your team; use no others:' : 'Servers you may ask for (the user approves each one):'}\n${lines.join('\n')}\n${rest}${ask}` };
   }
 
   /** A timed approval covers any command; a one-command approval only the command it was given for. exact: only that. */
@@ -1309,7 +1511,10 @@ export class AccessManager extends EventEmitter {
     opts: { command?: string; method?: string; path?: string; body?: string; timeout?: number; full?: boolean; ask?: boolean; current?: () => boolean },
     agent: AgentKind = 'claude',
   ): Promise<AccessReply> {
-    if (!this.entries) await this.load();
+    // A Devolutions Server is changed by others: with folder rules its list is never older than ten minutes.
+    if (this.saved.source && this.saved.rules?.length && Date.now() - this.listAt > LIST_AGE_MS) this.stale = true;
+    if (!this.entries || this.stale) await this.load(this.stale);
+    if (this.signedOut()) return { status: 503, text: this.signedOutText() };
     if (!this.probe.module) return { status: 503, text: `Server access is not set up: ${this.probe.error ?? 'the Devolutions module is missing'}.` };
     const found = this.findEntry(ref, agent);
     if ('error' in found) {
@@ -1357,32 +1562,34 @@ export class AccessManager extends EventEmitter {
     // Anything else waits for the user.
     // ask: a workflow command with results of other steps in it; only what the read-only account may do runs unasked.
     const mode = found.unlisted || opts.ask ? 'ask' : this.modeOf(e.id);
-    const hasRo = !found.unlisted && !!this.saved.ro?.[e.id];
+    // An account iAgentHub made on the server comes first; otherwise the one a folder rule found for it.
+    const ruled = found.unlisted || this.saved.ro?.[e.id] ? undefined : this.ruleFor(e.id, agent)?.account;
+    const hasRo = !found.unlisted && (!!this.saved.ro?.[e.id] || !!ruled);
     const fullAsked = hasRo && !!opts.full;
     const check = mode === 'read' || hasRo;
     const notRead = check
       ? fullAsked
         ? 'it asks for the full account instead of the read-only one'
         : kind === 'ssh'
-          ? readOnlyReason(detail)
+          ? readOnlyReason(detail, !!ruled)
           : kind === 'ps'
             ? await this.psReason(detail)
             : apiReadOnlyReason(opts.method)
       : undefined;
-    const ro = hasRo && notRead === null ? this.roFor(e.id, kind) : null;
+    const ro = hasRo && !ruled && notRead === null ? this.roFor(e.id, kind) : null;
     if (ro === 'locked') {
       this.addLog({ instance, entryName: e.name, kind, detail, result: 'error', note: 'the read-only key could not be unlocked' });
       this.changed();
       return { status: 503, text: `The read-only key for ${e.name} could not be unlocked on this computer, so nothing ran. Tell the user: they can remove the read-only account in iAgentHub → Settings → Server access and make it again.` };
     }
-    const as = ro;
+    const as: RoAs | null = ruled && notRead === null ? { roCred: ruled.id, roCredName: ruled.name, roCredGroup: ruled.group, roCredTags: ruled.tags ?? '', roName: e.name, roGroup: e.group } : ro;
     // On Ask, reading runs unasked only as the read-only account, never with the full one.
     const readUnasked = notRead === null && (mode === 'read' || mode === 'write' || !!as);
     const tg = !found.unlisted && !opts.ask && !readUnasked && mode !== 'write' ? this.timeGrantFor(hubId, e.id, agent) : undefined;
     // In a maintenance time: on the Proxmox host, only the snapshots of the VMs it maintains (and starting them).
     const sg = !tg && !found.unlisted && !opts.ask && !readUnasked && mode !== 'write' && kind === 'api' ? this.snapshotGrantFor(hubId, e.id, agent, opts.method, opts.path, opts.body) : undefined;
     const unasked = readUnasked
-      ? `ran without asking (read-only${as ? ', as ' + ('roUser' in as ? as.roUser : 'the read-only token') : ''})`
+      ? `ran without asking (read-only${as ? ', as ' + ('roUser' in as ? as.roUser : 'roCred' in as ? `the account "${as.roCredName}"` : 'the read-only token') : ''})`
       : mode === 'write'
         ? 'ran without asking (read and write)'
         : team && !opts.ask
@@ -1414,7 +1621,7 @@ export class AccessManager extends EventEmitter {
       let grant = this.activeGrant(hubId, e.id, match, exact);
       if (!grant) {
         const r = await this.waitForUser(
-          { hubId, instance, entryId: e.id, entryName: e.name, host: e.host, kind, detail, agent, ...(found.unlisted ? { unlisted: true } : {}), ...(notRead ? { notReadOnly: notRead } : {}), ...(exact ? { exact: true } : {}) },
+          { hubId, instance, entryId: e.id, entryName: e.name, host: e.host, kind, detail, agent, ...(found.unlisted ? { unlisted: true, ...(this.ruled().has(e.id) && !(this.saved.allowed ?? []).includes(e.id) ? { inRule: true } : {}) } : {}), ...(notRead ? { notReadOnly: notRead } : {}), ...(exact ? { exact: true } : {}) },
           match,
         );
         if (r === 'timeout') return { status: 202, text: `Waiting for the user to approve ${e.name} in iAgentHub${notRead ? ` (this is not only reading: ${notRead})` : ''}. Run the same request again to keep waiting.` };
@@ -1467,9 +1674,11 @@ export class AccessManager extends EventEmitter {
     );
     if (!res.ok) {
       const changedKey = res.code === 'host-key-changed' || res.code === 'cert-changed';
+      // The credential entry is not what the list said: the list is read again before it is used once more.
+      if (res.code === 'ro-changed') this.stale = true;
       this.addLog({ instance, entryName: e.name, kind, detail, result: changedKey ? 'blocked' : 'error', note: res.error });
       this.changed();
-      const extra = changedKey ? ' Tell the user. If the server was reinstalled, they can remove the remembered key in iAgentHub → Settings → Server access.' : '';
+      const extra = changedKey ? ' Tell the user. If the server was reinstalled, they can remove the remembered key in iAgentHub → Settings → Server access.' : res.code === 'ro-changed' ? ' Run it once more: iAgentHub reads the list again first.' : as && 'roCred' in as ? ` It was tried with the read-only account "${as.roCredName}", which the user\'s folder rule chose. With the header X-Account: full the user is asked to run it with the full account.` : '';
       return { status: changedKey ? 409 : 502, text: (res.error ?? 'It did not work.') + extra };
     }
     if (kind !== 'api') {
@@ -1747,7 +1956,7 @@ export class AccessManager extends EventEmitter {
     let res: HelperResult;
     let pinKey = '';
     if (this.saved.source) {
-      // Devolutions Server or Hub: the address and port may be known only once the entry is read, so the helper picks
+      // Devolutions Server: the address and port may be known only once the entry is read, so the helper picks
       // the remembered key by them, and the key is remembered by what it reports.
       const pick = (prefix: string, f: (v: { fp: string; keyName?: string }) => unknown) =>
         Object.fromEntries(Object.entries(pins).filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k, f(v)]));
@@ -2121,70 +2330,141 @@ export class AccessManager extends EventEmitter {
    */
   private sourceState(): AccessSource {
     const s = this.saved.source;
-    return s ? { kind: s.kind, url: s.url, key: s.key.length > 8 ? '…' + s.key.slice(-4) : '' } : { kind: 'rdm' };
+    return s ? { kind: 'dvls', url: s.url, signedIn: !this.signedOut() } : { kind: 'rdm' };
   }
 
-  /** What the helper needs to sign in to a Devolutions Server or Hub; nothing for Remote Desktop Manager. */
-  private sourceInput(): { kind: string; url: string; key: string; secret: string } | null | undefined {
-    const s = this.saved.source;
-    if (!s) return undefined;
-    try {
-      return { kind: s.kind, url: s.url, key: s.key, secret: safeStorage.decryptString(Buffer.from(s.secret, 'base64')) };
-    } catch {
-      return null;
-    }
+  /** The running sign-in to the chosen Devolutions Server; null: the user has to sign in in the browser first. */
+  private session: DvlsSession | null = null;
+  /** A sign-in the user has open in the browser now. */
+  private signing: { session: DvlsSession; link?: string } | null = null;
+
+  private signedOut(): boolean {
+    return !!this.saved.source && !this.session && !this.fakeList;
+  }
+
+  private signedOutText(): string {
+    const host = this.saved.source ? new URL(this.saved.source.url).host : '';
+    return `The user is not signed in to Devolutions Server (${host}). Tell the user to sign in: iAgentHub → Settings → Server access → Sign in in the browser. Do not try again before that.`;
+  }
+
+  /** The sign-in ended: said in the window; iAgentHub never opens the browser by itself. */
+  private endSession(error?: string) {
+    const s = this.session;
+    if (!s) return;
+    this.session = null;
+    // A command that already runs on a server is finished.
+    s.retire(error);
+    this.probe = { ...this.probe, dataSource: '', error: error || 'The sign-in to Devolutions Server has ended.' };
+    this.changed();
   }
 
   /**
    * Chooses where the servers come from. 'rdm' goes back to Remote Desktop Manager on this computer, exactly as before.
-   * A Devolutions Server or Hub is signed in to and read first; it is saved only when that worked.
+   * A Devolutions Server is signed in to in the browser and read first; it is saved only when that worked.
    */
-  async setSource(input: { kind?: string; url?: string; key?: string; secret?: string }): Promise<AccessState> {
+  async setSource(input: { kind?: string; url?: string }): Promise<AccessState> {
     if (input.kind === 'rdm') {
+      this.cancelSignIn();
+      this.newSource();
+      this.session?.retire();
+      this.session = null;
       delete this.saved.source;
+      delete this.saved.hubGone;
       this.save();
       this.stopWorker();
       this.entries = null;
       return this.load(true);
     }
-    if (input.kind !== 'dvls' && input.kind !== 'hub') throw new Error('Choose Devolutions Server or Devolutions Hub.');
+    if (input.kind !== 'dvls') throw new Error('Choose Remote Desktop Manager or Devolutions Server.');
     const url = cleanSourceUrl(input.url);
-    const key = String(input.key ?? '').trim();
-    const secret = String(input.secret ?? '').trim();
-    if (!key || /\s/.test(key)) throw new Error('Paste the application key.');
-    if (!secret) throw new Error('Paste the application secret.');
-    if (!safeStorage.isEncryptionAvailable()) throw new Error('This computer can not keep the secret safely (no system key store), so it is not saved.');
-    if (!this.fakeList && !findPwsh()) throw new Error('PowerShell 7 is not installed. Install it under What this needs first.');
+    if (this.signing) throw new Error('A sign-in is already open in your browser. Finish it there, or cancel it here first.');
+    let p: HelperResult;
+    let session: DvlsSession | null = null;
+    const no = this.sourceNo;
     // With the test list (only when run from source), the sign-in is made up too and nothing is started.
-    const p = this.fakeList
-      ? secret === 'test-secret'
-        ? { ok: true, module: true, poshSsh: true, dataSource: `${input.kind === 'hub' ? 'Devolutions Hub' : 'Devolutions Server'} (${new URL(url).host})`, entries: this.entries ?? [] }
-        : { ok: true, module: true, moduleError: `Could not sign in to ${new URL(url).host}: Unauthorized (test list)` }
-      : await this.helperOnce({ action: 'probe', source: { kind: input.kind, url, key, secret } }, 180_000);
-    if (!p.ok) throw new Error(p.error || 'The connection did not work.');
-    if (p.moduleError) throw new Error(String(p.moduleError));
-    if (!p.module) throw new Error('The Devolutions PowerShell module is not installed. Install it under What this needs first.');
-    this.saved.source = { kind: input.kind, url, key, secret: safeStorage.encryptString(secret).toString('base64') };
+    if (this.fakeList) p = { ok: true, module: true, poshSsh: true, dataSource: `Devolutions Server (${new URL(url).host})`, entries: this.entries ?? [], accounts: this.accounts };
+    else {
+      const pwsh = findPwsh();
+      if (!pwsh) throw new Error('PowerShell 7 is not installed. Install it under What this needs first.');
+      this.ensureHelper();
+      const s: DvlsSession = this.newSession(pwsh, url);
+      session = s;
+      const signing: NonNullable<AccessManager['signing']> = { session: s };
+      this.signing = signing;
+      this.changed();
+      try {
+        p = await s.signIn((link) => {
+          signing.link = link;
+          this.emit('signInLink', link);
+          this.changed();
+        });
+      } finally {
+        this.signing = null;
+        this.changed();
+      }
+      const error = !p.ok ? p.error || 'The sign-in did not work.' : p.moduleError ? String(p.moduleError) : !p.module ? 'The Devolutions PowerShell module is not installed. Install it under What this needs first.' : !s.alive ? 'The sign-in has ended.' : no !== this.sourceNo ? 'The sign-in was cancelled.' : '';
+      if (error) {
+        s.stop();
+        throw new Error(error);
+      }
+    }
+    this.newSource();
+    this.session?.retire();
+    this.session = session;
+    this.saved.source = { kind: 'dvls', url };
+    delete this.saved.hubGone;
     this.save();
     this.stopWorker();
     this.probed = true;
-    this.probe = { module: true, poshSsh: !!p.poshSsh, winRm: !!(p as HelperResult).winRm, dataSource: String(p.dataSource ?? '') };
+    this.probe = { module: true, poshSsh: !!p.poshSsh, winRm: !!p.winRm, dataSource: String(p.dataSource ?? '') };
     this.entries = Array.isArray(p.entries) ? (p.entries as AccessEntry[]).sort((a, b) => byName(a.group, b.group) || byName(a.name, b.name)) : [];
+    this.accounts = Array.isArray(p.accounts) ? (p.accounts as AccessAccount[]) : [];
+    this.listAt = Date.now();
+    this.stale = false;
+    this.endUncovered('the servers come from another source now');
     const st = this.state(true);
     this.emit('changed', st);
+    this.emit('signedIn');
     return st;
   }
 
-  /** Troubleshooting a Devolutions Server or Hub: the field names it returns for one entry, never their values. */
+  /** The user does not want to finish the sign-in in the browser. */
+  cancelSignIn(): AccessState {
+    this.signing?.session.stop('The sign-in was cancelled.');
+    return this.state();
+  }
+
+  private newSession(pwsh: string, url: string): DvlsSession {
+    const s: DvlsSession = new DvlsSession(pwsh, this.helperFile, url, () => {
+      if (this.session === s) this.endSession('The program that kept the sign-in to Devolutions Server stopped.');
+    });
+    return s;
+  }
+
+  /** Troubleshooting a Devolutions Server: the field names it returns for one entry, never their values. */
   async inspectSource(): Promise<HelperResult> {
-    if (!this.saved.source) throw new Error('Only for a Devolutions Server or Hub.');
+    if (!this.saved.source) throw new Error('Only for a Devolutions Server.');
     if (this.fakeList) return { ok: true, count: this.entries?.length ?? 0, listFields: ['id: String', 'name: String'], entryFields: ['Host: String'], secretFields: [], found: { host: true, user: true } };
-    return this.helperOnce({ action: 'inspect' }, 180_000);
+    return this.helper({ action: 'inspect' }, 180_000);
   }
 
   private async helper(input: Record<string, unknown>, timeoutMs: number): Promise<HelperResult> {
     // The PowerShell check runs for real in tests too: it connects nowhere and reads nothing from Remote Desktop Manager.
     if (this.fakeList && input.action !== 'pscheck') return fakeAnswer(input);
+    // The PowerShell check needs no sign-in and runs in a helper of its own.
+    if (!this.saved.source || input.action === 'pscheck') return this.helperNow(input, timeoutMs);
+    const s = this.session;
+    // Signed out: reading the list still tells which parts are installed; it signs in nowhere.
+    if (!s) return input.action === 'probe' ? this.helperOnce({ ...input, source: this.saved.source }, timeoutMs) : { ok: false, error: this.signedOutText(), code: 'source-auth' };
+    const r = await s.call(input, timeoutMs);
+    if (r.code !== 'source-auth') return r;
+    const error = String(r.moduleError || r.error || 'The sign-in to Devolutions Server has ended.');
+    // Only the sign-in this request used: the user may have signed in again meanwhile.
+    if (this.session === s) this.endSession(error);
+    return input.action === 'probe' ? r : { ok: false, error: `${error} ${this.signedOutText()}`, code: 'source-auth' };
+  }
+
+  private async helperNow(input: Record<string, unknown>, timeoutMs: number): Promise<HelperResult> {
     if (input.action === 'probe' || this.worker?.busy) return this.helperOnce(input, timeoutMs);
     const r = await this.helperWorker(input, timeoutMs);
     // The open helper may not know an entry added since it started.
@@ -2211,9 +2491,6 @@ export class AccessManager extends EventEmitter {
   }
 
   private helperWorker(input: Record<string, unknown>, timeoutMs: number): Promise<HelperResult> {
-    const full = this.withSource(input);
-    if (!full) return Promise.resolve({ ok: false, error: 'The Devolutions application secret could not be unlocked on this computer. Connect it again under Settings → Server access.', code: 'source-auth' });
-    input = full;
     return new Promise((resolve) => {
       const pwsh = findPwsh();
       if (!pwsh) return resolve({ ok: false, error: 'PowerShell 7 is not installed.', code: 'no-pwsh' });
@@ -2273,18 +2550,7 @@ export class AccessManager extends EventEmitter {
     });
   }
 
-  /** Adds the chosen Devolutions Server or Hub to a request; a request for Remote Desktop Manager stays as it is. */
-  private withSource(input: Record<string, unknown>): Record<string, unknown> | null {
-    if (input.source) return input;
-    const src = this.sourceInput();
-    if (src === null) return null;
-    return src ? { ...input, source: src } : input;
-  }
-
   private helperOnce(input: Record<string, unknown>, timeoutMs: number): Promise<HelperResult> {
-    const full = this.withSource(input);
-    if (!full) return Promise.resolve({ ok: false, error: 'The Devolutions application secret could not be unlocked on this computer. Connect it again under Settings → Server access.', code: 'source-auth' });
-    input = full;
     return new Promise((resolve) => {
       const pwsh = findPwsh();
       if (!pwsh) return resolve({ ok: false, error: 'PowerShell 7 is not installed.', code: 'no-pwsh' });

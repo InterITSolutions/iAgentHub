@@ -9,13 +9,16 @@
  */
 
 /** null: read-only. Otherwise why not, in a few words for the approval window. */
-export function readOnlyReason(command: string): string | null {
+/** noSudo: sudo counts as more than reading, also when it is written with quotes or a backslash inside. */
+export function readOnlyReason(command: string, noSudo = false): string | null {
   const text = String(command ?? '');
   if (!text.trim()) return 'empty';
   if (text.length > 4000) return 'too long to check';
   const parsed = split(text);
   if (typeof parsed === 'string') return parsed;
   for (const cmd of parsed) {
+    const at = noSudo ? wrapper(cmd.words) : 0;
+    if (typeof at === 'number' && cmd.words.slice(0, at).includes('sudo')) return 'it asks for more rights (sudo), and the account is only marked as read-only';
     const why = checkSimple(cmd);
     if (why) return why;
   }

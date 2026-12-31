@@ -1081,7 +1081,37 @@ export interface AccessEntry {
   host: string;
   port: number;
   url: string;
+  /** The vault it is in (its id and name), where the source says so. */
+  vault?: string;
+  vaultName?: string;
+  /** The id of the credential entry it is linked to. */
+  cred?: string;
 }
+
+/** A credential entry, by its name, folder and tags only: never a user name or password. */
+export type AccessAccount = { id: string; name: string; group: string; vault?: string; vaultName?: string; tags?: string };
+/** How the user marks read-only accounts: a tag, a name (with * for any text), or a folder they are in. */
+export type AccessRuleMark = { kind: 'tag' | 'name' | 'folder'; value: string };
+/** Every server in a folder and below it may be read with the account marked read-only there; anything else asks. */
+export interface AccessRule {
+  id: string;
+  /** The data source it was made for; with another one it does nothing. */
+  source: string;
+  /** * is every vault. */
+  vault: string;
+  vaultName?: string;
+  folder: string;
+  /** The folder holds many customers, one in each folder right below it; accounts never go from one to another. */
+  many: boolean;
+  mark: AccessRuleMark;
+  agents: AgentKind[];
+  /** Servers left out. */
+  skip: string[];
+  at: number;
+}
+export type AccessRuleState = AccessRule & { /** Servers it covers, and how many of them have an account. */ total: number; found: number; /** Made for another data source. */ off?: boolean };
+export type AccessRuleRow = { id: string; name: string; host: string; group: string; account?: string; accountGroup?: string; why?: string; skipped?: boolean };
+export type AccessRulePreview = { rows: AccessRuleRow[]; total: number; found: number };
 
 export interface AccessGrant {
   id: string;
@@ -1094,6 +1124,10 @@ export interface AccessGrant {
   /** For one command: which command (a hash of it), so the approval covers exactly what the user saw. */
   match?: string;
   at: number;
+  /** The agent it was given to. */
+  agent?: AgentKind;
+  /** The server was only in a folder rule then: the approval ends when no rule covers it for that agent any more. */
+  byRule?: boolean;
 }
 
 export interface AccessRequest {
@@ -1111,6 +1145,8 @@ export interface AccessRequest {
   agent?: AgentKind;
   /** The server is not on the agent's list; allowing it can also add it there. */
   unlisted?: boolean;
+  /** It is in a folder rule for another agent: allowing it does not add it to the list. */
+  inRule?: boolean;
   /** The server reads without asking, and this is why the command is not read-only. */
   notReadOnly?: string;
   /** Only this command can be allowed (a workflow command with results of other steps in it), never a time. */
@@ -1155,10 +1191,10 @@ export interface BrowserState {
 
 /** Where Server access takes the servers from. rdm: Remote Desktop Manager on this computer (the default). */
 export interface AccessSource {
-  kind: 'rdm' | 'dvls' | 'hub';
+  kind: 'rdm' | 'dvls';
   url?: string;
-  /** The end of the application key, to recognise it; the secret never leaves the main process. */
-  key?: string;
+  /** Devolutions Server: signed in now. The sign-in is made in the browser and lasts while iAgentHub runs, or until the server ends it. */
+  signedIn?: boolean;
 }
 
 /** What server access needs installed. */
@@ -1173,6 +1209,10 @@ export interface AccessState {
   /** The module that runs commands on Windows servers; null on Windows, which has it built in. */
   winRm: boolean | null;
   source: AccessSource;
+  /** A sign-in open in the browser now; link: its page, when iAgentHub knows it. */
+  signIn?: { url: string; link?: string };
+  /** The servers came from a Devolutions Hub, which is no longer supported. */
+  hubGone?: boolean;
   /** Remote Desktop Manager itself; null where it can not be checked (Linux). */
   rdmApp: boolean | null;
   module: boolean;
@@ -1181,6 +1221,8 @@ export interface AccessState {
   error?: string;
   /** Left out when only other things changed: keep the list you have. null: it could not be read. */
   entries?: AccessEntry[] | null;
+  /** Goes along with entries: the credential entries, by name, folder and tags only. */
+  accounts?: AccessAccount[];
   /** Agents that may ask for a server that is not ticked. */
   askUnlisted: AgentKind[];
   allowed: string[];
@@ -1196,6 +1238,8 @@ export interface AccessState {
   timeGrants: AccessTimeGrant[];
   /** The name a new read-only account gets unless another is entered. */
   roUser: string;
+  /** Rules for whole folders. */
+  rules: AccessRuleState[];
   grants: AccessGrant[];
   pending: AccessRequest[];
   log: AccessLogItem[];
@@ -2120,7 +2164,8 @@ export interface HubApi extends TriggerApi {
   onSetupLog(cb: (line: string) => void): () => void;
   onOpenFile(cb: (o: { id: string; path: string }) => void): () => void;
   access(refresh?: boolean): Promise<AccessState>;
-  accessSetAllowed(ids: string[]): Promise<AccessState>;
+  /** read: of the newly ticked ones, those that read without asking from the start. */
+  accessSetAllowed(ids: string[], read?: string[]): Promise<AccessState>;
   browser(): Promise<BrowserState>;
   /** Installs or sets up one part: Google Chrome, Node.js, Claude in Chrome (opens its store page) or Playwright for Codex. */
   browserSetup(part: 'chrome' | 'node' | 'extension' | 'playwright'): Promise<BrowserState>;
@@ -2134,7 +2179,11 @@ export interface HubApi extends TriggerApi {
   accessRoApply(id: string, defaultName: boolean, plan: string): Promise<AccessState>;
   accessDecide(requestId: string, choice: AccessChoice, keep?: boolean): Promise<AccessState>;
   accessSetAskUnlisted(agents: AgentKind[]): Promise<AccessState>;
-  accessSetSource(s: { kind: AccessSource['kind']; url?: string; key?: string; secret?: string }): Promise<AccessState>;
+  accessRulePreview(rule: Partial<AccessRule>): Promise<AccessRulePreview>;
+  accessSetRule(rule: Partial<AccessRule>): Promise<AccessState>;
+  accessRemoveRule(id: string): Promise<AccessState>;
+  accessSetSource(s: { kind: AccessSource['kind']; url?: string }): Promise<AccessState>;
+  accessCancelSignIn(): Promise<AccessState>;
   accessInspectSource(): Promise<{ ok: boolean; error?: string; count?: number; listFields?: string[]; entryFields?: string[]; secretFields?: string[]; found?: { host: boolean; user: boolean } }>;
   accessRevoke(grantId: string | 'all'): Promise<AccessState>;
   /** Approves a time ahead for changes on some servers; date YYYY-MM-DD and time HH:MM are local. */

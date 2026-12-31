@@ -830,7 +830,7 @@ export class DiscordManager extends EventEmitter {
     await this.request(
       r.id,
       r.hubId,
-      `🔑 **Server: ${flat(r.entryName, 80)}** (${flat(r.host, 120)})\n${what}. Asked by ${flat(r.instance, 60)} (${AGENT_LABEL[asAgent(r.agent)]}).${r.unlisted ? '\nNot on your list: allowing it also adds it to the list of this agent.' : ''}${r.exact ? '' : '\n30 min allows any command of this chat on this server.'}`,
+      `🔑 **Server: ${flat(r.entryName, 80)}** (${flat(r.host, 120)})\n${what}. Asked by ${flat(r.instance, 60)} (${AGENT_LABEL[asAgent(r.agent)]}).${r.unlisted && !r.inRule ? '\nNot on your list: allowing it also adds it to the list of this agent.' : ''}${r.exact ? '' : '\n30 min allows any command of this chat on this server.'}`,
       r.detail,
       r.exact ? ['once', 'deny'] : ['once', '30m', 'deny'],
     );

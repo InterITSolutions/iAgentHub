@@ -1,6 +1,7 @@
 # iAgentHub access helper. iAgentHub runs this with PowerShell 7 and sends JSON requests on stdin,
 # one per line. With the argument "serve" it keeps running and answers one request after another,
-# so Remote Desktop Manager is opened once instead of for every command.
+# so Remote Desktop Manager is opened once instead of for every command. With "session" it signs in to a Devolutions
+# Server in the user's browser, stays signed in, and answers several requests at the same time.
 # Credentials are taken from Remote Desktop Manager and handed straight to the connection.
 # This script never writes a user name or password to its output; only command output and metadata go back.
 
@@ -10,15 +11,18 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $WarningPreference = 'SilentlyContinue'
 $InformationPreference = 'SilentlyContinue'
-[Console]::InputEncoding = [Text.Encoding]::UTF8
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
+if ($Mode -ne 'lib') {
+  [Console]::InputEncoding = [Text.Encoding]::UTF8
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+}
 
 $script:rdmLoaded = $false
 $script:sshLoaded = $false
 # Where the servers come from. $null: Remote Desktop Manager on this computer, as always.
-# Otherwise a Devolutions Server or Devolutions Hub the user connected with an application key (Settings → Server access).
+# Otherwise the Devolutions Server the user signed in to in the browser (Settings → Server access).
 $script:src = $null
-$script:srcKey = ''
+# What the requests of one signed-in helper share: the address signed in to, and one lock for all its calls.
+$script:shared = $null
 
 function New-Fail([string]$msg, [string]$code = 'error') {
   return @{ ok = $false; error = $msg; code = $code }
@@ -49,7 +53,7 @@ function Import-Ssh {
   }
 }
 
-# ---- Devolutions Server and Devolutions Hub (optional; only when the user chose one) ----
+# ---- Devolutions Server (optional; only when the user chose it) ----
 
 # A value by one of several names, at the top or a few levels down. Devolutions does not document the shape of
 # what its cmdlets return, so the usual names are tried. Names only are compared; nothing is printed.
@@ -93,62 +97,152 @@ function ConvertTo-HubEntry($o, [string]$id, [string]$groupPrefix = '') {
 }
 
 function Get-RemoteName {
-  $kind = 'Devolutions Server'
-  if ($script:src.kind -eq 'hub') { $kind = 'Devolutions Hub' }
-  try { return $kind + ' (' + ([Uri][string]$script:src.url).Host + ')' } catch { return $kind }
+  try { return 'Devolutions Server (' + ([Uri][string]$script:src.url).Host + ')' } catch { return 'Devolutions Server' }
 }
 
-# Signs in once per helper and again only when the user chose another server or key.
+# Calls to Devolutions Server go one after another: two at once could renew the same sign-in twice, which ends it.
+# The commands on the servers themselves still run at the same time.
+function Invoke-Ds([scriptblock]$do) {
+  $l = $null
+  if ($script:shared) { $l = $script:shared.lock }
+  # Entered inside try, and asked in finally: a request stopped at any point never keeps the lock.
+  try {
+    if ($l) { [Threading.Monitor]::Enter($l) }
+    & $do
+  } finally { if ($l -and [Threading.Monitor]::IsEntered($l)) { [Threading.Monitor]::Exit($l) } }
+}
+
+# Whether Devolutions Server still knows the sign-in. A server that does not answer is no refused sign-in.
+function Assert-SignedIn {
+  $in = $false
+  try { $in = [bool](Expand-Response (Invoke-Ds { Get-DSIsLogged -ErrorAction Stop })) } catch {
+    $m = $_.Exception.Message
+    if ($m -notmatch 'RedirectToLogin|Unauthori[sz]ed|NotLogged|\b401\b') { Stop-Request ((Get-RemoteName) + ' did not answer: ' + $m) 'source-unreachable' }
+  }
+  if (-not $in) { Stop-Request ('The sign-in to ' + (Get-RemoteName) + ' has ended.') 'source-auth' }
+}
+
+# Never signs in by itself: only the user does that, in the browser.
 function Use-Source($req) {
   $s = $req.source
   if (-not $s -or -not $s.kind -or [string]$s.kind -eq 'rdm') { $script:src = $null; return }
   $script:src = $s
-  $k = [string]$s.kind + '|' + [string]$s.url + '|' + [string]$s.key + '|' + [string]$s.secret
-  if ($script:srcKey -eq $k) { return }
-  $script:srcKey = ''
+  if ([string]$s.kind -ne 'dvls') { Stop-Request 'Unknown server source.' }
+  if (-not $script:shared -or [string]$script:shared.url -cne [string]$s.url) { Stop-Request ('Not signed in to ' + (Get-RemoteName) + '.') 'source-auth' }
   Import-Rdm
-  try {
-    if ([string]$s.kind -eq 'dvls') {
-      $sec = ConvertTo-SecureString ([string]$s.secret) -AsPlainText -Force
-      $c = New-Object System.Management.Automation.PSCredential([string]$s.key, $sec)
-      New-DSSession -Credential $c -BaseUri ([string]$s.url) -AsApplication | Out-Null
-    } elseif ([string]$s.kind -eq 'hub') {
-      Connect-HubAccount -Url ([string]$s.url) -ApplicationKey ([string]$s.key) -ApplicationSecret ([string]$s.secret) | Out-Null
-    } else {
-      Stop-Request 'Unknown server source.'
-    }
-  } catch {
-    if ($_.Exception.Message.StartsWith('HUBERR|')) { throw }
-    Stop-Request ('Could not sign in to ' + (Get-RemoteName) + ': ' + $_.Exception.Message) 'source-auth'
-  }
-  $script:srcKey = $k
+  Assert-SignedIn
 }
 
-function Get-RemoteList {
-  $out = @()
-  if ([string]$script:src.kind -eq 'dvls') {
-    $all = Expand-Response (Get-DSEntry)
-    foreach ($e in @($all)) {
-      $id = [string](Find-Value $e @('ID', 'Id', 'EntryId') 0)
-      if (-not $id) { continue }
-      $out += ConvertTo-HubEntry $e $id
+# Signs in to a Devolutions Server in the user's browser, where the password and the second factor are entered.
+# No password passes through here; the module keeps the sign-in in the memory of this program only.
+function Connect-Source($req) {
+  $script:src = $req.source
+  $script:shared.url = ''
+  Import-Rdm
+  if (-not ('HubSignInHost' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Globalization;
+using System.Management.Automation.Host;
+// The module looks for a key press in a console while it waits; this helper has none, so it gets a host without one.
+public class HubSignInHost : PSHost {
+  Guid id = Guid.NewGuid();
+  public static readonly Action Nothing = delegate { };
+  public override string Name { get { return "iAgentHub (as ISE: no console)"; } }
+  public override Version Version { get { return new Version(1, 0); } }
+  public override Guid InstanceId { get { return id; } }
+  public override PSHostUserInterface UI { get { return null; } }
+  public override CultureInfo CurrentCulture { get { return CultureInfo.InvariantCulture; } }
+  public override CultureInfo CurrentUICulture { get { return CultureInfo.InvariantCulture; } }
+  public override void EnterNestedPrompt() { }
+  public override void ExitNestedPrompt() { }
+  public override void NotifyBeginApplication() { }
+  public override void NotifyEndApplication() { }
+  public override void SetShouldExit(int code) { }
+}
+'@
+  }
+  $dir = $null
+  $path = $env:PATH
+  $rs = $null
+  $ps = $null
+  try {
+    # On Linux iAgentHub may run without a screen: the address of the sign-in page goes to iAgentHub, which shows it.
+    if ($IsLinux) {
+      $dir = [IO.Directory]::CreateTempSubdirectory('iagenthub-').FullName
+      $env:IAGENTHUB_LINK = Join-Path $dir 'link'
+      $x = Join-Path $dir 'xdg-open'
+      [IO.File]::WriteAllText($x, "#!/bin/sh`nprintf '%s' `"`$1`" > `"`$IAGENTHUB_LINK.part`" && mv `"`$IAGENTHUB_LINK.part`" `"`$IAGENTHUB_LINK`"`n")
+      [IO.File]::SetUnixFileMode($x, [IO.UnixFileMode]'UserRead,UserWrite,UserExecute')
+      $env:PATH = $dir + ':' + $path
     }
-  } else {
-    $vaults = @(Expand-Response (Get-HubVault))
-    foreach ($v in $vaults) {
-      $vid = [string](Find-Value $v @('ID', 'Id', 'VaultId') 0)
-      if (-not $vid) { continue }
-      $vname = [string](Find-Value $v @('Name') 0)
-      foreach ($e in @(Expand-Response (Get-HubEntry -VaultId $vid))) {
-        $c = $e
-        if ($e.PSObject.Properties['Connection'] -and $e.Connection) { $c = $e.Connection }
-        $eid = [string](Find-Value $e @('ID', 'Id', 'EntryId') 0)
-        if (-not $eid) { $eid = [string](Find-Value $c @('ID', 'Id') 0) }
-        if (-not $eid) { continue }
-        $out += ConvertTo-HubEntry $c ($vid + '/' + $eid) $vname
+    $rs = [runspacefactory]::CreateRunspace([HubSignInHost]::new())
+    $rs.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript('param($u) Import-Module Devolutions.PowerShell -ErrorAction Stop; New-DSSession -BaseUri $u -UseOAuth -Timeout 3 -ErrorAction Stop').AddArgument([string]$req.source.url)
+    $wait = $ps.BeginInvoke()
+    $said = $false
+    while (-not $wait.AsyncWaitHandle.WaitOne(300)) {
+      if ($dir -and -not $said -and (Test-Path -LiteralPath $env:IAGENTHUB_LINK)) {
+        $said = $true
+        Write-Result @{ link = [IO.File]::ReadAllText($env:IAGENTHUB_LINK) } ([string]$req.rid)
       }
     }
+    $failure = ''
+    try { [void]$ps.EndInvoke($wait) } catch { $failure = $_.Exception.GetBaseException().Message }
+    if (-not $failure -and $ps.Streams.Error.Count) { $failure = [string]$ps.Streams.Error[0].Exception.Message }
+    if ($failure) { Stop-Request ('Could not sign in to ' + (Get-RemoteName) + ': ' + $failure) 'source-auth' }
+  } finally {
+    $env:PATH = $path
+    if ($ps) { $ps.Dispose() }
+    if ($rs) { $rs.Dispose() }
+    if ($dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
   }
+  # When a sign-in ends, the module would open the browser again by itself. Here only the user does that. It still
+  # renews a running sign-in on its own. Without this switch in the module nothing is connected.
+  $p = $null
+  try { $p = (Get-Command New-DSSession).ImplementingType.Assembly.GetType('RemoteDesktopManager.PowerShellModule.Private.DSClient').GetProperty('Reconnect', [Reflection.BindingFlags]'Public,NonPublic,Static') } catch {}
+  if (-not $p) { Stop-Request 'This version of the Devolutions PowerShell module is not supported yet: it could open your browser by itself. Nothing was connected.' 'source-module' }
+  $p.SetValue($null, [HubSignInHost]::Nothing)
+  try { Assert-SignedIn } catch {
+    if ($_.Exception.Message.StartsWith('HUBERR|source-auth|')) { Stop-Request ('The sign-in to ' + (Get-RemoteName) + ' was not finished in the browser.') 'source-auth' }
+    throw
+  }
+  $script:shared.url = [string]$req.source.url
+}
+
+# The tags of an entry as text; Remote Desktop Manager keeps them with the entry's information.
+function Get-EntryTags($o) {
+  $all = @()
+  foreach ($h in @($o, $o.MetaInformation)) {
+    if ($null -eq $h) { continue }
+    foreach ($n in @('Tags', 'Keywords')) {
+      $v = $null
+      try { $p = $h.PSObject.Properties[$n]; if ($p) { $v = $p.Value } } catch {}
+      if ($v -is [string]) { if ($v) { $all += $v } }
+      elseif ($v -is [System.Collections.IEnumerable]) { foreach ($x in $v) { if ($x -is [string] -and $x) { $all += $x } } }
+    }
+  }
+  return ($all | Select-Object -Unique) -join ';'
+}
+
+$script:lastAll = $null
+function Get-RemoteList {
+  $out = @()
+  # Every vault the account may see. Their names come from another call; without them the list still works.
+  $names = @{}
+  try { foreach ($v in @(Expand-Response (Invoke-Ds { Get-DSVault -All }))) { $vid = [string](Find-Value $v @('ID', 'Id', 'VaultId') 0); if ($vid) { $names[$vid] = [string](Find-Value $v @('Name') 0) } } } catch {}
+  $all = Expand-Response (Invoke-Ds { Get-DSEntry })
+  foreach ($e in @($all)) {
+    $id = [string](Find-Value $e @('ID', 'Id', 'EntryId') 0)
+    if (-not $id) { continue }
+    $vname = [string]$names[[string](Find-Value $e @('RepositoryID', 'RepositoryId', 'VaultID', 'VaultId') 1)]
+    $de = ConvertTo-HubEntry $e $id $vname
+    $de | Add-Member VaultName $vname
+    $out += $de
+  }
+  $script:lastAll = $out
   # Folders, credentials and documents are left out. A list may not carry the address; it is read when the entry is used.
   return @($out | Where-Object { $_.ConnectionType -notmatch '^(Group|Folder)$' -and ($_.Host -or $_.WebBrowserUrl -or $_.ConnectionType -notmatch 'Credential|Document|Contact|Information|Attachment|DataEntry') })
 }
@@ -156,19 +250,9 @@ function Get-RemoteList {
 function Get-RemoteEntry([string]$id) {
   $o = $null
   try {
-    if ([string]$script:src.kind -eq 'dvls') {
-      $o = Expand-Response (Get-DSEntry -EntryId $id -AsRDMConnection)
-      if ($o) { return ConvertTo-HubEntry $o $id }
-    } else {
-      $parts = $id.Split('/', 2)
-      if ($parts.Count -eq 2) {
-        $r = Get-HubEntryResolved -VaultId $parts[0] -EntryId $parts[1] -ResolvePasswords
-        $c = $r
-        if ($r -and $r.PSObject.Properties['Connection'] -and $r.Connection) { $c = $r.Connection }
-        if ($c) { return ConvertTo-HubEntry $c $id }
-      }
-    }
-  } catch {}
+    $o = Expand-Response (Invoke-Ds { Get-DSEntry -EntryId $id -AsRDMConnection })
+    if ($o) { return ConvertTo-HubEntry $o $id }
+  } catch { Assert-SignedIn }
   Stop-Request ('This entry is no longer in ' + (Get-RemoteName) + '.') 'no-entry'
 }
 
@@ -176,21 +260,21 @@ function Get-RemoteCred($s) {
   $names = @('UserName', 'Username', 'User', 'Login')
   $user = [string](Find-Value $s.Raw $names)
   $pass = $null
-  if ([string]$script:src.kind -eq 'dvls') {
-    $sd = $null
-    try { $sd = Expand-Response (Get-DSEntrySensitiveData -EntryID $s.ID) } catch { Stop-Request ('The password could not be read from ' + (Get-RemoteName) + ': ' + $_.Exception.Message) 'no-user' }
-    if (-not $user) { $user = [string](Find-Value $sd $names) }
-    $pass = Find-Value $sd @('Password')
-  } else {
-    $pass = Find-Value $s.Raw @('Password')
+  $sd = $null
+  try { $sd = Expand-Response (Invoke-Ds { Get-DSEntrySensitiveData -EntryID $s.ID }) } catch {
+    $m = $_.Exception.Message
+    Assert-SignedIn
+    Stop-Request ('The password could not be read from ' + (Get-RemoteName) + ': ' + $m) 'no-user'
   }
+  if (-not $user) { $user = [string](Find-Value $sd $names) }
+  $pass = Find-Value $sd @('Password')
   if (-not $user) { Stop-Request ('This entry has no user name in ' + (Get-RemoteName) + '.') 'no-user' }
   if ($null -eq $pass) { $pass = New-Object System.Security.SecureString }
   if ($pass -is [string]) { $pass = ConvertTo-SecureString $pass -AsPlainText -Force }
   return New-Object System.Management.Automation.PSCredential($user, $pass)
 }
 
-# For troubleshooting a server or Hub that answers in another shape: the field names of one entry, never their values.
+# For troubleshooting a server that answers in another shape: the field names of one entry, never their values.
 function Get-Paths($o, [string]$prefix = '', [int]$depth = 0) {
   $out = @()
   if ($null -eq $o -or $depth -gt 4) { return $out }
@@ -209,7 +293,7 @@ function Get-Paths($o, [string]$prefix = '', [int]$depth = 0) {
 }
 
 function Invoke-Inspect {
-  if (-not $script:src) { return New-Fail 'Only for Devolutions Server or Hub.' }
+  if (-not $script:src) { return New-Fail 'Only for a Devolutions Server.' }
   Import-Rdm
   $list = @(Get-RemoteList)
   $out = @{ ok = $true; count = $list.Count; listFields = @(); entryFields = @(); secretFields = @() }
@@ -218,9 +302,7 @@ function Invoke-Inspect {
   $out.listFields = @(Get-Paths $first.Raw)
   $e = Get-RemoteEntry $first.ID
   $out.entryFields = @(Get-Paths $e.Raw)
-  if ([string]$script:src.kind -eq 'dvls') {
-    try { $out.secretFields = @(Get-Paths (Expand-Response (Get-DSEntrySensitiveData -EntryID $first.ID))) } catch { $out.secretFields = @('(could not be read: ' + $_.Exception.Message + ')') }
-  }
+  try { $out.secretFields = @(Get-Paths (Expand-Response (Invoke-Ds { Get-DSEntrySensitiveData -EntryID $first.ID }))) } catch { $out.secretFields = @('(could not be read: ' + $_.Exception.Message + ')') }
   $out.found = @{ host = [bool]$e.Host; user = [bool](Find-Value $e.Raw @('UserName', 'Username', 'User', 'Login')) }
   return $out
 }
@@ -255,15 +337,47 @@ function Get-Cred($s) {
   return New-Object System.Management.Automation.PSCredential($user, $pass)
 }
 
+# The account a command signs in with: the one a folder rule found (a credential entry), or the entry's own.
+# In Remote Desktop Manager the credential entry is looked at again first: it has to be in the same folder with the same tags.
+function Get-CredFor($req, $s) {
+  if (-not $req.roCred) { return Get-Cred $s }
+  $c = Get-Entry ([string]$req.roCred)
+  $stop = 'The read-only account or the server was changed in Remote Desktop Manager since the list was read, so nothing ran.'
+  if ($script:src) {
+    # A Devolutions Server may word an entry differently from its list; what it does say has to be the same.
+    if (($c.Name -and [string]$c.Name -cne [string]$req.roCredName) -or ($s.Name -and [string]$s.Name -cne [string]$req.roName) -or ($c.ConnectionType -and [string]$c.ConnectionType -notmatch '^(Credential|\d+$)')) { Stop-Request $stop 'ro-changed' }
+  } else {
+    # The server too: moved to another customer, it must not get the account of the one before.
+    if ([string]$s.Group -ne [string]$req.roGroup -or [string]$s.RepositoryID -ne [string]$c.RepositoryID) { Stop-Request $stop 'ro-changed' }
+    if ([string]$c.ConnectionType -ne 'Credential' -or [string]$c.Name -cne [string]$req.roCredName -or [string]$c.Group -ne [string]$req.roCredGroup -or (Get-EntryTags $c) -ne [string]$req.roCredTags) {
+      Stop-Request $stop 'ro-changed'
+    }
+  }
+  return Get-Cred $c
+}
+
+# Credential entries for the folder rules: name, folder and tags. No user name and no password is read here.
+function Get-AccountList {
+  if ($script:src) {
+    return @($script:lastAll | Where-Object { $_.ConnectionType -match '^Credential' } | ForEach-Object { @{ id = [string]$_.ID; name = [string]$_.Name; group = [string]$_.Group; vault = (Get-VaultId $_); vaultName = [string]$_.VaultName; tags = (Get-EntryTags $_.Raw) } })
+  }
+  return @(Get-RDMSession | Where-Object { [string]$_.ConnectionType -eq 'Credential' } | ForEach-Object { @{ id = [string]$_.ID; name = [string]$_.Name; group = [string]$_.Group; vault = [string]$_.RepositoryID; tags = (Get-EntryTags $_) } })
+}
+
+# The vault of an entry of a Devolutions Server.
+function Get-VaultId($e) {
+  return [string](Find-Value $e.Raw @('RepositoryID', 'RepositoryId', 'VaultID', 'VaultId') 1)
+}
+
 function Get-EntryList {
   if ($script:src) {
-    return @(Get-RemoteList | ForEach-Object { @{ id = [string]$_.ID; name = [string]$_.Name; type = [string]$_.ConnectionType; group = [string]$_.Group; host = [string]$_.Host; port = [int]$_.HostPort; url = [string]$_.WebBrowserUrl } })
+    return @(Get-RemoteList | ForEach-Object { @{ id = [string]$_.ID; name = [string]$_.Name; type = [string]$_.ConnectionType; group = [string]$_.Group; host = [string]$_.Host; port = [int]$_.HostPort; url = [string]$_.WebBrowserUrl; vault = (Get-VaultId $_); vaultName = [string]$_.VaultName; cred = [string](Find-Value $_.Raw @('CredentialConnectionID', 'CredentialConnectionId') 1) } })
   }
   return @(Get-RDMSession | Where-Object { [string]$_.ConnectionType -ne 'Group' } | ForEach-Object {
       $h = [string]$_.Host
       $p = [int]$_.HostPort
       if (-not $h -and $_.WebBrowserUrl) { try { $u = [Uri][string]$_.WebBrowserUrl; $h = $u.Host; if (-not $p) { $p = $u.Port } } catch {} }
-      @{ id = [string]$_.ID; name = [string]$_.Name; type = [string]$_.ConnectionType; group = [string]$_.Group; host = $h; port = $p; url = [string]$_.WebBrowserUrl }
+      @{ id = [string]$_.ID; name = [string]$_.Name; type = [string]$_.ConnectionType; group = [string]$_.Group; host = $h; port = $p; url = [string]$_.WebBrowserUrl; vault = [string]$_.RepositoryID; cred = [string]$_.CredentialConnectionID }
     })
 }
 
@@ -279,14 +393,19 @@ function Invoke-Probe {
     if ($script:src) {
       $out.dataSource = Get-RemoteName
       $out.entries = @(Get-EntryList)
+      try { $out.accounts = @(Get-AccountList) } catch { $out.accounts = @() }
       return $out
     }
     $ds = Get-RDMCurrentDataSource
     if ($ds) { $out.dataSource = [string]$ds.Name }
     $out.entries = @(Get-EntryList)
+    # Only the folder rules need them: without them the servers still work.
+    try { $out.accounts = @(Get-AccountList) } catch { $out.accounts = @() }
   } catch {
     $m = $_.Exception.Message
-    if ($m.StartsWith('HUBERR|')) { $m = $m.Split('|', 3)[2] }
+    # The sign-in may have ended, or the server gone, while the list was read.
+    if ($script:src -and $out.module -and -not $m.StartsWith('HUBERR|')) { try { Assert-SignedIn } catch { $m = $_.Exception.Message } }
+    if ($m.StartsWith('HUBERR|')) { $null, $out.code, $m = $m.Split('|', 3) }
     $out.moduleError = $m
   }
   return $out
@@ -306,7 +425,7 @@ function Invoke-Ssh($req) {
   # during the key exchange, before the password is sent.
   $store = New-SSHMemoryKnownHost
   $pin = $req.pin
-  # A Devolutions Server or Hub entry may get its address only here, so the remembered key is picked by it here.
+  # A Devolutions Server entry may get its address only here, so the remembered key is picked by it here.
   if ($req.pins) {
     $pp = $req.pins.PSObject.Properties["ssh $($t.host):$port"]
     $pin = $null
@@ -325,11 +444,11 @@ function Invoke-Ssh($req) {
     $auth.Credential = New-Object System.Management.Automation.PSCredential([string]$req.roUser, (New-Object System.Security.SecureString))
     $auth.KeyString = [string]$req.roKey
   } else {
-    $auth.Credential = Get-Cred $s
+    $auth.Credential = Get-CredFor $req $s
   }
   # Steps that may need sudo get the account's password as the first line of their input (never in the command text).
   $pass = $null
-  if ($req.sudo -and -not $req.roKey) { $pass = $auth.Credential.GetNetworkCredential().Password }
+  if ($req.sudo -and -not $req.roKey -and -not $req.roCred) { $pass = $auth.Credential.GetNetworkCredential().Password }
   $session = $null
   $failure = $null
   try {
@@ -354,7 +473,7 @@ function Invoke-Ssh($req) {
   $fp = ''; $kn = ''
   if ($rec) { $fp = [string]$rec.Fingerprint; $kn = [string]$rec.HostKeyName }
   try {
-    if ($req.sudo -and -not $req.roKey) {
+    if ($req.sudo -and -not $req.roKey -and -not $req.roCred) {
       $c = $session.Session.CreateCommand([string]$req.command)
       $c.CommandTimeout = [TimeSpan]::FromSeconds($timeout)
       $ar = $c.BeginExecute()
@@ -390,7 +509,10 @@ function Invoke-Ssh($req) {
 # carries the password: it must match the remembered one (or, the first time, stay the same for the whole call).
 $script:pinnedLoaded = $false
 function Import-PinnedHttp {
-  if ($script:pinnedLoaded) { return }
+  if ($script:pinnedLoaded -or ('HubPinnedHttp' -as [type])) { return }
+  # Two requests at once: only one of them adds it.
+  Invoke-Ds {
+    if ('HubPinnedHttp' -as [type]) { return }
   Add-Type -TypeDefinition @'
 using System;
 using System.Net.Http;
@@ -417,6 +539,7 @@ public class HubPinnedHttp {
   }
 }
 '@
+  }
   $script:pinnedLoaded = $true
 }
 
@@ -447,7 +570,7 @@ function Invoke-Api($req) {
   $login = $null
   $failure = $null
   if (-not $token) {
-    $cred = Get-Cred $s
+    $cred = Get-CredFor $req $s
     $user = $cred.UserName
     if ($user -notmatch '@') { $user = $user + '@pam' }
     $form = [System.Collections.Generic.Dictionary[string, string]]::new()
@@ -820,7 +943,7 @@ function Invoke-Win($req) {
   if ($req.roPass) {
     $cred = New-Object System.Management.Automation.PSCredential(([string]$req.roDomain + '\' + [string]$req.roUser), (ConvertTo-SecureString ([string]$req.roPass) -AsPlainText -Force))
   } else {
-    $cred = Get-Cred $s
+    $cred = Get-CredFor $req $s
   }
   $arg = $null
   if ($req.secret) { $arg = ConvertTo-SecureString ([string]$req.secret) -AsPlainText -Force }
@@ -877,18 +1000,19 @@ function Invoke-Request([string]$line) {
   try {
     # Checking a PowerShell command reads nothing from Remote Desktop Manager and connects nowhere.
     if ([string]$req.action -eq 'pscheck') { return @{ ok = $true; reason = (Test-HubReadOnly ([string]$req.command)) } }
-    # Signing in to a Devolutions Server or Hub is part of the probe, where a failure is shown with the module state.
-    if ([string]$req.action -eq 'probe') {
-      try { Use-Source $req } catch {
+    # A Devolutions Server that is signed out or does not answer is shown with the module state. Signing in reads the list too.
+    if ([string]$req.action -in 'probe', 'signin') {
+      try { if ([string]$req.action -eq 'signin') { Connect-Source $req } else { Use-Source $req } } catch {
         $m = $_.Exception.Message
-        if ($m.StartsWith('HUBERR|')) { $m = $m.Split('|', 3)[2] }
-        return @{ ok = $true; module = [bool](Get-Module -ListAvailable Devolutions.PowerShell); poshSsh = [bool](Get-Module -ListAvailable Posh-SSH); winRm = (Test-WinRm); ps = [string]$PSVersionTable.PSVersion; dataSource = ''; moduleError = $m }
+        $code = 'error'
+        if ($m.StartsWith('HUBERR|')) { $null, $code, $m = $m.Split('|', 3) }
+        return @{ ok = $true; module = [bool](Get-Module -ListAvailable Devolutions.PowerShell); poshSsh = [bool](Get-Module -ListAvailable Posh-SSH); winRm = (Test-WinRm); ps = [string]$PSVersionTable.PSVersion; dataSource = ''; moduleError = $m; code = $code }
       }
     } else {
       Use-Source $req
     }
     switch ([string]$req.action) {
-      'probe' { return Invoke-Probe }
+      { $_ -in 'probe', 'signin' } { return Invoke-Probe }
       'inspect' { return Invoke-Inspect }
       'ssh' { return Invoke-Ssh $req }
       'api' { return Invoke-Api $req }
@@ -912,9 +1036,52 @@ function Invoke-Request([string]$line) {
   }
 }
 
-function Write-Result($o) {
-  [Console]::Out.WriteLine('@@HUB@@' + ($o | ConvertTo-Json -Compress -Depth 8))
+function Write-Result($o, [string]$rid = '') {
+  if ($rid) { $o.rid = $rid }
+  $s = '@@HUB@@' + ($o | ConvertTo-Json -Compress -Depth 8)
+  # Console.Out writes one line at a time, also from several requests at once.
+  [Console]::Out.WriteLine($s)
   [Console]::Out.Flush()
+}
+
+# Another request of the signed-in helper: it runs beside the others and answers with its own number.
+$script:beside = {
+  # Names of their own: reading the file sets its variables in this same place.
+  param($hubFile, $hubLine, $hubRid, $hubShared)
+  try {
+    if (-not (Get-Command Invoke-Request -ErrorAction Ignore)) { . $hubFile lib }
+    $script:shared = $hubShared
+    Write-Result (Invoke-Request $hubLine) $hubRid
+  } catch {
+    # Written without anything of the file, which may be what failed.
+    [Console]::Out.WriteLine('@@HUB@@' + (@{ ok = $false; code = 'error'; rid = $hubRid; error = 'The helper could not answer: ' + $_.Exception.Message } | ConvertTo-Json -Compress))
+  }
+}
+
+if ($Mode -eq 'lib') { return }
+
+if ($Mode -eq 'session') {
+  $script:shared = [hashtable]::Synchronized(@{ url = ''; lock = [object]::new() })
+  $pool = [runspacefactory]::CreateRunspacePool(1, 32)
+  $pool.Open()
+  $jobs = @{}
+  while ($true) {
+    $line = [Console]::In.ReadLine()
+    if ($null -eq $line) { break }
+    if (-not $line.Trim()) { continue }
+    foreach ($k in @($jobs.Keys)) { if ($jobs[$k].wait.IsCompleted) { $jobs[$k].ps.Dispose(); $jobs.Remove($k) } }
+    $q = $null
+    try { $q = $line | ConvertFrom-Json } catch { continue }
+    $rid = [string]$q.rid
+    if ([string]$q.action -eq 'signin') { Write-Result (Invoke-Request $line) $rid; continue }
+    if ([string]$q.action -eq 'cancel') { if ($jobs[$rid]) { [void]$jobs[$rid].ps.BeginStop($null, $null) }; continue }
+    $ps = [powershell]::Create()
+    $ps.RunspacePool = $pool
+    [void]$ps.AddScript($script:beside.ToString()).AddArgument($PSCommandPath).AddArgument($line).AddArgument($rid).AddArgument($script:shared)
+    $jobs[$rid] = @{ ps = $ps; wait = $ps.BeginInvoke() }
+  }
+  # iAgentHub closed: what still runs ends with it.
+  [Environment]::Exit(0)
 }
 
 if ($Mode -eq 'serve') {

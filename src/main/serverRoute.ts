@@ -16,7 +16,8 @@ function hostOf(address: string, web: boolean): string {
 export function rowsOf(text: string): (ServerRow & { line: string })[] {
   return text.split('\n').flatMap((line) => {
     const m = /^- (.+?) \| (web|Windows|SSH) (\S+)(?= \(| \|)/.exec(line);
-    return m ? [{ line, name: m[1], host: hostOf(m[3], m[2] === 'web') }] : [];
+    const id = /ask for this one with its id (\S+)/.exec(line)?.[1];
+    return m ? [{ line, name: m[1], host: hostOf(m[3], m[2] === 'web'), ...(id ? { id } : {}) }] : [];
   });
 }
 
@@ -30,6 +31,9 @@ export function whichComputer(ref: string, here: ServerRow[], there: ServerRow[]
   if (!r) return { at: 'here' };
   const full = (x: ServerRow) => low(x.name) === r || (!!x.id && low(x.id) === r);
   if (here.some(full)) return { at: 'here' };
+  // By its id it is one server, whatever others are called.
+  const byId = there.find((x) => !!x.id && low(x.id) === r);
+  if (byId) return { at: 'there', name: byId.id };
   const others = onlyThere(here, there);
   const exact = others.find(full);
   if (exact) return { at: 'there', name: exact.name };
@@ -46,7 +50,9 @@ export function whichComputer(ref: string, here: ServerRow[], there: ServerRow[]
 export function bothLists(here: { status: number; text: string }, there: { status: number; text: string }, name: string): { status: number; text: string } {
   if (there.status !== 200) return here.status === 200 ? { status: 200, text: `${here.text}\n${name} has servers for you too, but did not answer: ${there.text}\n` } : here;
   const more = onlyThere(here.status === 200 ? rowsOf(here.text) : [], rowsOf(there.text));
-  if (!more.length) return here;
-  const theirs = `Servers on ${name} (ask in the same way; the request runs there, and approvals show here and on ${name}):\n${more.map((x) => x.line).join('\n')}\n`;
+  // Servers of folder rules there that are only counted by folder.
+  const folders = /^\d+ more servers, by folder[^\n]*\n(?:  [^\n]*\n?)*/m.exec(there.text)?.[0].trimEnd() ?? '';
+  if (!more.length && !folders) return here;
+  const theirs = `Servers on ${name} (ask in the same way; the request runs there, and approvals show here and on ${name}):\n${[...more.map((x) => x.line), ...(folders ? [folders] : [])].join('\n')}\n`;
   return { status: 200, text: here.status === 200 ? `${here.text}\n${theirs}` : `${theirs}\nThe servers of this computer can not be used now: ${here.text}\n` };
 }

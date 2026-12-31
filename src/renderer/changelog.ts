@@ -1,6 +1,17 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.7.1',
+    date: '31 Dec 2026',
+    items: [
+      'Devolutions Server: sign in in your browser, with two-factor sign-in (Settings → Server access → Where the servers come from). Enter only the address; iAgentHub then sees the vaults and entries you see, and never gets or keeps your password. When the server ends the sign-in, iAgentHub says so and never opens the browser by itself',
+      'Signing in with an application key and Devolutions Hub are no longer supported. A key saved by an earlier version is removed from this computer: sign in to your Devolutions Server once in the browser',
+      'Server access: one search at the top for servers and accounts. Type RO, or a pattern such as RO-*, and see only those; tick all that were found with one click, also with reading without asking',
+      'Whole folders, read-only: agents may read on every server in a folder, or in all vaults, with the account you marked as read-only there by a tag, a name or a folder. Before you turn it on you see each server with the account it would get. Without a clear account, and for anything that is not only reading, iAgentHub asks you',
+      'A new server in such a folder is in at once, and an account of one customer is never used at another',
+    ],
+  },
+  {
     version: '1.7.0',
     date: '30 Dec 2026',
     items: [

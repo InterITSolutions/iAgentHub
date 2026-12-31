@@ -13,7 +13,7 @@ import { git, gitCommit, gitDiff, gitInit, gitPush, gitState } from './git';
 import { gitCommitDetails, gitCommitDiff, gitHistory } from './gitHistory';
 import { checkFolder, makeFolder } from './newFolder';
 import { localDay } from '../shared/activityDate';
-import type { AccessChoice, AccessMode, AccessRequest, FileContent, GoogleKey, MailSignature, OwnLlmInput, SavedWindow, TermSize, WindowInfo, WindowKind } from '../shared/types';
+import type { AccessRule, AccessChoice, AccessMode, AccessRequest, FileContent, GoogleKey, MailSignature, OwnLlmInput, SavedWindow, TermSize, WindowInfo, WindowKind } from '../shared/types';
 
 function readFileFor(p: string): FileContent {
   if (isNetworkPath(p)) throw new Error('Files on other computers (\\\\server\\share) open only outside iAgentHub.');
@@ -28,6 +28,7 @@ function readFileFor(p: string): FileContent {
 }
 import { startHookServer, type AccessCall, type Guarded, type HookPayload, type HookHandlers } from './hookServer';
 import { AccessManager, guardToolUse } from './access';
+import { fromAfar, openPage } from './openPage';
 import { CrossChecks, ASK_AT, cleanBy, type CheckAsk } from './crosscheck';
 import { cronCreateGuard, dueMessage, listForChat, parsePlan, schedulesPrompt, withoutContext } from './agentschedules';
 import { claude, GoogleManager, mailWithSignature } from './google';
@@ -1484,7 +1485,7 @@ async function init() {
     server: async (hubId, label, server, command, timeout, ask, current) => {
       const target = await access.serverFor(server);
       if ('error' in target) return { status: 403, text: target.error };
-      return access.run(hubId, label, target.kind, server, { command, timeout, ask, current }, target.agent);
+      return access.run(hubId, label, target.kind, target.id, { command, timeout, ask, current }, target.agent);
     },
     withdraw: (hubId, command) => access.withdraw(hubId, command),
     http: (req) => workflowRequest(req, HOOK_PORT),
@@ -1828,6 +1829,11 @@ async function init() {
   access.on('answered', (id: string, choice: AccessChoice) => {
     void telegram.closeApproval(id, choice);
     void discord.closeApproval(id, choice);
+  });
+  // The page to sign in to a Devolutions Server opens where the user is; done there, iAgentHub comes back to the front.
+  access.on('signInLink', (url: string) => void openPage(url).catch(() => {}));
+  access.on('signedIn', () => {
+    if (!key && !fromAfar()) focusWindow();
   });
   access.on('snapshotsLeft', (text: string) => {
     showNotice('Snapshots were kept', text.slice(0, 250));
@@ -2361,7 +2367,7 @@ function wireMainComputer() {
       const entry = str('entry', 300);
       const timeout = Number(a.timeout) || undefined;
       const full = a.full === true;
-      if (route === '/access/list') return access.list(hubId, agent);
+      if (route === '/access/list') return access.list(hubId, agent, entry);
       if (route === '/access/ssh' || route === '/access/ps') return access.run(hubId, instance, route === '/access/ssh' ? 'ssh' : 'ps', entry, { command: str('command'), timeout, full }, agent);
       if (route === '/access/api') return access.run(hubId, instance, 'api', entry, { method: str('method', 10) || 'GET', path: str('path', 2000), body: str('body') || undefined, timeout, full }, agent);
       return { status: 400, text: 'A maintenance time is asked from a chat on the computer that has the servers.' };
@@ -2794,7 +2800,7 @@ async function handleAccess(c: AccessCall): Promise<{ status: number; text: stri
     const ask = (route: string, name?: string) =>
       viaMain('access', s, {
         route,
-        entry: name ?? (h('x-entry') || c.query.get('entry') || ''),
+        entry: name ?? (h('x-entry') || c.query.get('entry') || c.query.get('q') || ''),
         timeout: Number(h('x-timeout') || c.query.get('timeout') || 0) || undefined,
         full: /^full$/i.test(h('x-account')),
         command: c.body,
@@ -2806,7 +2812,7 @@ async function handleAccess(c: AccessCall): Promise<{ status: number; text: stri
       const r = await ask(c.route);
       if (r) return r;
     } else if (c.route === '/access/list') {
-      const [here, there] = await Promise.all([access.list(s.id, s.agent ?? 'claude'), ask('/access/list')]);
+      const [here, there] = await Promise.all([access.list(s.id, s.agent ?? 'claude', h('x-entry') || c.query.get('q') || ''), ask('/access/list')]);
       return there ? bothLists(here, there, via.name) : here;
     } else if (['/access/ssh', '/access/ps', '/access/api'].includes(c.route)) {
       const ref = h('x-entry') || c.query.get('entry') || '';
@@ -2839,7 +2845,7 @@ async function handleAccess(c: AccessCall): Promise<{ status: number; text: stri
   const entry = h('x-entry') || c.query.get('entry') || '';
   const timeout = Number(h('x-timeout') || c.query.get('timeout') || 0) || undefined;
   const agent = s.agent ?? 'claude';
-  if (c.route === '/access/list') return access.list(s.id, agent);
+  if (c.route === '/access/list') return access.list(s.id, agent, h('x-entry') || c.query.get('q') || '');
   if (c.route === '/access/ssh') return access.run(s.id, displayName(s), 'ssh', entry, { command: c.body, timeout, full: /^full$/i.test(h('x-account')) }, agent);
   if (c.route === '/access/ps') return access.run(s.id, displayName(s), 'ps', entry, { command: c.body, timeout, full: /^full$/i.test(h('x-account')) }, agent);
   if (c.route === '/access/api')
@@ -4184,15 +4190,21 @@ function registerIpc() {
   ipcMain.handle('hub:googleLogout', (_e, name: string, agent?: AgentKind) => google.logout(String(name), agentArg(agent)));
   ipcMain.handle('hub:googleRemove', (_e, key: GoogleKey, agent?: AgentKind) => google.remove(key, agentArg(agent)));
   ipcMain.handle('hub:googleSetSignature', (_e, sig: MailSignature) => google.setSignature(sig ?? { mode: 'gmail', format: 'html', html: '', text: '' }));
-  ipcMain.handle('hub:access', (_e, refresh?: boolean) => access.load(!!refresh));
-  ipcMain.handle('hub:accessSetAllowed', (_e, ids: string[]) => access.setAllowed(Array.isArray(ids) ? ids : []));
+  ipcMain.handle('hub:access', (_e, refresh?: boolean) => {
+    return access.load(!!refresh);
+  });
+  ipcMain.handle('hub:accessSetAllowed', (_e, ids: string[], read?: string[]) => access.setAllowed(Array.isArray(ids) ? ids : [], Array.isArray(read) ? read : []));
   ipcMain.handle('hub:accessSetAgents', (_e, id: string, agents: AgentKind[]) => access.setAgents(String(id), Array.isArray(agents) ? agents : []));
   ipcMain.handle('hub:accessSetMode', (_e, id: string, mode: AccessMode) => access.setMode(String(id), mode));
   ipcMain.handle('hub:accessRoPlan', (_e, id: string, action: 'create' | 'remove', user?: string) => access.roPlan(String(id), action === 'remove' ? 'remove' : 'create', user));
   ipcMain.handle('hub:accessRoApply', (_e, id: string, defaultName: boolean, plan: string) => access.roApply(String(id), !!defaultName, String(plan)));
   ipcMain.handle('hub:accessDecide', (_e, id: string, choice: AccessChoice, keep?: boolean) => access.decide(String(id), choice, keep !== false));
   ipcMain.handle('hub:accessSetAskUnlisted', (_e, agents: AgentKind[]) => access.setAskUnlisted(Array.isArray(agents) ? agents : []));
-  ipcMain.handle('hub:accessSetSource', (_e, src: { kind?: string; url?: string; key?: string; secret?: string }) => access.setSource(src ?? {}));
+  ipcMain.handle('hub:accessRulePreview', (_e, rule: Partial<AccessRule>) => access.rulePreview(rule ?? {}));
+  ipcMain.handle('hub:accessSetRule', (_e, rule: Partial<AccessRule>) => access.setRule(rule ?? {}));
+  ipcMain.handle('hub:accessRemoveRule', (_e, id: string) => access.removeRule(String(id)));
+  ipcMain.handle('hub:accessSetSource', (_e, src: { kind?: string; url?: string }) => access.setSource({ kind: src?.kind, url: src?.url }));
+  ipcMain.handle('hub:accessCancelSignIn', () => access.cancelSignIn());
   ipcMain.handle('hub:accessInspectSource', () => access.inspectSource());
   ipcMain.handle('hub:accessRevoke', (_e, id: string) => access.revoke(String(id)));
   ipcMain.handle('hub:accessAddTimeGrant', async (_e, g: Parameters<AccessManager['addTimeGrant']>[0]) => {

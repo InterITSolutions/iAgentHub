@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AccessChoice, AccessEntry, AccessMode, AccessPart, AccessRequest, AccessRoPlan, AccessSource, AccessState, AgentKind, Prefs, Schedule, DevicesState } from '../shared/types';
+import type { AccessChoice, AccessEntry, AccessMode, AccessPart, AccessRequest, AccessRoPlan, AccessRule, AccessSource, AccessState, AgentKind, Prefs, Schedule, DevicesState } from '../shared/types';
 import { AGENT_KINDS, AGENT_LABEL, asAgent } from '../shared/agents';
 import { visible } from '../shared/visible';
 import { AgentScope } from './Agents';
+import { EVERY, fits, marked, markFrom } from '../main/accessRules';
+import { FolderRules, RuleDialog } from './AccessRules';
 import { errorText, hub } from './api';
 import { Modal } from './Modals';
 import { ConfirmButton } from './ui';
@@ -359,7 +361,7 @@ function kindLabel(e: AccessEntry): string {
 /** Keeps the access state in step with the main process. Updates without the server list keep the list already here. */
 export function useAccess(): [AccessState | null, (s: AccessState) => void] {
   const [st, setRaw] = useState<AccessState | null>(null);
-  const setSt = useCallback((s: AccessState) => setRaw((prev) => (s.entries === undefined ? { ...s, entries: prev?.entries ?? null } : s)), []);
+  const setSt = useCallback((s: AccessState) => setRaw((prev) => (s.entries === undefined ? { ...s, entries: prev?.entries ?? null, accounts: prev?.accounts } : s)), []);
   useEffect(() => hub.onAccess(setSt), [setSt]);
   return [st, setSt];
 }
@@ -370,25 +372,17 @@ const SOURCES: { kind: AccessSource['kind']; label: string; desc: string }[] = [
   {
     kind: 'dvls',
     label: 'Devolutions Server',
-    desc: "Your organisation's Devolutions Server, over the network or the internet, with an application identity. Remote Desktop Manager does not have to be installed here.",
+    desc: "Your organisation's Devolutions Server. You sign in in your browser, with two-factor sign-in, and iAgentHub sees the servers you see. Remote Desktop Manager does not have to be installed here.",
   },
-  { kind: 'hub', label: 'Devolutions Hub Business', desc: 'Your Hub (….devolutions.app), with an application user. Remote Desktop Manager does not have to be installed here.' },
 ];
-
-const SOURCE_HELP: Record<'dvls' | 'hub', { url: string; where: string }> = {
-  dvls: { url: 'https://dvls.example.com', where: 'In Devolutions Server: Administration → Application identities → Add. Give it read access only to the vaults with the servers you want here.' },
-  hub: { url: 'https://yourname.devolutions.app', where: 'In Devolutions Hub: Administration → Application users → Add. Give it access only to the vaults with the servers you want here.' },
-};
 
 type Inspect = Awaited<ReturnType<typeof hub.accessInspectSource>>;
 
-/** Where the servers come from: Remote Desktop Manager here (the default), or a Devolutions Server or Hub. */
+/** Where the servers come from: Remote Desktop Manager here (the default), or a Devolutions Server. */
 function SourcePicker({ st, busy, act }: { st: AccessState; busy: string | null; act: (label: string, fn: () => Promise<AccessState | void>) => Promise<void> }) {
   const cur = st.source ?? { kind: 'rdm' };
   const [kind, setKind] = useState<AccessSource['kind']>(cur.kind);
   const [url, setUrl] = useState(cur.url ?? '');
-  const [key, setKey] = useState('');
-  const [secret, setSecret] = useState('');
   const [again, setAgain] = useState(false);
   const [inspect, setInspect] = useState<Inspect | null>(null);
   useEffect(() => {
@@ -397,17 +391,19 @@ function SourcePicker({ st, busy, act }: { st: AccessState; busy: string | null;
     setAgain(false);
   }, [cur.kind, cur.url]);
 
-  const connected = kind !== 'rdm' && cur.kind === kind;
+  const connected = kind === 'dvls' && cur.kind === 'dvls';
+  const signing = st.signIn;
   const connect = () =>
     act('source', async () => {
-      const r = await hub.accessSetSource({ kind, url, key, secret });
-      setSecret('');
-      setKey('');
+      const r = await hub.accessSetSource({ kind: 'dvls', url });
+      // The same address again changes nothing the form watches, so it is closed here.
+      setAgain(false);
       return r;
     });
 
   return (
     <div className="access-source">
+      {st.hubGone && <p className="git-error">Devolutions Hub is no longer supported, so the connection and its key were removed from this computer. Choose where the servers come from.</p>}
       <div className="sig-modes">
         {SOURCES.map((o) => (
           <label key={o.kind} className={kind === o.kind ? 'on' : ''}>
@@ -425,29 +421,56 @@ function SourcePicker({ st, busy, act }: { st: AccessState; busy: string | null;
 
       {kind === 'rdm' && cur.kind !== 'rdm' && (
         <div className="access-source-form">
-          <p className="set-desc">The Devolutions connection and its secret are removed from this computer; your ticked servers stay ticked.</p>
+          <p className="set-desc">You are signed out of Devolutions Server here; your ticked servers stay ticked.</p>
           <button className="btn small primary" disabled={!!busy} onClick={() => void act('source', () => hub.accessSetSource({ kind: 'rdm' }))}>
             {busy === 'source' ? 'Switching…' : 'Use Remote Desktop Manager again'}
           </button>
         </div>
       )}
 
-      {kind !== 'rdm' && connected && !again && (
-        <div className="access-source-form">
-          <div className="set-title">Connected to {cur.url}</div>
+      {kind === 'dvls' && signing && (
+        <div className="access-source-form" role="status">
+          <div className="set-title">Finish signing in in your browser</div>
           <div className="set-desc">
-            {st.dataSource || 'Devolutions'}, application key {cur.key || '(saved)'}. The secret is kept with the system key store.
+            The sign-in page of {signing.url} is open there. Sign in as always, with your second factor, and confirm if it asks whether it is you. iAgentHub goes on by itself.
           </div>
           <div className="access-source-actions">
-            <button className="btn small" disabled={!!busy} onClick={() => void act('reload', () => hub.access(true))}>
-              {busy === 'reload' ? 'Reading…' : 'Read the list again'}
+            {signing.link && (
+              <button className="btn small primary" onClick={() => void hub.openExternal(signing.link!)}>
+                Open the sign-in page
+              </button>
+            )}
+            <button className="btn small ghost" onClick={() => void hub.accessCancelSignIn()}>
+              Cancel
             </button>
+          </div>
+        </div>
+      )}
+
+      {connected && !again && !signing && (
+        <div className="access-source-form">
+          <div className="set-title">{cur.signedIn ? `Signed in to ${cur.url}` : `Not signed in to ${cur.url}`}</div>
+          <div className="set-desc">
+            {cur.signedIn
+              ? 'The sign-in lasts while iAgentHub runs, or until the server ends it. iAgentHub keeps no password.'
+              : 'Agents can not use its servers until you sign in. iAgentHub does not open your browser by itself.'}
+          </div>
+          <div className="access-source-actions">
+            {cur.signedIn ? (
+              <button className="btn small" disabled={!!busy} onClick={() => void act('reload', () => hub.access(true))}>
+                {busy === 'reload' ? 'Reading…' : 'Read the list again'}
+              </button>
+            ) : (
+              <button className="btn small primary" disabled={!!busy} onClick={() => void connect()}>
+                Sign in in the browser
+              </button>
+            )}
             <button className="btn small ghost" disabled={!!busy} onClick={() => setAgain(true)}>
-              Use another key
+              {cur.signedIn ? 'Sign in again or change the address' : 'Change the address'}
             </button>
             <button
               className="btn small ghost"
-              disabled={!!busy}
+              disabled={!!busy || !cur.signedIn}
               title="Shows which fields Devolutions returns for one entry, without their values"
               onClick={() =>
                 void act('inspect', async () => {
@@ -461,32 +484,26 @@ function SourcePicker({ st, busy, act }: { st: AccessState; busy: string | null;
         </div>
       )}
 
-      {kind !== 'rdm' && (!connected || again) && (
+      {kind === 'dvls' && (!connected || again) && !signing && (
         <div className="access-source-form">
-          <div className="set-desc">{SOURCE_HELP[kind].where}</div>
-          <div className="field">
-            <input placeholder={`Address, for example ${SOURCE_HELP[kind].url}`} value={url} onChange={(e) => setUrl(e.target.value)} spellCheck={false} />
+          <div className="set-desc">
+            Enter only the address you use in Remote Desktop Manager. Your browser opens the sign-in page of that server; the password and the second factor stay there. iAgentHub then sees the same vaults and entries as
+            you. Agents still get only the servers you tick or put in a rule below, and never a password.
           </div>
           <div className="field">
-            <input placeholder="Application key" value={key} onChange={(e) => setKey(e.target.value)} spellCheck={false} autoComplete="off" />
-          </div>
-          <div className="field">
-            <input type="password" placeholder="Application secret" value={secret} onChange={(e) => setSecret(e.target.value)} spellCheck={false} autoComplete="off" />
+            <input placeholder="Address, for example https://dvls.example.com" aria-label="Address of the Devolutions Server" value={url} onChange={(e) => setUrl(e.target.value)} spellCheck={false} />
           </div>
           <div className="access-source-actions">
-            <button className="btn small primary" disabled={!!busy || !url.trim() || !key.trim() || !secret.trim()} onClick={() => void connect()}>
-              {busy === 'source' ? 'Connecting…' : 'Connect'}
+            <button className="btn small primary" disabled={!!busy || !url.trim()} onClick={() => void connect()}>
+              Sign in in the browser
             </button>
             {again && (
-              <button className="btn small ghost" disabled={!!busy} onClick={() => setAgain(false)}>
+              <button className="btn small ghost" disabled={!!busy} onClick={() => (setAgain(false), setUrl(cur.url ?? ''))}>
                 Cancel
               </button>
             )}
           </div>
-          <p className="set-desc">
-            iAgentHub signs in, reads the list and only then switches to it. Until then Remote Desktop Manager stays in use. This follows Devolutions' documentation and has not yet been tried
-            against every version; if the list stays empty or a sign-in fails, Check the fields shows what came back.
-          </p>
+          <p className="set-desc">Only when the sign-in worked and the list was read does iAgentHub switch to it. If the list stays empty, Check the fields shows what came back.</p>
         </div>
       )}
 
@@ -575,16 +592,22 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
   );
   const q = filter.trim().toLowerCase();
   const found = useMemo(() => {
-    if (!q) return { items: [] as AccessEntry[], more: 0 };
-    const items: AccessEntry[] = [];
-    let n = 0;
-    for (const e of all) {
-      if (allowed.has(e.id) || !`${e.name} ${e.host} ${e.group}`.toLowerCase().includes(q)) continue;
-      n++;
-      if (items.length < SHOW_FOUND) items.push(e);
-    }
-    return { items, more: n - items.length };
-  }, [all, q, allowed]);
+    const pick = <T extends { name: string }>(list: T[], rest: (x: T) => string) => {
+      const best: T[] = [];
+      const other: T[] = [];
+      if (q) for (const x of list) { const f = fits(q, x.name, rest(x)); if (f) (f === 2 ? best : other).push(x); }
+      // Two or three letters: only names with a word that starts with them, so RO does not bring every "proxmox".
+      const hide = q.length <= 3 && best.length > 0 ? other.length : 0;
+      const hits = hide ? best : [...best, ...other];
+      return { items: hits.slice(0, SHOW_FOUND), more: Math.max(0, hits.length - SHOW_FOUND), inside: hide, names: best.map((x) => x.name) };
+    };
+    return { servers: pick(all.filter((e) => !allowed.has(e.id)), (e) => `${e.host} ${e.group}`), accounts: pick(st?.accounts ?? [], (a) => `${a.group} ${a.tags ?? ''}`) };
+  }, [all, q, allowed, st?.accounts]);
+  /** The ticked ones that fit what was typed. */
+  const ticked = useMemo(() => (q ? listed.filter((e) => fits(q, e.name, `${e.host} ${e.group}`)) : listed), [listed, q]);
+  const accountMark = useMemo(() => (q && found.accounts.names.length ? markFrom(q, found.accounts.names) : ''), [q, found.accounts.names]);
+  const accountHits = useMemo(() => (accountMark ? (st?.accounts ?? []).filter((a) => marked(a, { kind: 'name', value: accountMark })) : []), [accountMark, st?.accounts]);
+  const [newRule, setNewRule] = useState<Partial<AccessRule> | null>(null);
   const folders = useMemo(() => {
     const m = new Map<string, { total: number; on: number }>();
     for (const e of all) {
@@ -600,7 +623,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
   const [folderAll, setFolderAll] = useState(false);
   const inFolder = useMemo(() => (openFolder === null ? [] : all.filter((e) => (e.group || 'No folder') === openFolder)), [all, openFolder]);
 
-  const setAllowed = (ids: string[]) => void act('allow', () => hub.accessSetAllowed(ids));
+  const setAllowed = (ids: string[], read?: string[]) => void act('allow', () => hub.accessSetAllowed(ids, read));
   const setAgents = (id: string, a: AgentKind[]) => void act('agents', () => hub.accessSetAgents(id, a));
   const setMode = (id: string, m: AccessMode) => void act('mode', () => hub.accessSetMode(id, m));
   const [roFor, setRoFor] = useState<{ entry: AccessEntry; action: 'create' | 'remove' } | null>(null);
@@ -746,7 +769,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
         </p>
       )}
       <p className="set-desc">
-        Claude Code, and Codex if you allow it, can run commands on servers saved in Remote Desktop Manager (or, if you choose, a Devolutions Server or Hub) without seeing their passwords. You choose which servers they may ask for. Each time an instance needs one, iAgentHub
+        Claude Code, and Codex if you allow it, can run commands on servers saved in Remote Desktop Manager (or, if you choose, a Devolutions Server) without seeing their passwords. You choose which servers they may ask for. Each time an instance needs one, iAgentHub
         asks you, and you allow it for one command or for a limited time. iAgentHub takes the sign-in from Remote Desktop Manager and passes it to the connection; the agent only gets the output.
       </p>
 
@@ -910,20 +933,72 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
       )}
       {st?.module && st.entries && (
         <p className="set-desc access-total">
-          {all.length.toLocaleString('en-GB')} {all.length === 1 ? 'server' : 'servers'} in Remote Desktop Manager, {listed.length} on the list.
+          {all.length.toLocaleString('en-GB')} {all.length === 1 ? 'server' : 'servers'} in {remote ? st.dataSource || 'Devolutions' : 'Remote Desktop Manager'}, {listed.length} on the list.
         </p>
       )}
-      {listed.length === 0 ? <p className="set-desc">No server is on the list yet. Find one below and tick it.</p> : <div className="access-group">{listed.map((e) => row(e, true))}</div>}
+      {st?.module && st.entries && st.entries.length > 0 && (
+        <input className="search access-filter" placeholder="Find servers and accounts by name, address or folder, for example RO or RO-*" value={filter} onChange={(e) => setFilter(e.target.value)} spellCheck={false} aria-label="Find servers and accounts" />
+      )}
+      {listed.length === 0 ? (
+        <p className="set-desc">No server is on the list yet. Find one and tick it.</p>
+      ) : ticked.length > 0 ? (
+        <div className="access-group">{ticked.map((e) => row(e, true))}</div>
+      ) : (
+        <p className="set-desc">No server on the list matches “{filter.trim()}”.</p>
+      )}
 
       {st?.module && st.entries && st.entries.length > 0 && (
         <>
           <h3 className="setup-h">Add a server</h3>
-          <input className="search access-filter" placeholder="Find a server by name, address or folder" value={filter} onChange={(e) => setFilter(e.target.value)} spellCheck={false} aria-label="Find a server" />
           {q ? (
             <div className="access-group">
-              {found.items.length === 0 && <p className="set-desc">No server that is not on the list matches “{filter.trim()}”.</p>}
-              {found.items.map((e) => row(e, true))}
-              {found.more > 0 && <p className="set-desc access-more">{found.more.toLocaleString('en-GB')} more match. Type more of the name to narrow it down.</p>}
+              {found.servers.items.length === 0 && <p className="set-desc">No server that is not on the list matches “{filter.trim()}”.</p>}
+              {found.servers.items.length > 1 && found.servers.more === 0 && (
+                <div className="access-found-all">
+                  <button type="button" className="btn small" disabled={!!busy} onClick={() => setAllowed([...allowed, ...found.servers.items.map((e) => e.id)])}>
+                    Tick all {found.servers.items.length}
+                  </button>
+                  <ConfirmButton
+                    className="small ghost"
+                    label="Tick all, reading without asking"
+                    confirmLabel={`Yes, ${found.servers.items.length} servers`}
+                    title="For entries that sign in with a read-only account themselves. Commands that only read run without asking, with the sign-in of each entry; anything else asks."
+                    onConfirm={() => setAllowed([...allowed, ...found.servers.items.map((e) => e.id)], found.servers.items.map((e) => e.id))}
+                  />
+                </div>
+              )}
+              {found.servers.items.map((e) => row(e, true))}
+              {found.servers.more > 0 && <p className="set-desc access-more">{found.servers.more.toLocaleString('en-GB')} more match. Type more of the name to narrow it down.</p>}
+              {found.servers.inside > 0 && <p className="set-desc access-more">{found.servers.inside.toLocaleString('en-GB')} more have it only inside a word or in the address or folder. Type *{filter.trim()}* for all names with it.</p>}
+              {found.accounts.items.length > 0 && (
+                <>
+                  <h3 className="setup-h">Accounts that match</h3>
+                  {accountHits.length > 0 && (
+                    <div className="access-found-all">
+                      <button
+                        type="button"
+                        className="btn small"
+                        disabled={!!busy}
+                        onClick={() => {
+                          const vaults = [...new Set(accountHits.map((x) => x.vault ?? ''))];
+                          setNewRule({ vault: vaults.length > 1 ? EVERY : vaults[0], vaultName: vaults.length > 1 ? undefined : accountHits[0].vaultName, folder: '', many: true, mark: { kind: 'name', value: accountMark } });
+                        }}
+                      >
+                        Read with the accounts named “{accountMark}” ({accountHits.length.toLocaleString('en-GB')})…
+                      </button>
+                      <span className="set-desc">Shows every server with the account it would get. Nothing is on before you say so.</span>
+                    </div>
+                  )}
+                  {found.accounts.items.map((x) => (
+                    <div key={x.id} className="access-account">
+                      <span>{x.name}</span>
+                      <span className="access-folder">{x.group || 'No folder'}</span>
+                      {accountMark && !marked(x, { kind: 'name', value: accountMark }) && <span className="access-reading">not in “{accountMark}”</span>}
+                    </div>
+                  ))}
+                  {found.accounts.more > 0 && <p className="set-desc access-more">{found.accounts.more.toLocaleString('en-GB')} more accounts match.</p>}
+                </>
+              )}
             </div>
           ) : (
             <div className="access-folders">
@@ -969,6 +1044,9 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
         </>
       )}
       {st?.module && st.entries?.length === 0 && <p className="set-desc">Remote Desktop Manager has no servers in this data source.</p>}
+
+      {newRule && st && <RuleDialog st={st} rule={newRule} look onClose={() => setNewRule(null)} onState={setSt} />}
+      {st?.module && st.entries && st.entries.length > 0 && <FolderRules st={st} busy={!!busy} onState={setSt} />}
 
       <h3 className="setup-h">Servers that are not on the list</h3>
       <p className="set-desc">
@@ -1037,7 +1115,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
 const byName = new Intl.Collator(undefined, { numeric: true }).compare;
 
 /** How many search results and servers of an opened folder are drawn at once. */
-const SHOW_FOUND = 50;
+const SHOW_FOUND = 100;
 const SHOW_FOLDER = 200;
 /** Larger folders are ticked one by one, so a click never adds hundreds of servers at once. */
 const MAX_TICK_ALL = 100;
@@ -1073,7 +1151,7 @@ export function AccessPrompt({ req, more, onDone, onLater }: { req: AccessReques
           <span className="ap-name">{req.entryName}</span>
           <span className="ap-host">{req.host}</span>
         </div>
-        {req.unlisted && (
+        {req.unlisted && !req.inRule && (
           <label className="ap-keep">
             <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
             <span>
