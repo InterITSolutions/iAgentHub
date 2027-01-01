@@ -53,9 +53,26 @@ export function unloop(text: string): { text: string; looped: boolean } {
   return { text: looped ? words.join(' ') : text, looped };
 }
 
+/** More than this is never read: a server that is stuck can send any amount. */
+const MAX_TEXT = 20_000;
+/** Without spaces: one sign or a bit of a word over and over ("!!!!!!", "hahahaha…"). Figures are left alone. */
+const RUN = /([^\s\d]{1,8}?)\1{11,}/gu;
+/** Only signs, with or without spaces ("! ! ! !"). */
+const SIGNS = /(?:[^\p{L}\p{N}\s]\s*){12,}/gu;
+
+/** More text than anyone can say in that time, or signs without a single word: the speech server is stuck. */
+export function broken(text: string, seconds?: number): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  return t.length >= MAX_TEXT || (t.length > 3 && !/[\p{L}\p{N}]/u.test(t)) || (!!seconds && t.length > 60 + seconds * 30);
+}
+
 /** The text without what nobody said. `looped`: it got stuck, so real words may be missing where it did. */
 export function heard(text: string): { text: string; looped: boolean } {
-  const r = unloop(text.trim());
+  const raw = text.trim().slice(0, MAX_TEXT);
+  const short = raw.replace(SIGNS, ' ').replace(RUN, '$1').trim();
+  const r = unloop(short);
+  if (short !== raw) r.looped = true;
   // Credits stand at the end, or are all there is.
   const parts = r.text.match(/[^.!?…]+[.!?…]*\s*/g) ?? [];
   let cut = false;

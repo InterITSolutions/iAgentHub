@@ -449,6 +449,8 @@ export function parseGeminiLine(line: string): GeminiLine | null {
   if (!o || typeof o !== 'object') return null;
   const ts = o.timestamp ?? o.createdAt ?? o.created_at ?? o.time ?? o.ts;
   const at = typeof ts === 'string' ? Date.parse(ts) || undefined : typeof ts === 'number' ? (ts < 1e12 ? ts * 1000 : ts) : undefined;
+  // What a command or a file gave back stands there as the model's too: it is no answer.
+  if (typeof o.type === 'string' && /^(generic|system_message)$/i.test(o.type)) return { kind: 'tool', at };
   const cwd = typeof o.cwd === 'string' ? o.cwd : typeof o.workspace === 'string' ? o.workspace : Array.isArray(o.workspacePaths) && typeof o.workspacePaths[0] === 'string' ? o.workspacePaths[0] : undefined;
   const role = ROLE_KEYS.map((k) => o[k]).filter((x): x is string => typeof x === 'string').join(' ').toLowerCase();
   const keys = Object.keys(o).join(' ').toLowerCase();
@@ -500,6 +502,8 @@ export interface GeminiInfo {
   firstPrompt?: string;
   lastPrompt?: string;
   lastAssistant?: string;
+  /** When that answer was written, if it is the last thing in the file: the turn is over with it. */
+  answeredAt?: number;
   mtime: number;
 }
 
@@ -527,7 +531,12 @@ export async function readGeminiInfo(file: string): Promise<GeminiInfo | null> {
       if (e.kind === 'user') {
         info.firstPrompt ??= e.text;
         info.lastPrompt = e.text;
-      } else if (e.kind === 'answer') info.lastAssistant = e.text;
+        info.answeredAt = undefined;
+      } else if (e.kind === 'tool') info.answeredAt = undefined;
+      else if (e.kind === 'answer') {
+        info.lastAssistant = e.text;
+        info.answeredAt = e.at;
+      }
     };
     for (const l of head) take(l);
     const tailStart = Math.max(headLen, st.size - 512 * 1024);

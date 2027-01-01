@@ -9,6 +9,8 @@ export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
       'Server access: one search at the top for servers and accounts. Type RO, or a pattern such as RO-*, and see only those; tick all that were found with one click, also with reading without asking',
       'Whole folders, read-only: agents may read on every server in a folder, or in all vaults, with the account you marked as read-only there by a tag, a name or a folder. Before you turn it on you see each server with the account it would get. Without a clear account, and for anything that is not only reading, iAgentHub asks you',
       'A new server in such a folder is in at once, and an account of one customer is never used at another',
+      'The result of a Cross-check always comes back to the chat that waits, also from Gemini in a second check: iAgentHub reads the new answer before it calls the check done, looks for the result itself when nothing is reported, and tells you when the chat can not take it',
+      'Voice dictation: when the speech server is stuck and sends endless signs or words, that is never written in; it is asked once more, and then iAgentHub says that the server needs a restart. Check the connection notices it too',
     ],
   },
   {

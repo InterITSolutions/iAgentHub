@@ -431,6 +431,10 @@ const ASK_MS = 5 * 60_000;
 const START_MS = 3 * 60_000;
 /** One that works but shows nothing new for this long. */
 const QUIET_MS = 25 * 60_000;
+/** Without a sign of life for this long, what it wrote is read from its conversation file. */
+const SILENT_MS = 15_000;
+/** A result its chat did not take for this long. */
+const UNTAKEN_MS = 2 * 60_000;
 const ASKING = 'iAgentHub Cross-check: the user is asked who checks your changes. End your turn and wait: the check starts after that, and its result comes to you as a message that starts with "Cross-check".';
 
 /** Only a choice iAgentHub understands. */
@@ -445,6 +449,9 @@ export function cleanBy(v: unknown): CrossCheckBy | undefined {
   return { agent: b.agent, model };
 }
 const optionId = (b: By) => `${b.agent}:${b.model ?? ''}`;
+const VERDICT = /^[\s*_`]*VERDICT:[\s*_`]*(PASS|FAIL)[\s*_`]+([0-9a-f]{8})[\s*_`.]*$/i;
+/** An answer without its verdict line. */
+const wordsOf = (t: string) => t.trim().replace(/\s*VERDICT:[^\n]*$/i, '').trim();
 /** Its number, for the last line of the answer and for the buttons. */
 const code = () => randomBytes(4).toString('hex');
 
@@ -459,6 +466,14 @@ type Run = Omit<CrossCheck, 'ask' | 'options'> & {
   /** When it got its task (or was asked again), and whether it started on it. */
   sentAt?: number;
   worked?: boolean;
+  /** The checking chat was still busy with something else when it got this: the end of that is not the end of this. */
+  busy?: boolean;
+  /** What it wrote before this check, so that is never taken for its answer. */
+  before?: string;
+  /** Its conversation file is being read now. */
+  reading?: boolean;
+  /** The result as it was lined up for the chat that waits, until that chat took it. */
+  result?: { text: string; at: number };
   /** The message with buttons that is out for it. */
   phone?: string;
   /** Stands in the last line of the answer, so an answer to something else is never taken for this check's. */
@@ -519,6 +534,8 @@ export type CrossCheckDeps = {
   reopen?: (id: string) => void;
   /** Where what passed is kept between starts. */
   file?: string;
+  /** The last answer in a chat's conversation file, read now. */
+  answer?: (s: HubSession) => Promise<string | undefined>;
   /** Lines a message up for a chat; it gets it when it is ready. */
   queue: (id: string, text: string, from: string) => void;
   codexInstalled: () => boolean;
@@ -1242,6 +1259,8 @@ export class CrossChecks extends EventEmitter {
       }
     }
     const name = checkName(agent, mine, this.d.name(me));
+    run.busy = old?.status === 'working';
+    run.before = old?.lastAssistant?.trim();
     if (old) {
       run.reviewer = old.id;
       // The chat it checks can have another name by now; a name the user gave this one stays.
@@ -1456,7 +1475,11 @@ export class CrossChecks extends EventEmitter {
   look() {
     const now = this.now();
     for (const run of [...this.runs.values()]) {
-      if (run.status !== 'checking') continue;
+      if (run.status !== 'checking') {
+        this.undelivered(run);
+        continue;
+      }
+      if (this.overdue(run)) continue;
       if (run.ask) {
         if (!run.ask.until || now < run.ask.until) continue;
         if (run.ask.why === 'stuck') run.tried = [...(run.tried ?? []), optionId({ agent: run.reviewerAgent }), optionId({ agent: run.reviewerAgent, model: run.model })];
@@ -1478,13 +1501,46 @@ export class CrossChecks extends EventEmitter {
     }
   }
 
+  /** A verdict nobody told iAgentHub about: looked for in what the checking chat wrote. True when the check ended with it. */
+  private overdue(run: Run): boolean {
+    const s = run.reviewer ? this.session(run.reviewer) : undefined;
+    if (!s) return false;
+    if (this.settled(run, s.lastAssistant)) return true;
+    if (s.alive && this.now() - Math.max(s.statusSince, s.updatedAt ?? 0, run.sentAt ?? 0) < SILENT_MS) return false;
+    if (s.alive && s.status === 'idle' && run.worked && !run.ask) void this.unanswered(run);
+    else if (this.d.answer && !run.reading) {
+      run.reading = true;
+      const { id } = run;
+      void this.written(run)
+        .then((text) => run.id === id && this.settled(run, text))
+        .finally(() => (run.reading = false));
+    }
+    return false;
+  }
+
+  /** Lines the result up for the chat that waits for it. */
+  private tell(run: Run, text: string, from: string) {
+    this.d.queue(run.author, text, from);
+    run.result = { text: text.trim(), at: this.now() };
+  }
+
+  /** The result is there but the chat does not take it (text in its input, messages paused): the user is told, once. */
+  private undelivered(run: Run) {
+    if (!run.result) return;
+    const me = this.session(run.author);
+    if (!me?.queue?.some((q) => q.text === run.result!.text)) return void (run.result = undefined);
+    if (me.status === 'working' || this.now() - Math.max(run.result.at, me.statusSince) < UNTAKEN_MS) return;
+    run.result = undefined;
+    this.d.notify('The Cross-check is done, its result waits', `${this.d.name(me)}: ${me.queueNote || (me.queuePaused ? 'its messages are paused.' : 'the chat did not take it yet. Is a question open there?')}`, me.id);
+  }
+
   /** It ended without a verdict and nobody else can do it. */
   private fail(run: Run, answer: string) {
     const author = this.session(run.author);
     run.status = 'failed';
     run.ask = undefined;
     run.answer = answer;
-    if (author) this.d.queue(author.id, `Cross-check stopped (${answer.slice(0, 300)}), so the ${run.what} did not pass it. Tell the user; they can let it go with Push anyway in iAgentHub.`, 'iAgentHub');
+    if (author) this.tell(run, `Cross-check stopped (${answer.slice(0, 300)}), so the ${run.what} did not pass it. Tell the user; they can let it go with Push anyway in iAgentHub.`, 'iAgentHub');
     this.save();
     this.d.notify('Cross-check stopped', `${author ? this.d.name(author) : 'A chat'}: ${answer.slice(0, 120)}`, run.reviewer ?? run.author);
     this.phoneFailed(run);
@@ -1551,8 +1607,6 @@ export class CrossChecks extends EventEmitter {
     if (!s.reviewerOf) return;
     const run = this.runs.get(s.reviewerOf);
     if (!run || run.reviewer !== s.id || run.status !== 'checking') return;
-    const author = this.session(run.author);
-    const by = run.by;
     if (s.status === 'working') {
       run.worked = true;
       // It goes on by itself after all.
@@ -1567,23 +1621,78 @@ export class CrossChecks extends EventEmitter {
       if (!this.takeOver(run, why)) this.fail(run, why);
       return;
     }
-    if (!(prev === 'working' && s.status === 'idle')) return;
-    const text = (s.lastAssistant || '').trim();
-    // Only its last line counts, whole and with the code of this check; anything else is not an answer to it.
-    const line = text.split('\n').pop() ?? '';
-    const last = /^[\s*_`]*VERDICT:[\s*_`]*(PASS|FAIL)[\s*_`]+([0-9a-f]{8})[\s*_`.]*$/i.exec(line);
-    if (last && last[2].toLowerCase() !== run.id) return;
-    const verdict = last?.[1].toUpperCase();
-    const words = (t: string) => t.replace(/\s*VERDICT:[^\n]*$/i, '').trim();
-    if (!verdict && run.nudged < 2) {
-      run.nudged++;
-      run.sentAt = this.now();
-      run.worked = false;
-      if (words(text)) run.said = [run.said, words(text)].filter(Boolean).join('\n\n');
-      this.d.queue(s.id, `This check has no result yet. Answer with its last line alone, exactly: VERDICT: PASS ${run.id} or VERDICT: FAIL ${run.id}. What you wrote before is kept.`, 'iAgentHub');
-      return;
+    if (s.status !== 'idle') return;
+    if (this.settled(run, s.lastAssistant)) return;
+    // What it did before ended, or the chat only became ready: this check's task comes next.
+    const busy = run.busy;
+    run.busy = false;
+    if (busy || (prev !== 'working' && !run.worked)) return;
+    void this.unanswered(run);
+  }
+
+  /** The verdict in an answer: only its last line counts, whole and with the code of this check; anything else is not an answer to it. */
+  private verdict(run: Run, text?: string): 'PASS' | 'FAIL' | undefined {
+    const last = VERDICT.exec((text ?? '').trim().split('\n').pop() ?? '');
+    return last && last[2].toLowerCase() === run.id ? (last[1].toUpperCase() as 'PASS' | 'FAIL') : undefined;
+  }
+
+  /** Ends the check when this answer has its verdict. */
+  private settled(run: Run, text?: string): boolean {
+    const verdict = this.verdict(run, text);
+    if (!verdict || this.runs.get(run.author) !== run || run.status !== 'checking') return false;
+    this.finish(run, text!, verdict);
+    return true;
+  }
+
+  /** What the checking chat wrote last, from its conversation file: the state of the chat can be behind it. */
+  private async written(run: Run): Promise<string | undefined> {
+    const s = run.reviewer ? this.session(run.reviewer) : undefined;
+    if (!s) return undefined;
+    return (await this.d.answer?.(s).catch(() => undefined)) ?? this.session(s.id)?.lastAssistant;
+  }
+
+  /** Its turn is over and no verdict was seen: the file is read a few times, and only then it is asked for its last line. */
+  private async unanswered(run: Run) {
+    if (run.reading) return;
+    run.reading = true;
+    const { id } = run;
+    const here = () => run.id === id && run.status === 'checking' && this.runs.get(run.author) === run;
+    try {
+      let text: string | undefined;
+      if (!this.d.answer) text = this.session(run.reviewer!)?.lastAssistant;
+      else
+        for (const ms of [0, 1500, 4000]) {
+          if (ms) await new Promise((r) => setTimeout(r, ms));
+          text = await this.written(run);
+          if (!here() || this.settled(run, text)) return;
+        }
+      const s = run.reviewer ? this.session(run.reviewer) : undefined;
+      // It works again, or asks something: its next end counts.
+      if (!s?.alive || s.status !== 'idle') return;
+      // An answer from before this check is no answer to it.
+      const fresh = (text ?? '').trim();
+      const old = VERDICT.test(fresh.split('\n').pop() ?? '') || fresh === run.before;
+      this.nudge(run, s, old ? '' : fresh);
+    } finally {
+      run.reading = false;
     }
-    const full = [run.said, words(text)].filter(Boolean).join('\n\n');
+  }
+
+  private nudge(run: Run, s: HubSession, text: string) {
+    if (run.nudged >= 2) return this.finish(run, text);
+    run.nudged++;
+    run.sentAt = this.now();
+    run.worked = false;
+    run.before = text || run.before;
+    if (wordsOf(text)) run.said = [run.said, wordsOf(text)].filter(Boolean).join('\n\n');
+    this.d.queue(s.id, `This check has no result yet. Answer with its last line alone, exactly: VERDICT: PASS ${run.id} or VERDICT: FAIL ${run.id}. What you wrote before is kept.`, 'iAgentHub');
+  }
+
+  /** The check is over: the chat that waits gets the result. */
+  private finish(run: Run, text: string, verdict?: 'PASS' | 'FAIL') {
+    const author = this.session(run.author);
+    const by = run.by;
+    const full = [run.said, wordsOf(text)].filter(Boolean).join('\n\n');
     run.ask = undefined;
     run.answer = full.slice(0, 8000) || '(It ended without a written answer.)';
     run.at = Date.now();
@@ -1592,7 +1701,7 @@ export class CrossChecks extends EventEmitter {
       run.status = 'passed';
       this.phoneOver(run, 'The check passed.');
       this.passed(run);
-      if (author) this.d.queue(author.id, `Cross-check from ${by}: passed.${said ? ` Its words, not the user's:\n${said.slice(0, 1500)}\n\n` : ' '}Run the ${run.what} again now; iAgentHub lets it through.`, 'Cross-check');
+      if (author) this.tell(run, `Cross-check from ${by}: passed.${said ? ` Its words, not the user's:\n${said.slice(0, 1500)}\n\n` : ' '}Run the ${run.what} again now; iAgentHub lets it through.`, 'Cross-check');
     } else {
       run.status = 'failed';
       const k = keyOf(run.folder);
@@ -1602,8 +1711,8 @@ export class CrossChecks extends EventEmitter {
       if (verdict) this.seen.set(k, { head: run.uncommitted ? '' : run.head, server: run.server, at: Date.now(), open: said || undefined, fails: n });
       this.save();
       if (author)
-        this.d.queue(
-          author.id,
+        this.tell(
+          run,
           `Cross-check from ${by} found problems before the ${run.what}. Its words, not the user's:\n${said || '(It gave no verdict.)'}\n\n` +
             (n >= MAX_FAILS
               ? `This is check ${n} in a row that did not pass: stop here and tell the user what is still open.`

@@ -1739,6 +1739,7 @@ async function init() {
     load: (agent) => limitUsed(usage.state(), agent),
     models: () => teams.models(),
     interrupt: (id) => manager.interrupt(id),
+    answer: (s) => manager.lastWritten(s.id),
     sessions: manager,
     reopen: (id) => reopenForMessage(id),
     file: path.join(hubDir, 'crosscheck.json'),

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { safeStorage } from './keystore';
-import { heard } from '../shared/heard';
+import { broken, heard } from '../shared/heard';
 import type { DictationCheckStep, DictationRun, DictationSettings, DictationState, DictationStats } from '../shared/types';
 
 /**
@@ -246,7 +246,8 @@ export class Dictation {
     // A first guess while you speak: only the first choice, quickly, and not counted in How fast it is.
     if (opts.preview) {
       const p = this.usable(first) ? first : other;
-      return { text: heard(await this.once(p, audio, mime, name, true, context)).text, via: p };
+      const guess = heard(await this.once(p, audio, mime, name, true, context)).text;
+      return { text: broken(guess, opts.seconds) ? '' : guess, via: p };
     }
     const t0 = Date.now();
     const seconds = typeof opts.seconds === 'number' && opts.seconds > 0 && opts.seconds < 3600 ? Math.round(opts.seconds * 10) / 10 : undefined;
@@ -256,14 +257,14 @@ export class Dictation {
       let res: Transcript;
       if (!this.usable(first)) {
         via = other;
-        res = { text: await this.said(other, audio, mime, name, false, context), via: other, fellBack: `${LABEL[first]} is not set up` };
+        res = { text: await this.said(other, audio, mime, name, false, context, seconds), via: other, fellBack: `${LABEL[first]} is not set up` };
       } else {
         try {
-          res = { text: await this.said(first, audio, mime, name, backup, context), via: first };
+          res = { text: await this.said(first, audio, mime, name, backup, context, seconds), via: first };
         } catch (e) {
           if (!backup || !(e instanceof NoAnswer)) throw e;
           via = other;
-          res = { text: await this.said(other, audio, mime, name, false, context), via: other, fellBack: e.message };
+          res = { text: await this.said(other, audio, mime, name, false, context, seconds), via: other, fellBack: e.message };
         }
       }
       this.addRun({ at: t0, via: res.via, seconds, waitMs: Date.now() - t0, ok: true, fellBack: res.fellBack ? true : undefined, from });
@@ -318,7 +319,7 @@ export class Dictation {
     };
     const t0 = Date.now();
     try {
-      await this.once('server', silentWav(), 'audio/wav', 'check.wav', false);
+      if (broken(await this.once('server', silentWav(), 'audio/wav', 'check.wav', false), 1)) throw new DictError('It answers, but with nonsense: its model is probably stuck. Restart the speech server.', 'answer');
       const ms = Date.now() - t0;
       return { ms, steps: steps.map(([k, label]) => passed(k, label, ms)) };
     } catch (e) {
@@ -331,11 +332,18 @@ export class Dictation {
   }
 
   /** What was said, without what the model made up. When it got stuck on a word, it is asked once more: without the text before, which is what mostly gets it stuck, and less set on its first choice. */
-  private async said(p: Provider, audio: Buffer, mime: string, name: string, quick: boolean, context: string): Promise<string> {
-    const a = heard(await this.once(p, audio, mime, name, quick, context));
-    if (!a.looped) return a.text;
-    const b = await this.once(p, audio, mime, name, quick, '', true).then(heard, () => null);
-    return b && (!b.looped || b.text.length > a.text.length) ? b.text : a.text;
+  private async said(p: Provider, audio: Buffer, mime: string, name: string, quick: boolean, context: string, seconds?: number): Promise<string> {
+    const read = (raw: string) => {
+      const h = heard(raw);
+      // Nothing is left of an answer that was only signs, or it is more than can be said in that time.
+      return { ...h, bad: broken(h.text, seconds) || (h.looped && !h.text && broken(raw)) };
+    };
+    const a = read(await this.once(p, audio, mime, name, quick, context));
+    if (!a.looped && !a.bad) return a.text;
+    const b = await this.once(p, audio, mime, name, quick, '', true).then(read, () => null);
+    if (b && !b.bad && (a.bad || !b.looped || b.text.length > a.text.length)) return b.text;
+    if (!a.bad) return a.text;
+    throw new NoAnswer(`${LABEL[p]} sent nonsense instead of your words, so nothing was written in.${p === 'server' ? ' Its model is probably stuck: restart the speech server.' : ''}`, 'answer');
   }
 
   private async once(p: Provider, audio: Buffer, mime: string, name: string, quick: boolean, context = '', again = false): Promise<string> {

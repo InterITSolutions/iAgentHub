@@ -114,6 +114,9 @@ interface Entry {
   /** Gemini: a tool call it is about to make; when its result does not come soon, it may ask the user on screen. */
   geminiTool?: { text: string; at: number };
   geminiAskTimer?: NodeJS.Timeout;
+  /** When its turn began, and the end of a turn whose answer is still being read. */
+  geminiTurnAt?: number;
+  geminiStop?: object;
   /** Gemini shows a question in its terminal (allow a tool call); answering it goes on. */
   geminiAsk?: boolean;
   /** The user typed something that was not sent yet. */
@@ -1503,6 +1506,31 @@ export class SessionManager extends EventEmitter {
     this.setStatus(e, 'waiting', { waitingReason: `Needs permission: ${t.text}` });
   }
 
+  /**
+   * agy says that a turn is over without its answer, and may write the answer to its file a moment later. Whoever waits
+   * for this chat (Cross-check, a team, the phone) reads the answer when it becomes ready, so it is read before that.
+   */
+  private async geminiDone(e: Entry) {
+    const stop = (e.geminiStop = {});
+    const { proc } = e;
+    for (let i = 0; i < 10 && e.geminiStop === stop; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 300));
+      const file = e.meta.transcriptPath ?? (e.meta.claudeSessionId ? findGeminiTranscript(e.meta.claudeSessionId) : undefined);
+      const info = file ? await readGeminiInfo(file) : null;
+      // The file has whole seconds. An older answer is the one of the turn before.
+      if (info?.lastAssistant && info.answeredAt && info.answeredAt >= (e.geminiTurnAt ?? 0) - 2000) {
+        if (e.geminiStop === stop) e.meta.lastAssistant = info.lastAssistant;
+        break;
+      }
+    }
+    if (e.geminiStop !== stop || e.proc !== proc || !this.entries.has(e.meta.id)) return;
+    e.geminiStop = undefined;
+    if (e.meta.status === 'ended' || e.meta.status === 'error') return;
+    this.chatResult(e, 'done');
+    this.setStatus(e, 'idle', { activity: undefined, waitingReason: undefined });
+    void this.refresh(e, true);
+  }
+
   /** Questions Gemini shows in its terminal: signing in, and allowing a tool call. */
   private geminiScreen(e: Entry, d: string) {
     const text = stripAnsi(d).replace(/\s+/g, ' ');
@@ -2660,6 +2688,15 @@ export class SessionManager extends EventEmitter {
     return this.entries.has(id);
   }
 
+  /** The last answer in its conversation file, read now: the state kept here can be behind it. */
+  async lastWritten(id: string): Promise<string | undefined> {
+    const m = this.entries.get(id)?.meta;
+    const file = m?.transcriptPath ?? (m?.claudeSessionId ? transcriptOf(agentOf(m), m.claudeSessionId) : undefined);
+    if (!m || !file) return undefined;
+    const info = await (agentOf(m) === 'gemini' ? readGeminiInfo(file) : agentOf(m) === 'codex' ? readCodexInfo(file) : readTranscriptInfo(file));
+    return info?.lastAssistant;
+  }
+
   folderOf(id: string): string | undefined {
     const m = this.entries.get(id)?.meta;
     return m ? this.runDir(m) : undefined;
@@ -2729,7 +2766,9 @@ export class SessionManager extends EventEmitter {
         const fresh = !!input && (input !== e.geminiInput || (status !== 'working' && Number(p.invocation ?? 0) <= 1));
         e.geminiTool = undefined;
         e.geminiAsk = false;
+        e.geminiStop = undefined;
         if (fresh) {
+          e.geminiTurnAt = Date.now();
           e.geminiInput = input;
           e.geminiPrompts = (e.geminiPrompts ?? 0) + 1;
           this.sent(e);
@@ -2773,6 +2812,7 @@ export class SessionManager extends EventEmitter {
           // agy may ask about it on screen; no hook says so (see geminiMaybeAsks).
           const call = { text: describeTool(tool, p.tool_input), at: Date.now() };
           e.geminiTool = call;
+          e.geminiStop = undefined;
           const entry = e;
           clearTimeout(e.geminiAskTimer);
           e.geminiAskTimer = setTimeout(() => entry.geminiTool === call && this.geminiMaybeAsks(entry), 2500);
@@ -2824,6 +2864,10 @@ export class SessionManager extends EventEmitter {
         }
         // Its turn is over, so the helpers it waited for are too (ones in the background go on).
         for (const x of e.meta.subagents ?? []) if (x.status === 'running' && !x.background) this.finishSubagent(x, 'done');
+        if (hookAgent === 'gemini' && !p.last_assistant_message) {
+          void this.geminiDone(e);
+          break;
+        }
         const last = typeof p.last_assistant_message === 'string' && p.last_assistant_message.trim() ? p.last_assistant_message.trim() : e.meta.lastAssistant;
         this.chatResult(e, 'done');
         this.setStatus(e, 'idle', { activity: undefined, waitingReason: undefined, lastAssistant: last });
@@ -2832,11 +2876,13 @@ export class SessionManager extends EventEmitter {
       }
       case 'StopFailure': {
         this.endSubagents(e);
+        e.geminiStop = undefined;
         const why = String(p.error ?? p.message ?? p.reason ?? '').trim();
         this.setStatus(e, 'error', { activity: undefined, waitingReason: why ? `Error: ${why}` : 'Stopped because of an error' });
         break;
       }
       case 'SessionEnd':
+        e.geminiStop = undefined;
         if (p.reason === 'clear') {
           this.setStatus(e, 'idle', { activity: undefined, waitingReason: undefined, aiTitle: undefined, firstPrompt: undefined, lastPrompt: undefined, summary: undefined, lastAssistant: undefined });
         } else {
