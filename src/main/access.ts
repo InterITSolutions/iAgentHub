@@ -83,6 +83,8 @@ type Saved = {
   source?: { kind: 'dvls'; url: string };
   /** The servers came from a Devolutions Hub, which is no longer supported; said until the user chooses again. */
   hubGone?: boolean;
+  /** The names of ticked servers as last read, only to show them when the list can not be read. */
+  known?: Record<string, { name: string; group: string }>;
   /**
    * Read-only accounts iAgentHub made, by server. The private key and the Proxmox token secret are sealed with the
    * system key store and this file is never synced. Another computer of the user gets them only when that is turned on
@@ -124,6 +126,8 @@ export function isWinEntry(e: { type: string }): boolean {
 /** So many servers of folder rules are named in one list; more are counted by folder. */
 const LIST_MAX = 60;
 const LIST_AGE_MS = 10 * 60_000;
+/** A list that could not be read is tried again with the next request after this long. */
+const AGAIN_MS = 20_000;
 const ruleName = (r: AccessRule) => `${r.vaultName ? r.vaultName + ': ' : ''}${r.vault === EVERY ? 'All vaults' : r.folder || 'All folders'}`;
 /** How long a shown plan can still be run. */
 const RO_DRAFT_MS = 15 * 60_000;
@@ -952,6 +956,7 @@ export class AccessManager extends EventEmitter {
       ...(full ? { entries: this.entries, accounts: this.accounts } : {}),
       askUnlisted: this.askUnlisted(),
       allowed: this.saved.allowed ?? [],
+      known: this.saved.known ?? {},
       agents: Object.fromEntries((this.saved.allowed ?? []).map((id) => [id, this.agentsFor(id)])),
       modes: Object.fromEntries((this.saved.allowed ?? []).map((id) => [id, this.modeOf(id)])),
       ro: Object.fromEntries(
@@ -1023,18 +1028,44 @@ export class AccessManager extends EventEmitter {
     this.loading = null;
   }
 
+  /** The list of Remote Desktop Manager could not be read, for example while it was locked or still starting: read again after a while. */
+  private again(): boolean {
+    return !this.entries && !this.saved.source && !!findPwsh() && Date.now() - this.listAt > AGAIN_MS;
+  }
+
+  /** Why there is no list, in words for an agent. */
+  private noList(): string {
+    return `The server list could not be read${this.probe.error ? `: ${this.probe.error}` : ''}. The servers the user allowed are still allowed. Tell the user to open Remote Desktop Manager, unlock it or sign in there if it asks, and press "Read the list again" in iAgentHub → Settings → Server access.`;
+  }
+
+  /** Keeps the names of the ticked servers, so they can be shown when the list can not be read. */
+  private remember() {
+    if (!this.entries) return;
+    const was = this.saved.known ?? {};
+    const byId = new Map(this.entries.map((e) => [e.id, e]));
+    const now = Object.fromEntries((this.saved.allowed ?? []).flatMap((id) => {
+      const e = byId.get(id);
+      const k = e ? { name: e.name, group: e.group } : was[id];
+      return k ? [[id, k] as const] : [];
+    }));
+    if (JSON.stringify(now) === JSON.stringify(was)) return;
+    this.saved.known = now;
+    this.save();
+  }
+
   async load(refresh = false): Promise<AccessState> {
     // A second caller waits for the reading already under way instead of getting an empty state.
     if (this.loading) {
       // The user may choose another source meanwhile: then the reading of that one counts.
       while (this.loading) await this.loading;
-    } else if (!this.probed || refresh) {
+    } else if (!this.probed || refresh || this.again()) {
       const mine: Promise<void> = this.readRdm().finally(() => {
         if (this.loading === mine) this.loading = null;
       });
       this.loading = mine;
       await mine;
       while (this.loading) await this.loading;
+      this.remember();
       // A server moved out of a folder rule: its approvals end too.
       if (this.entries) this.endUncovered('no folder rule covers the server any more');
     }
@@ -1091,6 +1122,8 @@ export class AccessManager extends EventEmitter {
         this.accounts = this.entries && Array.isArray(p.accounts) ? (p.accounts as AccessAccount[]) : [];
       }
       if (!pwsh) this.entries = null;
+      // Written down, so it can be found out later why there was no list.
+      if (!this.entries && pwsh) console.error('[access] the server list was not read:', this.probe.error || 'no reason given');
     }
   }
 
@@ -1100,6 +1133,7 @@ export class AccessManager extends EventEmitter {
     const next = [...new Set(ids.map(String))].filter((id) => known.has(id) || (this.saved.allowed ?? []).includes(id));
     const fresh = read.map(String).filter((id) => next.includes(id) && !(this.saved.allowed ?? []).includes(id));
     this.saved.allowed = next;
+    this.remember();
     for (const id of fresh) (this.saved.modes ??= {})[id] = 'read';
     if (fresh.length) {
       const names = fresh.map((id) => this.entries?.find((e) => e.id === id)?.name ?? id);
@@ -1392,10 +1426,12 @@ export class AccessManager extends EventEmitter {
   async list(hubId: string, agent: AgentKind = 'claude', find = ''): Promise<AccessReply> {
     if (this.signedOut()) return { status: 503, text: this.signedOutText() };
     if (!this.entries) await this.load();
+    const unread = !this.entries && this.probe.module && !this.signedOut();
     const team = this.teamScope(hubId);
     const list = this.listFor(agent).filter((e) => !team || (team.servers.includes(e.id) && this.forTeam(e)));
     if (this.signedOut()) return { status: 503, text: this.signedOutText() };
     if (!this.probe.module) return { status: 503, text: `Server access is not set up: ${this.probe.error ?? 'the Devolutions module is missing'}. The user can set it up in iAgentHub → Settings → Server access.` };
+    if (unread) return { status: 503, text: this.noList() };
     if (team && !list.length) return { status: 200, text: `The team "${team.name}" works on its own and has no server. The user can give it one with "Works on its own" above the manager's chat.` };
     const ask = !team && this.askUnlisted().includes(agent)
       ? '\nA server that is not on this list: ask for it with its exact name or address in Remote Desktop Manager, and the user is asked whether to allow it.\n'
@@ -1518,6 +1554,7 @@ export class AccessManager extends EventEmitter {
     if (!this.entries || this.stale) await this.load(this.stale);
     if (this.signedOut()) return { status: 503, text: this.signedOutText() };
     if (!this.probe.module) return { status: 503, text: `Server access is not set up: ${this.probe.error ?? 'the Devolutions module is missing'}.` };
+    if (!this.entries) return { status: 503, text: this.noList() };
     const found = this.findEntry(ref, agent);
     if ('error' in found) {
       this.addLog({ instance, entryName: ref, kind, detail: opts.command ?? `${opts.method ?? 'GET'} ${opts.path ?? ''}`, result: 'blocked', note: found.error });
@@ -2423,6 +2460,7 @@ export class AccessManager extends EventEmitter {
     this.accounts = Array.isArray(p.accounts) ? (p.accounts as AccessAccount[]) : [];
     this.listAt = Date.now();
     this.stale = false;
+    this.remember();
     this.endUncovered('the servers come from another source now');
     const st = this.state(true);
     this.emit('changed', st);

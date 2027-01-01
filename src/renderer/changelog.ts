@@ -1,6 +1,13 @@
 /** Shown in Settings → About. Keep in step with CHANGELOG.md. */
 export const CHANGELOG: { version: string; date: string; items: string[] }[] = [
   {
+    version: '1.7.2',
+    date: '1 Jan 2027',
+    items: [
+      'Server access: when the list of Remote Desktop Manager can not be read, your ticked servers keep their names and iAgentHub says why, instead of showing numbers and "No longer in Remote Desktop Manager". It reads the list again by itself with the next request, and an agent is told the reason instead of that no server is allowed',
+    ],
+  },
+  {
     version: '1.7.1',
     date: '31 Dec 2026',
     items: [

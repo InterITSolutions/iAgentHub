@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.2 (1 Jan 2027)
+
+- Server access: when the list of Remote Desktop Manager can not be read, your ticked servers keep their names and iAgentHub says why, instead of showing numbers and "No longer in Remote Desktop Manager". It reads the list again by itself with the next request, and an agent is told the reason instead of that no server is allowed
+
 ## 1.7.1 (31 Dec 2026)
 
 - Devolutions Server: sign in in your browser, with two-factor sign-in (Settings → Server access → Where the servers come from). Enter only the address; iAgentHub then sees the vaults and entries you see, and never gets or keeps your password. When the server ends the sign-in, iAgentHub says so and never opens the browser by itself

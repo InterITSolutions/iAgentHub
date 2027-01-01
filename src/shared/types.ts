@@ -1200,6 +1200,9 @@ export interface AccessSource {
 /** What server access needs installed. */
 export type AccessPart = 'rdm' | 'pwsh' | 'module' | 'poshSsh' | 'winRm';
 
+/** What is remembered of a ticked server, only to show it. */
+export type AccessKnown = { name: string; group: string };
+
 export interface AccessState {
   /** This computer in words, e.g. Mac (Apple silicon). */
   system: string;
@@ -1226,6 +1229,8 @@ export interface AccessState {
   /** Agents that may ask for a server that is not ticked. */
   askUnlisted: AgentKind[];
   allowed: string[];
+  /** The names of allowed servers as last read, for when the list can not be read now. */
+  known?: Record<string, AccessKnown>;
   /** For each allowed server: the agents that may ask for it. */
   agents: Record<string, AgentKind[]>;
   /** For each allowed server: what runs without asking. */

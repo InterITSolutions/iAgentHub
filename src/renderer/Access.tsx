@@ -586,9 +586,9 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
   const listed = useMemo(
     () =>
       (st?.allowed ?? [])
-        .map((id) => byId.get(id) ?? { id, name: id, type: '', group: '', host: '', port: 0, url: '', missing: true })
+        .map((id) => byId.get(id) ?? { id, name: st?.known?.[id]?.name ?? (st?.entries ? 'Unknown server' : 'Name not read yet'), type: '', group: st?.known?.[id]?.group ?? '', host: '', port: 0, url: '', missing: true })
         .sort((a, b) => byName(a.group, b.group) || byName(a.name, b.name)),
-    [st?.allowed, byId],
+    [st?.allowed, st?.known, st?.entries, byId],
   );
   const q = filter.trim().toLowerCase();
   const found = useMemo(() => {
@@ -654,7 +654,7 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
         {withFolder && e.group ? <span className="access-folder"> · {e.group}</span> : null}
         {allowed.has(e.id) && !e.missing ? <span className="access-reading" title={reading(e)}>{reading(e)}</span> : null}
       </span>
-      <span className="access-host">{e.missing ? `No longer in ${remote ? 'the server list' : 'Remote Desktop Manager'}` : kindLabel(e)}</span>
+      <span className="access-host" title={e.missing ? e.id : undefined}>{!e.missing ? kindLabel(e) : st?.entries ? `Not in ${st.dataSource ? `“${st.dataSource}”` : remote ? 'the server list' : 'Remote Desktop Manager'}` : ready ? 'List not read' : 'Reading…'}</span>
       {allowed.has(e.id) ? <ServerAgents value={st?.agents?.[e.id] ?? ['claude']} onChange={(a) => setAgents(e.id, a)} disabled={!!busy} /> : <span />}
       {allowed.has(e.id) ? <ServerMode value={st?.modes?.[e.id] ?? 'ask'} onChange={(m) => setMode(e.id, m)} disabled={!!busy} /> : <span />}
       {allowed.has(e.id) && !e.missing && (e.type === 'SSHShell' || e.type === 'WebBrowser' || isWin(e) || remote) ? (
@@ -930,6 +930,17 @@ export function AccessPanel({ prefs, onPrefs }: { prefs: Prefs; onPrefs: (p: Par
         <p className="agent-scope-note">
           Codex may ask for {codexServers} {codexServers === 1 ? 'server' : 'servers'}. Codex has no hooks in iAgentHub, so it is only told not to read Remote Desktop Manager's or iAgentHub's own files; every server still needs your OK.
         </p>
+      )}
+      {st?.module && ready && !st.entries && !(remote && !st.source.signedIn) && (
+        <div className="git-error">
+          The list could not be read from {remote ? st.dataSource || 'Devolutions Server' : 'Remote Desktop Manager'}{st.error ? `: ${st.error}` : '.'} Your ticked servers are kept. {remote ? '' : 'Open Remote Desktop Manager, unlock it or sign in there if it asks, then '}
+          {remote ? 'Press' : 'press'} Read the list again.
+        </div>
+      )}
+      {st?.entries && listed.length > 1 && listed.every((e) => 'missing' in e) && (
+        <div className="git-error">
+          None of your ticked servers is in {st.dataSource ? `“${st.dataSource}”` : 'the list'}. {remote ? '' : 'Is another data source open in Remote Desktop Manager? Choose the one with your servers there, then press Read the list again. '}They stay ticked.
+        </div>
       )}
       {st?.module && st.entries && (
         <p className="set-desc access-total">
