@@ -1,12 +1,21 @@
 # iAgentHub
 
-One window for all your AI coding agents. iAgentHub runs [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [OpenAI Codex](https://github.com/openai/codex) and Google Gemini ([Antigravity CLI](https://antigravity.google/docs)) side by side on Windows, macOS and Linux, shows what each one is doing, and lets them work together.
+One window for all your AI coding agents. iAgentHub runs [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [OpenAI Codex](https://github.com/openai/codex) and Google Gemini ([Antigravity CLI](https://antigravity.google/docs)) side by side on Windows, macOS and Linux, shows what each one is doing, and lets them work together. On a Linux server it also runs without a screen, and you open it in a browser.
 
 > iAgentHub is an independent, unofficial project. It is not made, endorsed or supported by Anthropic, OpenAI or Google. Claude and Claude Code are trademarks of Anthropic, PBC; Codex and ChatGPT are trademarks of OpenAI; Gemini and Antigravity are trademarks of Google LLC. You need your own Claude Code, Codex or Antigravity CLI installation and account.
 
 ![iAgentHub with chats of Claude, Codex and Gemini in four projects](docs/images/main.png)
 
-**[Download the latest version](../../releases/latest)** for Windows, macOS or Linux. Free to use, with the source code open to read.
+**[Download the latest version](../../releases/latest)** for Windows, macOS or Linux. Free to use, with the source code open to read. What is new in each version: [CHANGELOG.md](CHANGELOG.md).
+
+## Contents
+
+- **Start here:** [At a glance](#at-a-glance) · [Screenshots](#screenshots) · [What it does](#what-it-does) · [Install](#install) · [Linux](#linux) · [In the browser (Linux server)](#in-the-browser-linux-server)
+- **Agents:** [Codex](#codex) · [Gemini](#gemini) · [Own LLM](#own-llm) · [Workflows](#workflows) · [Cross-check](#cross-check)
+- **From your phone, by voice:** [Telegram](#telegram) · [Discord](#discord) · [Voice dictation](#voice-dictation)
+- **Several computers:** [Devices](#devices) · [Start a chat on your other computer](#start-a-chat-on-your-other-computer) · [One main computer](#one-main-computer-for-servers-monitoring-and-telegram) · [Sync files](#sync-files)
+- **Connections:** [Server access](#server-access) · [Devolutions Server](#devolutions-server-optional) · [iMonitoring](#imonitoring) · [Google](#google) · [Microsoft 365](#microsoft-365)
+- **Reference:** [When something does not work](#when-something-does-not-work) · [Privacy](#privacy) · [Where data is stored](#where-data-is-stored) · [Shortcuts](#shortcuts) · [Build from source](#build-from-source) · [Roadmap](#roadmap) · [License](#license)
 
 ## At a glance
 
@@ -18,7 +27,8 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 - **Workflows.** Connect steps like nodes and run them again: Codex writes a change, Claude reviews it, Codex fixes what the review found; read alarms and server updates at the same time, let Claude decide, then patch the server or call a webhook, and you get a message when it is done. Patch a list of servers one by one, each with a Proxmox snapshot first and a roll back when the update fails, after your OK in the app or on Telegram, with an email at the end; start it by hand, at a set time, on a new iMonitoring alarm or by a webhook.
 - **No waiting for a limit.** When a usage limit stops a chat, another agent can go on with the work right away, with a handover made from the conversation.
 - **Your computers in sync.** Pair your PC and your laptop: conversations, settings, project files and Git projects stay the same, a chat from one computer can be continued on the other, and from your laptop you can start a chat that runs on your PC, which keeps working in the background.
-- **Safe server work.** Agents run commands on your servers through Remote Desktop Manager or Devolutions Server without ever seeing a password, only after you approve, and every command is listed.
+- **In the browser.** On a Linux server the whole app runs without a screen; open it at your own address, on a computer or a phone, with a user name, a password and a passkey.
+- **Safe server work.** Agents run commands on your servers through Remote Desktop Manager or Devolutions Server without ever seeing a password, only after you approve, and every command is listed. Whole folders of servers can be opened for reading only.
 - **While you are away.** A queue of next messages, tasks at a set time, and Telegram or Discord: answer your agents from your phone, also by voice.
 - **iMonitoring for the agents.** They read your devices, alarms and security findings, look into new problems by themselves, and, where you allow it, pause sensors, run checks or add devices, each change only after your OK.
 - **Voice dictation.** Speak instead of typing, in Serbian, German and English, through your own speech server or OpenAI.
@@ -126,7 +136,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 - **New chat from here.** Right-click a chat, or click the + on its row, to open a new chat in the same folder, shown under it. It gets the end of that conversation, so it knows what was said; without a first message it sums up where things stand and waits for you. Its answers stay in it, and it may open chats itself.
 - **A new folder from New instance.** Write a folder that does not exist yet under **Folder** and iAgentHub says so and creates it when the instance starts, or at once with **Create folder now**. Just a name goes into your projects folder.
 - **Move to a project.** A chat can go on in another project: right-click it → **Move to a project…** (or tell the agent of a **No project** chat, for example *move this into the project Backup*: the same window opens with that project chosen), choose a project or name a new one (its folder is made in your projects folder). For a chat in No project, tick the files to take: the ones it made are copied there, never over a file that is already there, and the originals stay in No project. The files of any other chat are not copied; they stay in its folder, and the new chat knows where. A new chat with the same agent and model goes on in the project with what was said, and the old one is closed. A chat that is working is moved when it is done; a team, Cross-check or read-only chat, or one another chat opened, can not be moved. From Telegram: *move to project Backup* in the topic of the chat, with a Move button to confirm.
-- **Cross-check.** Turn it on in Settings → Claude, Codex and Gemini, and before an agent pushes, makes a release or deploys, another agent checks its latest changes: Codex checks Claude's (Gemini when Codex is not installed), and Claude checks Codex's and Gemini's. The check opens as a chat under the one it checks and only reads; what it finds goes back to the agent that wrote the code. Its name says who checks whom and in which chat, for example *Cross-check: Codex checks Claude, website*, also in Telegram. It gets the project notes with its task and asks for no permission: what does not only read is refused. The same chat is used for every check of that work, also after a restart, and after a fix it looks only at the fix. It looks at exactly what goes out: the branch or tag that is pushed, also when another one is checked out, and the files and notes a release takes along. Only a command that really pushes, releases or deploys is held, and only for real problems: a bug, lost data, a secret in the code, something that no longer builds. In a team, and for chats another chat opened, only the manager (or that chat) sends work out, with one check for everything together; the others report to it. Claude and Gemini are stopped until the check passes; Codex is told to ask first and is checked right after when it does not. **Push anyway** lets one go without the check, also from Telegram and Discord when approving is turned on there. Choose **Who checks** in the same settings, or for one chat with a right-click → **Cross-check by**: an agent, a certain model or an own LLM (then the code goes to no other agent unless you say so). When the checker has used 80% of its limit, you are asked first; without an answer in 5 minutes the agent with the most of its limit left checks, and when a check gets stuck, another agent takes over.
+- **Cross-check.** Before an agent pushes, makes a release or deploys, another agent checks its changes: Codex checks Claude, Claude checks Codex and Gemini, or whoever you choose. What it finds goes back to the agent that wrote the code, and the push waits until it is fixed. See [Cross-check](#cross-check).
 - **Project notes.** Claude, Codex and Gemini share what they learn about a project: how to build and test it, decisions you made, things to avoid. Each reads the notes before it starts and adds what the next chat should know, so a new chat, another agent or your other computer does not start from zero. See and edit them in Settings → Project notes. Notes never hold passwords or keys.
 - **Workflows.** Steps connected like nodes: one after another, side by side and joined again, an if / else after a check, commands on your servers and calls to webhooks and APIs. An agent writes, another reviews, a check sends it back for a fix, a notification tells you it is done. Loops over a list of servers, Proxmox snapshots, approvals, emails, agent roles, and starts by an iMonitoring alarm or a webhook. See [Workflows](#workflows).
 - **Continue after a limit.** Turned on for an instance, it goes on by itself when the usage limit that stopped it is over. Or let another agent go on right away (Settings → Claude, Codex and Gemini → When a usage limit stops an agent): Auto picks the agent with the most of its limits left. The stopped agent can not write a handover any more, so iAgentHub makes one from its conversation (what you asked, its last answers, the files it changed), and the new chat opens under it and goes on with the next step.
@@ -134,7 +144,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 ### While you are away
 
 - **Queue.** Line up what comes next. Each message goes out when the instance is ready, or to another instance when this one is, with its last answer if you want. The queue waits while a question is open, while you have typed something, and after iAgentHub was closed.
-- **Saved prompts and scheduled tasks.** Messages you send often, one click away. Tasks (Workflows → Scheduled tasks) that start an instance at a set time, for example every weekday at 08:00. Turn on **Same chat every time** and each run goes on in the chat of the first run, so it knows what it found before; off, each run starts a new chat. A chat can plan one too when you ask it ("post this on Thursday at 15:03"): you approve it in a window that shows the whole task, and at its time that same chat goes on with it, with everything said before. They run every day, on the days of the week you pick, on days of the month (**Monthly**: for example the 1st and the 15th; a day a month does not have, such as the 31st, runs on its last day), or once; a task for one time is removed from the list once it has started, and its chat shows what it did. Tasks are kept across updates and restarts; one missed while iAgentHub was not running is shown with **Run now**. Turn on **Start when you sign in to Windows** in Settings → General so they also run after the computer restarts (someone still has to sign in).
+- **Saved prompts and scheduled tasks.** Messages you send often, one click away. Tasks (Workflows → Scheduled tasks) that start an instance at a set time, for example every weekday at 08:00. Turn on **Same chat every time** and each run goes on in the chat of the first run, so it knows what it found before; off, each run starts a new chat. A chat can plan one too when you ask it ("post this on Thursday at 15:03"): you approve it in a window that shows the whole task, and at its time that same chat goes on with it, with everything said before. They run every day, on the days of the week you pick, on days of the month (**Monthly**: for example the 1st and the 15th; a day a month does not have, such as the 31st, runs on its last day), or once; a task for one time is removed from the list once it has started, and its chat shows what it did. Tasks are kept across updates and restarts; one missed while iAgentHub was not running is shown with **Run now**. Turn on starting when you sign in, in Settings → General, so they also run after the computer restarts (someone still has to sign in).
 - **Discord.** Talk to your agents in a server of your own: each project a channel, each chat a thread, by text or voice, with buttons for questions (see [Discord](#discord)).
 - **Telegram.** Talk to your agents from your phone: each chat is a topic of its own, by text or voice, with buttons for questions, and a main conversation that knows all your chats (see [Telegram](#telegram)). One bot can serve all your computers (see [One main computer](#one-main-computer-for-servers-monitoring-and-telegram)).
 - **Plan usage.** The top bar shows how much of your Claude plan's 5-hour and weekly limit is used and when each starts again, and the same for Codex. When a limit is reached it shows when you can continue, and a notification tells you when Claude is available again. (Pro and Max plans; Claude Code reports it after each answer, Codex writes it into its conversation files.)
@@ -157,7 +167,7 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 
 ### Connections (all optional)
 
-- **Server access (Windows and Mac, optional).** Claude can run commands on servers saved in Remote Desktop Manager, over SSH or through the Proxmox API, without ever seeing their passwords. Optionally the servers come from a Devolutions Server instead (you sign in in your browser, with two-factor sign-in), so Remote Desktop Manager does not have to be installed. You choose which servers it may ask for, and for each server whether Claude, Codex or both may ask, and approve each one for a single command, 30 minutes, 2 hours or 8 hours, or let a server run reading commands (or everything) without asking. Every command is listed. A server you tick is for Claude Code unless you choose otherwise.
+- **Server access (Windows and Mac, optional; on Linux through a paired computer).** Agents can run commands on servers saved in Remote Desktop Manager, over SSH or through the Proxmox API, without ever seeing their passwords. Optionally the servers come from a Devolutions Server instead (you sign in in your browser, with two-factor sign-in), so Remote Desktop Manager does not have to be installed. You choose which servers they may ask for, and for each server whether Claude, Codex or both may ask, and approve each one for a single command, 30 minutes, 2 hours or 8 hours, or let a server run reading commands (or everything) without asking. Every command is listed. A server you tick is for Claude Code unless you choose otherwise. Whole folders can be opened for reading only, with read-only accounts you marked.
 - **iMonitoring (optional).** Connect your iMonitoring with an API key of a tenant (or several). Claude and Codex read its devices, alarms, history and, where iMonitoring gives them, its security findings (vulnerabilities) through iAgentHub without seeing the key, and every request is listed. Where you allow it, they can also pause and resume sensors, run a check, acknowledge an alarm or add a device, each change only after you allow it. A daily check can look at the alarms each morning and, with your approval, into the server behind one. Or let a chat look into each new problem by itself, reading only, and plan the fix as a maintenance time you approve.
 - **Google (optional).** Connect Gmail, Calendar, Drive, Docs and Sheets to Claude Code, Codex or both. Every email Claude writes gets your signature, either your Gmail signature exactly as it is or one saved in the app. An email is never sent without your OK.
 - **Microsoft 365 (optional).** Outlook mail and calendar, OneDrive, SharePoint and Teams through the agents' own accounts: the Microsoft 365 connector of your Claude account, and the Microsoft apps in Codex. iAgentHub never signs in to Microsoft. With Claude Code it adds your signature to Outlook mail and asks you before an email, a Teams message or a calendar change goes out.
@@ -165,20 +175,57 @@ One window for all your AI coding agents. iAgentHub runs [Claude Code](https://d
 
 ### The app itself
 
-- **New versions.** iAgentHub tells you when a new release is out and installs it with one click on Windows and on a Mac: it closes, the new version opens, and so do the chats that were open. The download is checked against the checksum GitHub has for it. On a Mac iAgentHub has to be in a folder you may change, such as Applications; when it runs from the disk image, that opens instead. On Windows the installer says whether it installs or updates, and from which version to which.
+- **New versions.** iAgentHub tells you when a new release is out and installs it with one click on Windows and on a Mac (on Linux it opens the download page, see [Linux](#linux)): it closes, the new version opens, and so do the chats that were open. The download is checked against the checksum GitHub has for it. On a Mac iAgentHub has to be in a folder you may change, such as Applications; when it runs from the disk image, that opens instead. On Windows the installer says whether it installs or updates, and from which version to which.
 - **Everything in one data folder.** Settings shows where every piece of Claude data is stored and can move it into one folder that you back up.
 
 ## Install
 
 Download the latest version from [Releases](../../releases):
 
-- Windows: `iAgentHub-Setup-<version>.exe` installs it; `iAgentHub-<version>-portable.exe` runs without installing. Running a newer Setup over an installed iAgentHub updates it in the same folder and keeps your settings, instances and conversations. If iAgentHub is open, the installer closes it first.
-- Mac: `iAgentHub-<version>-arm64.dmg` (Apple Silicon) or `-x64.dmg` (Intel).
-- Linux: `iAgentHub-<version>-x86_64.AppImage` (make it executable and run it) or `iAgentHub-<version>-amd64.deb`. For a server that you open in a browser, take the `.deb` (see [In the browser](#in-the-browser-linux-server)). Remote Desktop Manager stays on Windows or Mac: on Linux, Server access uses the servers of a paired computer (see [One main computer](#one-main-computer-for-servers-monitoring-and-telegram)).
+| System | File | |
+|---|---|---|
+| Windows | `iAgentHub-Setup-<version>.exe` | installs it; a newer Setup updates it in the same folder and keeps your settings, instances and conversations. If iAgentHub is open, the installer closes it first |
+| Windows, without installing | `iAgentHub-<version>-portable.exe` | runs from where it is |
+| Mac, Apple silicon | `iAgentHub-<version>-arm64.dmg` | |
+| Mac, Intel | `iAgentHub-<version>-x64.dmg` | |
+| Linux, Debian or Ubuntu (x64) | `iAgentHub-<version>-amd64.deb` | also for a server that you open in a browser |
+| Linux, other (x64) | `iAgentHub-<version>-x86_64.AppImage` | runs without installing |
 
 The app is not signed with a paid certificate. On Windows, SmartScreen may ask you to confirm ("More info" → "Run anyway"). On a Mac, run `xattr -cr "/Applications/iAgentHub.app"` once after copying it.
 
-On first start iAgentHub checks for Claude Code, Git and GitHub CLI and installs what is missing with one click (winget on Windows, Homebrew on Mac). Codex and Gemini are optional: Settings → Claude, Codex and Gemini installs them and signs them in.
+On first start iAgentHub checks for Claude Code, Git and GitHub CLI and installs what is missing with one click (winget on Windows, Homebrew on Mac; for Linux see below). Codex and Gemini are optional: Settings → Claude, Codex and Gemini installs them and signs them in.
+
+### Linux
+
+iAgentHub runs on Linux in two ways: as a normal app on a desktop, or on a server without a screen, where you open it [in the browser](#in-the-browser-linux-server). Both use the same download.
+
+**Install the `.deb`** (Debian, Ubuntu):
+
+```bash
+sudo apt install ./iAgentHub-<version>-amd64.deb
+sudo apt install git gh     # gh only if you use GitHub
+```
+
+**Or run the AppImage:**
+
+```bash
+chmod +x iAgentHub-<version>-x86_64.AppImage
+./iAgentHub-<version>-x86_64.AppImage
+```
+
+On Debian and Ubuntu take the `.deb`: it brings what the app needs. An AppImage needs FUSE 2 there (`libfuse2t64` or `libfuse2`), and newer Ubuntu versions can stop its sandbox.
+
+**The agents** need no administrator: Claude Code, Codex and Gemini are installed for your user with one click, each with the installer of its maker (they go to `~/.local/bin`; `curl` is needed). Git and GitHub CLI come from your system, as above.
+
+**Updating.** iAgentHub tells you about a new version and opens its download page; it does not install it by itself on Linux. Install the new `.deb` over the old one, or replace the AppImage. If you installed the worker on a desktop, remove it first (Settings → General → **Remove worker**) and install it again afterwards. For a server in the browser see [Updating](#in-the-browser-linux-server) there.
+
+| | On Linux |
+|---|---|
+| Chats, teams, workflows, Cross-check, Git, editor, Overview, Telegram, own LLM, voice dictation | as on Windows and Mac |
+| Keys and tokens | sealed with the key store of your desktop (GNOME Keyring or KWallet). Without one, Discord and approving server access from your phone can not be turned on. A server set up for the browser uses a key file of its own instead |
+| Run when nobody is signed in | with the `.deb`, not the AppImage: Settings → General → **Install worker**. Needs `xvfb` and `xauth` |
+| Server access | through a paired Windows or Mac computer that has the servers (see [One main computer](#one-main-computer-for-servers-monitoring-and-telegram)). Remote Desktop Manager is not used on Linux |
+| Paired computers, sync, Take over | as on Windows and Mac |
 
 ## Codex
 
@@ -186,7 +233,7 @@ Settings → **Claude, Codex and Gemini** installs the Codex CLI (winget on Wind
 
 iAgentHub looks for a newer Codex CLI on start and every six hours. A bar and a notification tell you once for each new version, and **Update Codex** updates it the same way it was installed. On Windows, close the Codex instances first; continue them afterwards.
 
-Codex has no hooks, so iAgentHub follows its conversation files in `~/.codex/sessions` for the status, task, answer, title, token use, plan usage and the files it changed, and watches its terminal for the questions it asks there. iAgentHub only reads those files. It never reads or changes Codex's sign-in. Its own instructions (open files in the editor, and use approved servers if you allow Codex to) are passed for that run only. Codex's settings file (`config.toml`) changes only when you add Google to Codex in Settings → Google; a copy from before is kept as `config.toml.before-iagenthub`.
+iAgentHub uses no hooks with Codex; it follows its conversation files in `~/.codex/sessions` for the status, task, answer, title, token use, plan usage and the files it changed, and watches its terminal for the questions it asks there. iAgentHub only reads those files. It never reads or changes Codex's sign-in. Its own instructions (open files in the editor, and use approved servers if you allow Codex to) are passed for that run only. Codex's settings file (`config.toml`) changes only when you add Google to Codex in Settings → Google; a copy from before is kept as `config.toml.before-iagenthub`.
 
 ## Own LLM
 
@@ -266,12 +313,12 @@ A workflow is a set of connected steps you set up once and run whenever you need
 - **+ Check**: looks at the answer of an earlier agent or Get data step, or at one JSON field of it: does it contain a text or not, does it equal a text (case is ignored), or is it more or less than a number. Then it goes on, stops, or jumps to another step, for example back to a fix. **Maximum jumps** (3 by default) keeps a fix and review loop from running forever.
 - **+ Get data**: reads data for the next steps, read-only: from iMonitoring (a path such as `/v1/alarms?status=active`, with the key from **Settings → iMonitoring**), from a web address with a plain GET (no keys, at most 1 MB, redirects are not followed), or from a file inside the project. It never reads iAgentHub itself. An agent step then works with it through `{{previous}}` or its fields.
 - **+ Save**: keeps a result: writes it to a file inside the project (or adds it to the end), or adds it to the project notes. It never writes into `.git`, settings folders of tools or their instruction files such as CLAUDE.md, so a result cannot become something that runs.
-- **+ Notify**: a notification in iAgentHub and, when Telegram is linked, on your phone, with the text you write (it can use the same `{{…}}`).
+- **+ Notify**: a notification in iAgentHub and, when Telegram or Discord is linked, on your phone, with the text you write (it can use the same `{{…}}`).
 - **+ Run on server**: a command on a server from **Settings → Server access**, over SSH, or PowerShell on a Windows server. It runs with the same approvals as an agent's command: what the server is set to run without asking runs, anything else asks you first, and a command that uses results of other steps (`{{previous}}`, `{{step 2}}`) always asks you for exactly that command, so an answer or a web page never runs unseen: an approval for a time does not cover it, and the window offers only **This command only**. When a jump sends the flow back while a command waits for your OK, its question is taken back and nothing runs. Approvals end with the run. The output, ending with `[exit N]`, is the step's result. When the command fails, the run pauses, or with **Go on when the command fails** it goes on and a Check can read the result.
 - **+ HTTP request**: calls a web address, for example a webhook of Teams, Slack or your ticket system, or an API: GET, POST, PUT, PATCH or DELETE, with headers (one `Name: value` per line) and a body. The address is fixed; the body can use results, and in a JSON body a result between quotes is escaped for you: `{"text": "{{previous}}"}`. The answer (at most 1 MB, redirects are not followed) is the step's result, and its JSON fields can be used: `{{step 4.id}}`. An error answer (400 and up) pauses the run, unless **Go on when the answer is an error** is on. Headers are saved with the workflow, so they go to your paired computers too, and the run log shows only their names.
 - **+ For each**: runs the steps after it once for each item of a list, one item after another: a list you write (one item per line, or a JSON list) or a result, such as `{{step 1.servers}}`. You choose up to which step it repeats; those steps use the item as `{{item}}` (a JSON item also as `{{item.name}}`), for example as the server of **Run on server**. At most 100 items. When a step fails for one item, the run pauses there, or with **Go on with the next item** the next item starts. Steps after the loop get what each item gave as a JSON list. Servers from a list you wrote run with the usual approvals; when the list comes from a result, each command with `{{item}}` asks you for exactly that command.
 - **+ Snapshot**: a Proxmox snapshot of a server's VM before a change, like a photo you can go back to. iAgentHub finds the VM itself on the Proxmox hosts ticked in **Settings → Server access** (by the server's address or its name) and asks you as that host is set to. A later Snapshot step can **Roll back** to exactly that snapshot (it puts the VM back as it was, so everything changed since is lost, and it always asks you for exactly this) or **Remove** it once all works. Snapshots are named `iagenthub-wf-…`, and only those can be rolled back or removed. When the server's name comes from a result, each call asks you for exactly that call.
-- **+ Approval**: waits for your OK before the next steps: in the run, which shows the whole question above **Approve** and **Not approved**, and on Telegram with buttons, when Telegram approvals are on. On no, or no answer in the time you set, it stops the run, goes on, or goes to a step you choose; the steps after it do not run then, also those that run after other steps too.
+- **+ Approval**: waits for your OK before the next steps: in the run, which shows the whole question above **Approve** and **Not approved**, and on Telegram or Discord with buttons, when approvals are on there. On no, or no answer in the time you set, it stops the run, goes on, or goes to a step you choose; the steps after it do not run then, also those that run after other steps too.
 - **+ Email**: sends an email with the Gmail or Outlook connector of Claude, to the people you write in the step (never taken from a result). The subject and text can use results. A Claude chat that only reads sends exactly that (it can not change files, and every command asks you), and sending asks you first as for any chat; when it is not sent, the run pauses.
 
 **How steps are connected.** Each step has **Runs after**: the steps it waits for, like the lines into a node. It starts when they are finished. Steps that run after the same step run at the same time, and a step that runs after several waits for all of them, so work can split and join again; a step after **Start** starts with the workflow. **+** under a step adds one between it and what came after it, **Alongside** (under the selected step) adds one that runs at the same time, and removing a step connects what came after it to what came before it. A **Check** decides which way goes on: the steps after it run when it says **Continue**. For an if / else, add two steps after the Check and choose one of them under **Otherwise**: that one runs only when the check is not true, the other only when it is, and a step after both runs either way. A jump back to an earlier step runs it again with everything after it, while other branches go on as they are. Lines after a Check are green for true and amber for otherwise; a dashed line shows a jump. Workflows made before this keep running as before: each step runs after the one above it, and steps started together run side by side.
@@ -287,6 +334,24 @@ A workflow is a set of connected steps you set up once and run whenever you need
 **Starts by itself.** A saved workflow with a project folder can start on its own: open **Edit → Starts by itself**. Choose an iMonitoring tenant, the severity and, if you like, a text to look for: new alarms start the workflow (the alarms already active when you turn it on do not), together in `{{trigger.alarms}}` or one run per alarm. Or turn on the webhook: first turn on the listener in **Settings → Webhooks** (**This computer only** unless the sender needs the network), then enable the webhook in the workflow, save and copy the secret while it is shown. A POST of up to 64 KB to the address shown, with the secret in the `X-iAgentHub-Secret` header, starts it. HTTP is not encrypted, and anyone who can reach the address and has the secret can start the workflow. `{{trigger}}` is what started it (`{{trigger.ticket.id}}` for a JSON field); treat it as written by someone else: commands and servers with it always ask you for exactly that. **Started by** in the run shows all of it. When the workflow is busy, only the latest start waits; it starts by itself at most six times per hour, or what you set under **Starts per hour**. Triggers are set on each computer and never go to your paired computers, nor does the secret. **Settings → Webhooks** also shows the last 100 calls.
 
 To run one at a set time, choose **Workflow** in a task under **Scheduled tasks** (the tab next to Workflows); the workflow needs a fixed project folder for that. Workflows go to your paired computers with your settings. One that came from another computer, or that was changed there, shows **From** *(that computer)* **, not run here yet**: it does not start, not even on a schedule, until you ran it or saved it here.
+
+## Cross-check
+
+Before an agent pushes, makes a release or deploys, another agent checks its latest changes. Turn it on in Settings → **Claude, Codex and Gemini**.
+
+**Who checks whom.** Codex checks Claude's work (Gemini when Codex is not installed), and Claude checks Codex's and Gemini's. Choose **Who checks** in the same settings, or for one chat with a right-click → **Cross-check by**: an agent, a certain model or an own LLM (then the code goes to no other agent unless you say so).
+
+**What happens**
+
+1. The agent wants to push. iAgentHub holds that command and opens the check as a chat under the one it checks. Its name says who checks whom and in which chat, for example *Cross-check: Codex checks Claude, website*, also in Telegram.
+2. The checker gets the project notes and looks at exactly what goes out: the branch or tag that is pushed, also when another one is checked out, and the files and notes a release takes along. It only reads and asks for no permission: what does not only read is refused.
+3. The result goes back to the chat that waits. When it passed, the agent pushes. When not, it fixes what was found, and the same checking chat looks only at the fix, also after a restart.
+
+**What is held.** Only a command that really pushes, releases or deploys, and only for real problems: a bug, lost data, a secret in the code, something that no longer builds. What passed is remembered for that commit. In a team, and for chats another chat opened, only the manager (or that chat) sends work out, with one check for everything together; the others report to it. Claude and Gemini are stopped until the check passes; Codex is told to ask first and is checked right after when it does not.
+
+**When the checker can not go on.** When it has used 80% of its limit (you can change that), you are asked first; without an answer in 5 minutes the agent with the most of its limit left checks. When a check gets stuck or reaches its limit in the middle, another agent takes over. The result always comes back: iAgentHub looks for it itself when the checker reports nothing, and tells you when the waiting chat can not take it, for example because a question is open there.
+
+**Push anyway** lets one go without the check, in iAgentHub, and from Telegram and Discord when approving is turned on there. Only you can press it, not an agent.
 
 ## In the browser (Linux server)
 
@@ -346,6 +411,13 @@ When the proxy runs on another computer, let iAgentHub listen on the internal ad
 | `xvfb-run -a iagenthub --web-off` | turn the page off; iAgentHub goes on in the background |
 | `systemctl --user status iagenthub-worker` | is it running |
 
+**Updating.** Download the new `.deb` on the server, install it over the old one, and start the service again as the user of iAgentHub. Do it when no chat is working: the restart stops what runs.
+
+```bash
+sudo apt install ./iAgentHub-<version>-amd64.deb
+systemctl --user restart iagenthub-worker
+```
+
 **Signing in to the agents.** Codex and GitHub: press sign in as in the app, open the page it offers, and type in the code. Claude and Gemini: start a chat; they ask in its terminal.
 
 **How it is protected.** Nothing listens until you set it up, and never on all addresses at once. The password is kept only as a scrypt hash. Guessing gets slower and slower for the address it comes from, also over a restart; the proxy has to pass on `X-Forwarded-For` for that. A stranger who goes on guessing does not keep you out. A session ends after 12 hours in which you did nothing in it, and after 7 days in any case. Keys and tokens you enter are sealed with a key file only that user can read, when the server has no key store. An agent runs as the same user as iAgentHub, so use it for agents you trust, as on your own computer.
@@ -391,7 +463,7 @@ Use a bot on one computer only. The chats of your other computers can show there
 
 Settings → **Voice dictation** lets you speak instead of typing, in any chat and with any agent. Press the microphone at the bottom right of the chat, or the one at the top (or **Ctrl+Shift+Space**, which you can change). With chats side by side each has its own microphone, and what you say is for the chat you pressed it in. Speak, and press it again; **Esc** cancels. What you say for a chat stays with that chat: open another one before you sent it, and the text waits for its own chat (**Not sent**, next to the microphone). What you said goes into the text field you were in, or else into the chat you have open. For a chat the text always comes into a box first, never straight into the agent. **Let me read it** keeps it there until you have read and corrected it and press **Send** (or Enter); **Send right away** sends it as soon as you stop. Under **Language** choose the one you speak, that is the most reliable; **Auto** guesses it anew for each recording, and for each short part while you speak, so a few words can come out in another language. Serbian is always written in Latin letters. **Words it should know** (names, products, terms) help it spell them right, and **Record 5 seconds** shows what it understood.
 
-**Show the words while you speak** chooses how the text comes. **When you stop** sends the recording once at the end and the text comes into the box all at once. **While you speak** opens a box at the bottom of the chat that grows with your words, so you see all of it: each pause is turned into text at once, with a first guess of what you are saying now in grey below it. You can correct a word there while you go on speaking. **Send**, or Enter, sends it together with the last words, also when these are still on their way; **Stop** (or **Esc**) ends the recording and leaves the text in the box, where you can also say more; **Cancel** throws it away. If the chat can not take it, for example because it asks you something, the text stays in the box. In a text field the words are written straight in. It works with the same speech API, any server and OpenAI alike; words the model makes up for silence or noise (a thanks repeated over and over, *Thanks for watching*) are left out; a faster server (one with a graphics card) only makes the words show up sooner. How long that takes is up to the server: a large model without a graphics card needs about 12 seconds for each part, however short it is. The bar says so (*Heard you, turning it into text… 8 s*), and such a server gets no first guesses, because they would only hold up the words. In a voice message from Telegram the words can not show up while you speak: Telegram sends the recording when you are done. With OpenAI the first guesses are billed too, so it makes fewer of them; count on about twice the minutes. If a piece can not be turned into text, it is tried once more, and otherwise everything from there on is sent once at the end.
+**Show the words while you speak** chooses how the text comes. **When you stop** sends the recording once at the end and the text comes into the box all at once. **While you speak** opens a box at the bottom of the chat that grows with your words, so you see all of it: each pause is turned into text at once, with a first guess of what you are saying now in grey below it. You can correct a word there while you go on speaking. **Send**, or Enter, sends it together with the last words, also when these are still on their way; **Stop** (or **Esc**) ends the recording and leaves the text in the box, where you can also say more; **Cancel** throws it away. If the chat can not take it, for example because it asks you something, the text stays in the box. In a text field the words are written straight in. It works with the same speech API, any server and OpenAI alike; words the model makes up for silence or noise (a thanks repeated over and over, *Thanks for watching*) are left out (see below); a faster server (one with a graphics card) only makes the words show up sooner. How long that takes is up to the server: a large model without a graphics card needs about 12 seconds for each part, however short it is. The bar says so (*Heard you, turning it into text… 8 s*), and such a server gets no first guesses, because they would only hold up the words. In a voice message from Telegram the words can not show up while you speak: Telegram sends the recording when you are done. With OpenAI the first guesses are billed too, so it makes fewer of them; count on about twice the minutes. If a piece can not be turned into text, it is tried once more, and otherwise everything from there on is sent once at the end.
 
 The speech is turned into text by one of these, both with the same OpenAI speech API (`POST <address>/audio/transcriptions`):
 
@@ -416,7 +488,9 @@ Set up both and choose which is **used first**; with **When it does not answer, 
 
 To reach your own server from the internet without opening a port, put it behind a **Cloudflare Tunnel** and protect the host name with **Cloudflare Access** (a Service Auth policy with a service token). Enter the token's Client ID and Secret under your server: iAgentHub sends them with each recording as `CF-Access-Client-Id` and `CF-Access-Client-Secret`, and Cloudflare turns away every request without them before it reaches your server. Give each computer its own service token, so that when one is lost you turn off only that one; the settings are entered once on each computer and stay through updates. Let the server's proxy pass on only `POST /v1/audio/transcriptions`, and `GET /health` if your monitoring checks it.
 
-**Check the connection** finds where it stops: **Check your server** sends one second of silence all the way through Cloudflare Access, the token and the model and marks each step with ✓ or ✗, and **Check OpenAI** asks only whether OpenAI knows your key and model, which costs nothing. When a recording fails you see the same: Cloudflare did not take the Client ID and Secret, the server did not take its token, it does not have the model, or the address leads to a web page. **How fast it is** lists the last recordings (from iAgentHub and Telegram) with their length, how long the text took and through which service, and per service how that compares with the speaking time: under 1× the text is ready sooner than you spoke. Only these numbers are kept, never what was said. While you speak, a small level shows that the microphone hears you, and *No sound from the microphone* appears when nothing comes in.
+**Words nobody said.** Speech models sometimes write what was never spoken. iAgentHub leaves out a thanks or the end of a film for silence, and a word repeated over and over. When the server sends endless signs, or far more text than anyone can say in that time, its model is stuck: nothing of it is written in, the recording is sent once more, then to the other service if you allowed that, and otherwise you are told that the speech server needs a restart. A short wrong sentence can not be told from real speech, so read the text before you send it.
+
+**Check the connection** finds where it stops: **Check your server** sends one second of silence all the way through Cloudflare Access, the token and the model and marks each step with ✓ or ✗, (it also notices a stuck model), and **Check OpenAI** asks only whether OpenAI knows your key and model, which costs nothing. When a recording fails you see the same: Cloudflare did not take the Client ID and Secret, the server did not take its token, it does not have the model, or the address leads to a web page. **How fast it is** lists the last recordings (from iAgentHub and Telegram) with their length, how long the text took and through which service, and per service how that compares with the speaking time: under 1× the text is ready sooner than you spoke. Only these numbers are kept, never what was said. While you speak, a small level shows that the microphone hears you, and *No sound from the microphone* appears when nothing comes in.
 
 The token and the key are stored encrypted by your operating system and never shown again. From **Telegram** you can send the bot a voice message: it is turned into text the same way and sent at once to the chat of that topic, and you see what was heard.
 
@@ -424,7 +498,7 @@ Over Remote Desktop, turn on *Remote audio → Record from this computer* in the
 
 ## Devices
 
-Settings → **Devices** keeps iAgentHub on your other computers (Windows or Mac) up to date. The computers have to be in the same network, or connected by a VPN such as Tailscale. Once connected, they tell each other all their private addresses (home or office network, Tailscale, another VPN); when one is not on the shared network, the other tries those and connects over whichever answers first. Port 47830 has to be reachable on at least one of them.
+Settings → **Devices** keeps iAgentHub on your other computers (Windows, Mac or Linux) up to date. The computers have to be in the same network, or connected by a VPN such as Tailscale. Once connected, they tell each other all their private addresses (home or office network, Tailscale, another VPN); when one is not on the shared network, the other tries those and connects over whichever answers first. Port 47830 has to be reachable on at least one of them.
 
 1. On one computer, press **Show a code on this computer**.
 2. On the other, press **Enter a code from the other computer** and type it. It finds the first computer by itself in the same network; over a VPN, also type the address shown under the code.
@@ -438,11 +512,11 @@ What is kept the same:
 - Teams, with their manager, workers and plan. A worker works on its own Git branch in a worktree: continued on the other computer, its worktree is made there from that branch. The branch has to be on the Git server for that (Take over tells you when one is not); or in the branch its manager pushed (**Wrap up and push** does that), from which each worker gets its own branch back; work that is only on the other computer is not guessed at, and the worker does not start without it.
 - iAgentHub settings: notifications, text size, restoring chats, the default agent, update checks, sounds, which agent does which kind of task, who goes on at a usage limit, and Gemini's approvals, Cross-check and trusting folders. Those last three only ever get stricter from another computer (asking more, Cross-check on, not trusting folders); asking less is turned on at each computer itself. Saved prompts, roles, workflows, scheduled tasks (each runs on the computer you choose), project notes and the mail signature. The same prompt or role on both computers (the examples every install starts with) is kept once on both.
 - iMonitoring tenants: name, address, tenant and which agents may read them, without the key. Enter the key once on each computer (Add a tenant, the same address); until then that computer uses the main computer's iMonitoring if it may (see below). Letting agents ask for changes and looking into problems by itself stay on the computer where you turned them on, so a check does not run twice.
-
-What stays on each computer: the folders, windows, server access (which agents may use servers), the Telegram bot (one bot can only be read by one computer), Google and Microsoft sign-ins, dictation, the browser setting, starting with the computer, and every key and password.
 - Chats where two or three agents talk together (Claude, Codex and Gemini), with everything said in them and what each agent has heard, so the talk goes on where it stopped.
 - Instructions for every project: `CLAUDE.md`, Codex's `AGENTS.md`, and the commands, agents, skills and prompts of both.
 - Project files, for the projects you choose (**Sync files**, see below).
+
+What stays on each computer: the folders, windows, server access (which agents may use servers), the Telegram bot (one bot can only be read by one computer), Google and Microsoft sign-ins, dictation, the browser setting, starting with the computer, and every key and password.
 
 It syncs every few minutes (you choose how often, or only with **Sync now**), and an instance you close goes to the other computers right away. A conversation open on one computer shows **Open on …** on the others; **Take over** closes it there and continues it here. Before any conversation continues, its latest state is brought from the other computers first, with the project's files when they are synced; if that does not work, you are asked whether to continue with the version you have. If the same conversation was continued on two computers anyway, both versions are kept, one of them as a copy.
 
@@ -553,7 +627,7 @@ How it stays safe:
 - A time approved ahead is for the servers and the task you picked only, ends on its own, and is kept on this computer like every approval.
 - Approvals end when their time is up or when the instance closes. You can end them at any time.
 - The file tools of Claude Code and Gemini can not read iAgentHub's own settings files or those of Remote Desktop Manager, also not through `..`, `~`, links or this computer's own shares. A search in a folder that holds them, and any file tool on a network or device path (`\\server\share`, `\\?\…`), asks you first.
-- Claude Code is stopped from reading Remote Desktop Manager passwords itself. Codex has no hooks, so iAgentHub can not stop it the same way; it is told not to, and every server still needs your approval.
+- Claude Code is stopped from reading Remote Desktop Manager passwords itself. iAgentHub uses no hooks with Codex, so it can not stop it the same way; it is told not to, and every server still needs your approval.
 
 This keeps the agents to what you approve. It is not a locked wall: any program running under your own user account can open Remote Desktop Manager too.
 
@@ -599,7 +673,7 @@ Two ways, both in Settings → **Google**:
 - **From iAgentHub.** Google asks for your own free sign-in client the first time. The page links to Google's setup and shows the two addresses to paste there. You then paste the Client ID and secret, choose the services and whether they are for Claude Code, Codex or both, and sign in with Google. iAgentHub does not keep the secret; the agent stores the sign-in. With Codex, iAgentHub can not add your signature or ask before an email is sent.
 - **Through your Claude account.** On claude.ai, open Settings → Connectors and turn on Gmail, Google Calendar and Google Drive. They then appear in every Claude Code instance and on the same page. This needs a paid Claude plan.
 
-Signature: choose **Use my Gmail signature** to get exactly the signature set up in Gmail, or save one in the app by pasting it with its formatting, as HTML or as plain text, with a preview. iAgentHub adds it to every email and draft Claude Code writes, so it does not depend on Claude remembering. Before an email is sent, replied to or forwarded, Claude Code asks you to confirm. Codex has no hooks, so iAgentHub tells it which signature to add and to show you every email before it goes out; it can not check what Codex sends.
+Signature: choose **Use my Gmail signature** to get exactly the signature set up in Gmail, or save one in the app by pasting it with its formatting, as HTML or as plain text, with a preview. iAgentHub adds it to every email and draft Claude Code writes, so it does not depend on Claude remembering. Before an email is sent, replied to or forwarded, Claude Code asks you to confirm. iAgentHub uses no hooks with Codex, so it tells it which signature to add and to show you every email before it goes out; it can not check what Codex sends.
 
 ## Microsoft 365
 
@@ -610,11 +684,39 @@ iAgentHub is not registered with Microsoft and keeps no Microsoft token. The age
 
 With Claude Code, sending, forwarding or replying to an email, saving a draft, sending a Teams message, changing or answering a calendar event and changing automatic replies always ask you first. The signature saved in the app is added to every email and draft; Outlook adds no signature of its own to mail sent this way, so choose **Use a signature saved here** to have one. Reading and searching does not ask.
 
+## When something does not work
+
+| What you see | What to do |
+|---|---|
+| A chat shows no status, or stays on the old one | Settings → **Live status**: turn it on, then close the chat and continue it |
+| No notifications | Settings → Terminal and alerts → **Send a test notification** shows whether your system shows them, and where to turn them on |
+| Mac: "iAgentHub is damaged" or it does not open | run `xattr -cr "/Applications/iAgentHub.app"` once |
+| Linux: **Install worker** is not offered | use the `.deb`, not the AppImage, and install `xvfb` and `xauth` |
+| Linux: Discord, or approving from the phone, can not be turned on | the computer has no key store; install GNOME Keyring or KWallet and sign in again |
+| Browser: the page only says the right name | you opened the IP address. Passkeys need a name with https |
+| Browser: passkey lost | on the server, `xvfb-run -a iagenthub --web-passkey` |
+| Voice dictation: no text, or text nobody said | Settings → Voice dictation → **Check your server** marks the step that fails. When it says the model is stuck, restart the speech server |
+| A push waits and nothing happens | open the Cross-check chat under that chat; a question may be open there. **Push anyway** lets it go without the check |
+| A Devolutions Server asks you to sign in again | the server ended the sign-in, or iAgentHub was started again: Settings → Server access → **Sign in again** |
+| Two computers do not find each other | the same network or VPN, and port 47830 reachable on one of them; over a VPN type the address shown under the code |
+| Something else | Settings → About → **Open log folder**. The log has no conversation text. Then open an [issue](../../issues), without passwords or names of your servers |
+
 ## Privacy
 
-iAgentHub has no account, no server and no tracking. It talks only to the programs on your computer and to the services you connect yourself: GitHub, Google, Microsoft (through Claude or Codex), Telegram, iMonitoring, your servers, your paired computers (directly, see [Devices](#devices)), and for voice dictation your speech server, ours if you use it, or OpenAI. Its local endpoint listens only on `127.0.0.1` and refuses requests from web pages.
+iAgentHub has no account, no server and no tracking. It talks only to the programs on your computer and to the services you connect yourself: GitHub, Google, Microsoft (through Claude or Codex), Telegram, Discord, iMonitoring, your own LLM, your servers and your Devolutions Server, your paired computers (directly, see [Devices](#devices)), and for voice dictation your speech server, ours if you use it, or OpenAI. It asks GitHub whether there is a new version. What you write to an agent goes to the maker of that agent, as without iAgentHub.
+
+What listens on your computer:
+
+| | Where | When |
+|---|---|---|
+| The endpoint for the agents | `127.0.0.1:47821`, refuses requests from web pages | always |
+| Paired computers | port 47830, encrypted, only for computers you paired | when you use [Devices](#devices) |
+| Webhooks of workflows | this computer only, unless you choose the network | when you turn them on |
+| The browser version (Linux) | one address you choose, port 47880 | when you set it up |
 
 ## Where data is stored
+
+The **data folder** is yours to choose and to back up. The **app folder** belongs to this computer only: `%APPDATA%\iAgentHub` on Windows, `~/Library/Application Support/iAgentHub` on a Mac, `~/.config/iAgentHub` on Linux.
 
 | What | Where |
 |---|---|
@@ -633,6 +735,7 @@ iAgentHub has no account, no server and no tracking. It talks only to the progra
 | Workflows | `workflows.json` in `<data folder>/iagenthub`; synced to your paired computers. Their runs, schedules and which ones you checked here stay in the app folder, only on this computer. |
 | Paired computers | `devices.json` in the app folder (not the data folder), with the pairing keys encrypted by the operating system. |
 | Undo copies | `undo` in the app folder, only on this computer: files as they were before each request, for up to 30 days and 500 MB. |
+| Browser version (Linux) | `web.json`, `web-auth.json` (the password only as a scrypt hash, and the passkeys), `web-vault.key` (the key that seals your tokens on a server without a key store) and `web-tls` in the app folder, readable only by that user. Keep `web-vault.key` in a backup of that folder: without it the sealed keys have to be entered again. |
 | No project conversations | `<data folder>/No project` |
 | Claude sign-in | `~/.claude/.credentials.json`. It is never moved or copied. |
 | Log | `logs/iagenthub.log` in the app folder, only on this computer: errors, and when iAgentHub stopped responding, for how long and what it did then. No conversation text. Settings → About → Open log folder. |
@@ -673,9 +776,12 @@ npm run dist:mac-intel  # Mac, Intel (run on a Mac)
 npm run dist:linux   # AppImage and .deb
 ```
 
-- `src/main/`: the Electron main process (terminals, hooks, Git, server access, Google)
+- `src/main/`: the Electron main process (terminals, hooks, Git, server access, Google); `src/main/web/`: the browser version on a Linux server
 - `src/preload/`: the bridge between the window and the main process
-- `src/renderer/`: the interface (React, xterm.js, Monaco)
+- `src/renderer/`: the interface (React, xterm.js, Monaco), the same for the app and the browser
+- `src/shared/`: types and rules both sides use
+
+The installers are in `release/`. Those under [Releases](../../releases) are built on GitHub for all four systems ([build.yml](.github/workflows/build.yml)).
 
 ## Roadmap
 
